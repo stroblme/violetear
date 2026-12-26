@@ -44,6 +44,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A link is followed as accent follows one, never into the library, a folder above the link, a kernel tree or a FUSE mount, and only once to each target.
 - **A walk reports what it wrote**, every row it wrote or deleted reaching the window as `Event::Changed` or `Event::Removed` before `Event::Walked`, since the watcher's news of the same change then finds the row up to date.
   A folder the watcher sees made or removed comes as `Event::Folders`, since an empty one has no photo to tell of it.
+  A walk the watcher's news asks for, of a folder moved in or of the whole library after the kernel dropped news, says that it starts and ends with `Event::Walking`, which the first walk does not, as the window knows of that one already.
 - **The watch set** (`watch`) is one non-recursive inotify watch per folder the walk kept, added before the folder is listed and debounced for 300 ms.
   Its news is only which paths changed, and the worker looks at the disk for what each one now is.
   Creates and the targets of renames reach the debouncer as writes, after accent's, since it drops a remove after a create as a file that never was, and a photo saved over by a rename and deleted at once would keep its row.
@@ -116,7 +117,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A size misspelt or left without its pixels makes the file one that does not parse, as a misspelt format does, so it never quietly means the full size.
   Restore Defaults keeps them, since they are the user's and no setting with a default.
 - **Hidden folders** are kept per library in `[libraries."<path or address>"]` tables of `config.toml`, after accent's per-vault ones, each folder under `hidden` as the library names it (user decision 2026-12-16).
-  A listing of a folder leaves out each hidden folder below it by adding a `-folder:` of it to its query (`Query::hiding`), so the grid, the timeline, the map and the quality scan leave them out in the core's own queries and similar photos before any pair links a group.
+  A listing of a folder leaves out each hidden folder below it by adding a `-folder:` of it to its query (`Query::hiding`), which matches by case where a typed one folds it, so the grid, the timeline, the map and the quality scan leave them out in the core's own queries and similar photos before any pair links a group.
   Duplicates and Go to Photo take the photos listed for the whole library, which leave them out too.
   `Source` adds them for every listing but the Folders pane's own, from a copy of the config's tables the process keeps for the workers that list, and a hidden folder or one inside it lists its own photos.
   Restore Defaults keeps them.
@@ -763,8 +764,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Following opens no folder, so a photo whose folder is closed leaves no row selected.
 - Each folder's rows are a store of their own, its folders spliced as the folders change and its photos as each listing of them lands, so a row that stays keeps its expansion and its selection.
   A rename reaches the rows at once, as it reaches the grid, since the index has the new names only after the watcher's news.
+  A listing answered before that news holds the old names, so each gets its new one until the news has named the old one.
 - A folder's photos are listed off the index on a worker each time it is opened, and again after each burst of the library's news while it is open, so only the open folders cost a query.
   A listing that only adds rows lands 25 of them a turn of the main loop, the first at once and the rest at idle priority, since GTK makes the widgets of the 200 rows around the view as they come, which held the main loop for 15 to 25 ms in one splice of 3000, while one that removes rows lands whole, so no row that stays leaves for a while.
+  Its rows change only where the two listings differ, so a photo renamed to the far end of its folder leaves those between its two places alone.
   On a busy development server the tree drill opens a folder of 3000 photos in about 370 ms, most of it the query on a worker, and the chunks cut the longest the main loop is held meanwhile from about 65 ms to about 20 ms, where a splice of 25 rows takes 3 to 7 ms and the longest turns hold no splice.
   A row makes its menu only as it opens, since a popover made with each row held the main loop for 40 to 80 ms as GTK made the 200 rows around the view.
 - A folder's arrow shows while it holds folders or photos, and until its photos are first listed.
@@ -973,6 +976,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Only the clusters on screen or within half a screen of it get a marker, and a marker whose photos did not change is kept, so a large library costs a few dozen widgets and a pan adds only the markers it brings in.
 - A marker stands on the copy of the world nearest the view, so a cluster across the antimeridian shows on whichever side of it the view is, and the test for being on screen reckons the short way round.
   libshumate clamps a marker's longitude to ±180 and places it by that alone, so a marker past the antimeridian stands on it while its own layout draws its frame the rest of the way at the view's zoom (`map/pin.rs`), as the Geotag preview's dots do too.
+  The menu the keyboard opens points at the frame, while GTK keeps a tooltip by the pointer anyway.
 - A click on a photo's own marker, or Space on the one with the keyboard, selects it in the grid, where the Info pane and the culling keys act on it, and a double-click or Enter opens the loupe on it, or on the first photo the grid shows where a closed stack hides it.
 - A click on a cluster of several photos, or Space or Enter on it, selects them and fans them out on the map, each a marker of its own in a small grid centred on the cluster's point, which reads as a contact sheet and stays compact where rings would grow wide (user decision 2026-12-19).
   A fan shows 16 markers at most, the last a "+N" one where the cluster holds more, which selects the photos the fan leaves out.
@@ -999,6 +1003,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A right click on a photo makes it the active one and opens its menu (Photo menu).
 - Reject All but the Best, the button over each group or `B` for the active photo's, keeps the group's highest rated photo, of those rated alike the largest file and of those alike in size the oldest, and rejects the rest through the culling's writes, with Undo in the toast (user decision 2026-12-15).
 - The groups are looked for again after each burst of the library's news, one find at a time, so news during a find asks once more as it lands, and only the rows from the first group that changed on are laid out again, the active photo kept where it is still listed.
+  A first find shows a spinner's page, and one over groups shown leaves them there and holds the operation bar.
   A find whose photos keep their paths, sizes and mtimes, as after a cull, which writes only sidecars, takes the last find's groups again without hashing or comparing anything, unless a similar find's distance changed or the analysis pass measured a batch since.
 - While the analysis pass still measures photos a banner counts them, and the similar photos are looked for again once it is done with a batch the last find did not see, since only a measured photo has a pHash, while duplicates need no pass.
 - A library without groups says so in an `AdwStatusPage`, and Escape goes back to the grid.
@@ -1164,6 +1169,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The session's thread fetches and decodes the frames while the tab is in front and leaves only the newest for the main loop to show, so a busy window skips frames and never queues them.
   The live view pauses while the tab is behind another, a shot is fetched or FTP Transfer is on, and a connected camera that gives none shows each shot on the stage as it lands.
 - The strip offers ISO, shutter speed, aperture, exposure compensation and focus mode, each a dropdown of the choices the camera lists, which it follows as they change with the lens and the mode, and a setting the camera alone may change is greyed out.
+  In a window too narrow for it the strip scrolls sideways, as a second line would take its height from the live view.
   A value picked shows beside a spinner until the camera reports it, since a setting can take seconds, and after five seconds the strip goes back to what the camera says with a toast.
   Only a setting's newest pick waits those five seconds, so a later pick or the camera taking the value ends an earlier one's wait, and the toast names both values, as "The camera kept Aperture at f/5.6 instead of f/5".
   A dropdown pops its list up with the choice selected in view and the keyboard on it (user decision 2026-12-23), where GTK would leave the list at its top, so the strip scrolls the popup's own list there once the list has its size.
@@ -1234,6 +1240,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   An edited photo's render on its way is dropped as it lands for the same reason, so the loupe asks for it again under the new name, which its edits follow.
 - Until the watcher's news an answer from the index still holds the old names, and each is taken as its renamed item's while the file there is still that item's by size and mtime, which tells a swap's answers before and after the news apart.
   A photo an answer leaves out is no longer waited for, since the grid lets go of its item.
+  One removed before that news is told of under its old name alone, so the views take it as the renamed one's too.
   A scan of the duplicates or quality tab takes an old name as its renamed item's in the same way.
 
 ### Geotag from GPX
@@ -1245,7 +1252,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   GLib's `TimeZone` reads the zones from the tzdata, which the GNOME runtime ships too.
   The largest gap starts at the track's own as a track is read (Architecture).
   A scroll over the dialog's spin buttons scrolls the dialog and leaves their values as they are (user decision 2026-12-17).
-- The preview draws the track on a small map with the photos it places as dots, counts the photos placed and lists each photo left with why, whether it has a place already, was taken outside the track or in a gap of it, or has no capture time.
+- The preview draws the track on a small map with the photos it places as dots, its line drawn by colibri as libshumate's ends at the antimeridian, counts the photos placed and lists each photo left with why, whether it has a place already, was taken outside the track or in a gap of it, or has no capture time.
 - Apply writes the places on the window's writer through `Library::geotag`, or in a library elsewhere through `edit_meta` photo by photo, and gives the grid's items their places at once, as Undo writes what changed from what an item holds.
   A toast says how many photos it placed, and how many could not be with why the first could not, and its Undo writes back the place each photo written held before.
 
@@ -1421,6 +1428,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Feedback
 
 - Toasts stand in a pile of our own at the bottom centre of the window (`toasts.rs`, accent's), the newest on top and three at most, since `AdwToastOverlay` shows one and queues the rest behind it.
+  A toast too long for the window takes a second line before it is cut.
 - Each goes on its own timeout, held while the pointer is over it or it has the keyboard, and Escape takes the newest away.
 - A library whose worker has gone says so in a toast with Reopen, which opens it again with a new worker, while a host's lost link has the reconnect banner instead.
 
@@ -1438,6 +1446,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It fades in once the work has taken 160 ms, fills where the work counts and pulses otherwise, and goes at once before the work's toast, each work holding it through an `Operation` that it drops as it ends.
   Save As and Overwrite Original pulse it, and a batch fills it by photos once its dialog is closed while it runs.
   The writes of a cull, an Info edit or a geotag pulse it too, as a delete does, and Move to Trash fills it by files.
+  The plan of a batch rename and a find over groups shown pulse it, printing fills it by pages, and the walk of a folder moved in or of the whole library again pulses it from its start to its end.
   A work that starts while the bar is up for another comes up at once, so a work that takes over from another never has it go out between them.
   The analysis pass never touches it, as the status bar says how far that has got (Status bar).
 - A library holds the bar until its first walk has landed or its worker has gone, a Nextcloud folder from its connection, a library over ssh from once its dialog has connected it and a folder here from its opening, and meanwhile neither the grid nor the Folders pane says it is empty (user decisions 2026-12-17 and 2026-12-22).
