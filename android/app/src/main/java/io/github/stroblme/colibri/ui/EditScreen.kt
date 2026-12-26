@@ -1,6 +1,10 @@
 package io.github.stroblme.colibri.ui
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -62,11 +66,17 @@ fun EditScreen(model: LibraryModel, editing: Editing, moves: Boolean, onSaved: (
                 EditedPhoto(editing, Modifier.weight(1f))
                 // The room is the tallest tool's, so the photo keeps its place from one to the next.
                 Box(Modifier.fillMaxWidth().heightIn(min = 112.dp), contentAlignment = Alignment.Center) {
-                    when {
-                        editing.saving -> Saving(editing.file.name)
-                        editing.tool == Tool.Auto -> Auto(editing)
-                        editing.tool == Tool.Looks -> Looks(editing)
-                        else -> CropControls(editing)
+                    AnimatedContent(
+                        editing.tool.takeIf { !editing.saving },
+                        transitionSpec = { fadeIn(moves()) togetherWith fadeOut(moves()) using null },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        when (it) {
+                            null -> Saving(editing.file.name)
+                            Tool.Auto -> Auto(editing)
+                            Tool.Looks -> Looks(editing)
+                            Tool.Crop -> CropControls(editing)
+                        }
                     }
                 }
                 Tools(editing, onCopy = { model.save(editing, over = false) }, onOverwrite = { editing.overwriting = true })

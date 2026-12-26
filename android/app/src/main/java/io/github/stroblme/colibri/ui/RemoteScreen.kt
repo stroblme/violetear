@@ -29,18 +29,15 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -105,10 +102,12 @@ fun RemoteScreen(root: String, model: LibraryModel, snackbar: SnackbarHostState,
     }
     // The card's photos take the live view's place, after a camera that went away and came back too.
     var card by rememberSaveable { mutableStateOf(false) }
-    when {
-        state.link != Link.Up -> ConnectScreen(state, root, snackbar, onClose)
-        card -> CardScreen(state, model, snackbar, onClose = { card = false })
-        else -> LiveScreen(state, root, model.pictures, snackbar, onOpen, onCard = { card = true }, onEnd, onClose)
+    Pages(if (state.link != Link.Up) null else card) { on ->
+        when (on) {
+            null -> ConnectScreen(state, root, snackbar, onClose)
+            true -> CardScreen(state, model, snackbar, onClose = { card = false })
+            false -> LiveScreen(state, root, model.pictures, snackbar, onOpen, onCard = { card = true }, onEnd, onClose)
+        }
     }
     if (state.forgetting) {
         // The photos that wait to be saved outlive the camera.
@@ -310,12 +309,11 @@ private fun Dial(setting: Setting, pick: Pick?, onClick: () -> Unit) {
 }
 
 /** What [setting] can be set to, from the foot of the screen, starting where it stands. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun Choices(setting: Setting, pick: Pick?, onClose: () -> Unit) {
     val now = pick?.value ?: setting.current
     val at = remember { setting.choices.indexOf(now) }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    Panel(onClose) { leave ->
         Caption(setting.name, Modifier.padding(horizontal = Gutter))
         // Low enough to leave the live view in sight.
         LazyColumn(Modifier.heightIn(max = 320.dp), rememberLazyListState((at - 2).coerceAtLeast(0))) {
@@ -326,10 +324,7 @@ private fun Choices(setting: Setting, pick: Pick?, onClose: () -> Unit) {
                         { Icon(painterResource(R.drawable.ic_check), contentDescription = null, tint = MaterialTheme.colorScheme.primary) }
                     },
                     colors = flatRow(),
-                    modifier = Modifier.selectable(choice == now, role = Role.RadioButton) {
-                        Remote.pick(setting, choice)
-                        onClose()
-                    },
+                    modifier = Modifier.selectable(choice == now, role = Role.RadioButton) { leave { Remote.pick(setting, choice) } },
                 )
             }
         }

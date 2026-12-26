@@ -1,7 +1,9 @@
 package io.github.stroblme.colibri.ui
 
+import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -17,13 +19,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ListItem
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -32,6 +31,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.layout.onSizeChanged
@@ -53,7 +53,7 @@ private const val TAGS = 8
  * The library's folders and tags over a search field, any of which narrows the grid. While the
  * field has the focus, searches to tap stand in place of the list.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BrowsePanel(model: LibraryModel, now: Narrowed?, onClose: () -> Unit, onPick: (Narrowed) -> Unit) {
     var page by remember { mutableStateOf(Page.Folders) }
@@ -64,29 +64,30 @@ fun BrowsePanel(model: LibraryModel, now: Narrowed?, onClose: () -> Unit, onPick
     val query = rememberTextFieldState(now?.takeIf { it.title == it.query }?.query.orEmpty())
     val folders by produceState<List<String>?>(null) { value = model.folders() }
     val tags by produceState<List<Pair<String, Int>>?>(null) { value = model.tags().map { it.name to it.count.toInt() } }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    Panel(onClose) { leave ->
+        fun pick(narrowed: Narrowed) = leave { onPick(narrowed) }
         val focus = LocalFocusManager.current
         val typing = WindowInsets.isImeVisible
         // Back takes the keyboard alone, and the list comes back with it.
         LaunchedEffect(typing) { if (!typing) focus.clearFocus() }
         Column(Modifier.imePadding()) {
-            val room = Modifier.weight(1f, fill = false).fillMaxWidth()
-            if (searching) {
-                val high = with(LocalDensity.current) { listed.toDp() }
-                Pills(pills(Year.now().value, tags.orEmpty()), room.heightIn(min = high)) { onPick(it.joined(query.text.toString())) }
-            } else {
-                Column(room.onSizeChanged { listed = it.height }) {
+            val room = Modifier.weight(1f, fill = false).fillMaxWidth().animateContentSize(moves(), Alignment.BottomStart)
+            Box(room) {
+                if (searching) {
+                    val high = with(LocalDensity.current) { listed.toDp() }
+                    Pills(pills(Year.now().value, tags.orEmpty()), Modifier.heightIn(min = high)) { pick(it.joined(query.text.toString())) }
+                } else Column(Modifier.onSizeChanged { listed = it.height }) {
                     LazyColumn(Modifier.weight(1f, fill = false).fillMaxWidth()) {
                         when (page) {
                             Page.Folders -> {
                                 items(folders.orEmpty(), key = { it }) { folder ->
                                     val name = folder.substringAfterLast('/')
-                                    Entry(name, depth = folder.count { it == '/' }) { onPick(Narrowed(name, "folder:\"$folder\"")) }
+                                    Entry(name, depth = folder.count { it == '/' }) { pick(Narrowed(name, "folder:\"$folder\"")) }
                                 }
                                 if (folders?.isEmpty() == true) item { Caption("No folders", Modifier.padding(Gutter)) }
                             }
                             Page.Tags -> {
-                                items(tags.orEmpty(), key = { it.first }) { (tag, count) -> Entry(tag, photos(count)) { onPick(tagged(tag)) } }
+                                items(tags.orEmpty(), key = { it.first }) { (tag, count) -> Entry(tag, photos(count)) { pick(tagged(tag)) } }
                                 if (tags?.isEmpty() == true) item { Caption("No tags", Modifier.padding(Gutter)) }
                             }
                         }
@@ -97,7 +98,7 @@ fun BrowsePanel(model: LibraryModel, now: Narrowed?, onClose: () -> Unit, onPick
                 }
             }
             Field(query, "Search", Modifier.onFocusChanged { searching = it.isFocused }) { typed ->
-                typed.trim().let { if (it.isNotEmpty()) onPick(Narrowed(it, it)) }
+                typed.trim().let { if (it.isNotEmpty()) pick(Narrowed(it, it)) }
             }
         }
     }

@@ -151,28 +151,30 @@ fun ConnectScreen(state: RemoteState, root: String, snackbar: SnackbarHostState,
         Remote.end()
         Remote.seen()
     }
-    when (val now = step) {
-        Stage.Find -> FindPage(state, look, address, snackbar, onStep = { step = it }, onConnect = { Remote.connect(context, root, it) }, onClose)
-        is Stage.Compare -> FormPage("Compare the fingerprint", snackbar, ::back, foot = {
-            Go("It matches") { step = Stage.LogIn(now.address, now.address, trustCamera(Remote.known(), now.address, now.key.key)) }
-        }) {
-            Said("Connect only where it matches the fingerprint under Access Authen. Info on the camera.")
-            Fingerprint(now.address, now.key.fingerprint)
-        }
-        is Stage.Changed -> FormPage("The camera's key changed", snackbar, ::back, foot = {
-            Go("Forget the camera") {
-                Remote.forget()
-                step = Stage.Find
+    Pages(step) { now ->
+        when (now) {
+            Stage.Find -> FindPage(state, look, address, snackbar, onStep = { step = it }, onConnect = { Remote.connect(context, root, it) }, onClose)
+            is Stage.Compare -> FormPage("Compare the fingerprint", snackbar, ::back, foot = {
+                Go("It matches") { step = Stage.LogIn(now.address, now.address, trustCamera(Remote.known(), now.address, now.key.key)) }
+            }) {
+                Said("Connect only where it matches the fingerprint under Access Authen. Info on the camera.")
+                Fingerprint(now.address, now.key.fingerprint)
             }
-        }) {
-            Said(
-                "The camera at ${now.address} was reset, or someone on the network poses as it. " +
-                    "If the new fingerprint matches the one under Access Authen. Info on the camera, forget the camera and connect again.",
-            )
-            Fingerprint("New", now.key.fingerprint)
-            Fingerprint("Trusted before", now.before)
+            is Stage.Changed -> FormPage("The camera's key changed", snackbar, ::back, foot = {
+                Go("Forget the camera") {
+                    Remote.forget()
+                    step = Stage.Find
+                }
+            }) {
+                Said(
+                    "The camera at ${now.address} was reset, or someone on the network poses as it. " +
+                        "If the new fingerprint matches the one under Access Authen. Info on the camera, forget the camera and connect again.",
+                )
+                Fingerprint("New", now.key.fingerprint)
+                Fingerprint("Trusted before", now.before)
+            }
+            is Stage.LogIn -> LogInPage(state, now, snackbar, ::back) { Remote.connect(context, root, it) }
         }
-        is Stage.LogIn -> LogInPage(state, now, snackbar, ::back) { Remote.connect(context, root, it) }
     }
 }
 

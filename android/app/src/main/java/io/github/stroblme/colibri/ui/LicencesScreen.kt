@@ -54,17 +54,19 @@ fun LicencesScreen(onClose: () -> Unit) {
     }
     var open by rememberSaveable { mutableStateOf<String?>(null) }
     val list = rememberLazyListState()
-    licences.find { it.name == open }?.let { return LicenceText(it, onClose = { open = null }) }
-    LicencePage("Licences", list, onClose) {
-        for ((part, rows) in licences.groupBy { it.part }) {
-            if (part.isNotEmpty()) item { Caption(part, Modifier.padding(start = Gutter, top = 16.dp, bottom = 8.dp)) }
-            items(rows) {
-                ListItem(
-                    headlineContent = { Text(it.name) },
-                    supportingContent = { Text(it.licence) },
-                    colors = flatRow(),
-                    modifier = Modifier.clickable(role = Role.Button) { open = it.name },
-                )
+    Pages(licences.find { it.name == open }) { shown ->
+        if (shown != null) return@Pages LicenceText(shown, onClose = { open = null })
+        LicencePage("Licences", list, onClose) {
+            for ((part, rows) in licences.groupBy { it.part }) {
+                if (part.isNotEmpty()) item { Caption(part, Modifier.padding(start = Gutter, top = 16.dp, bottom = 8.dp)) }
+                items(rows) {
+                    ListItem(
+                        headlineContent = { Text(it.name) },
+                        supportingContent = { Text(it.licence) },
+                        colors = flatRow(),
+                        modifier = Modifier.clickable(role = Role.Button) { open = it.name },
+                    )
+                }
             }
         }
     }

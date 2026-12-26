@@ -15,6 +15,7 @@ import androidx.compose.runtime.setValue
 import io.github.stroblme.colibri.ui.ColibriTheme
 import io.github.stroblme.colibri.ui.LibrariesScreen
 import io.github.stroblme.colibri.ui.LibraryScreen
+import io.github.stroblme.colibri.ui.Pages
 import io.github.stroblme.colibri.ui.SettingsScreen
 
 /** The Libraries screen, or the library open, or the settings over either. */
@@ -49,10 +50,13 @@ class MainActivity : ComponentActivity() {
                         askedCamera = false
                     }
                 }
-                when {
-                    state.root != null -> LibraryScreen(model, settings, onSettings = { settings = it }, camera, onCamera = { camera = it })
-                    settings -> SettingsScreen(onClose = { settings = false })
-                    else -> LibrariesScreen(model)
+                // The settings over a library are its own page.
+                Pages(if (state.root != null) null else settings) { on ->
+                    when (on) {
+                        null -> LibraryScreen(model, settings, onSettings = { settings = it }, camera, onCamera = { camera = it })
+                        true -> SettingsScreen(onClose = { settings = false })
+                        false -> LibrariesScreen(model)
+                    }
                 }
             }
         }

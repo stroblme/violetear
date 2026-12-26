@@ -4,8 +4,21 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -13,18 +26,28 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItemDefaults
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
@@ -35,6 +58,8 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import io.github.stroblme.colibri.R
 import io.github.stroblme.colibri.ffi.Flag
+import kotlin.coroutines.CoroutineContext
+import kotlinx.coroutines.launch
 
 /** Open this app's own page in the phone's settings, which holds its permissions. */
 fun Context.openAppPage() = startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
@@ -45,6 +70,60 @@ fun flatRow() = ListItemDefaults.colors(containerColor = MaterialTheme.colorSche
 
 /** How what a finger caused moves, short and with Android's own easing. */
 internal fun <T> moves() = tween<T>(200)
+
+/** Android is to animate nothing. */
+internal val CoroutineContext.still get() = this[MotionDurationScale]?.scaleFactor == 0f
+
+/**
+ * The screen for [page], which comes in over the one before it, or at once [under] a panel that slides
+ * off it. Only the new one is seen through, as two would cost more than a frame has.
+ */
+@Composable
+internal fun <T> Pages(page: T, under: Boolean = false, content: @Composable (T) -> Unit) = AnimatedContent(
+    page,
+    transitionSpec = {
+        if (under) EnterTransition.None togetherWith ExitTransition.None using null
+        else fadeIn(moves()) togetherWith ExitTransition.KeepUntilTransitionsFinished using null
+    },
+) {
+    val ground = MaterialTheme.colorScheme.background
+    // Else the one before shows through to the last frame where the page leaves its ground to the screen.
+    Box(Modifier.drawBehind { if (transition.isRunning) drawRect(ground) }, propagateMinConstraints = true) { content(it) }
+}
+
+/**
+ * The bar for [what] is there at the foot of the screen, which slides in as one it is not the [kind]
+ * of slides out, each showing what it was there for.
+ */
+@Composable
+internal fun <T> Bars(what: T, kind: (T) -> Any, content: @Composable (T) -> Unit) = AnimatedContent(
+    what,
+    transitionSpec = { slideInVertically(moves()) { it } togetherWith slideOutVertically(moves()) { it } using null },
+    contentAlignment = Alignment.BottomCenter,
+    contentKey = kind,
+) { Box(Modifier.fillMaxWidth(), Alignment.BottomCenter) { content(it) } }
+
+/** A row of a bar that is there while [shown], the bar growing for it. */
+@Composable
+internal fun Unfolds(shown: Boolean, modifier: Modifier = Modifier, content: @Composable () -> Unit) =
+    AnimatedVisibility(shown, modifier, expandVertically(moves()) + fadeIn(moves()), shrinkVertically(moves()) + fadeOut(moves())) { content() }
+
+/** A panel from the foot of the screen, whose [content] leaves with what was picked, which is done at once as the panel slides off. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+internal fun Panel(onClose: () -> Unit, content: @Composable ColumnScope.(leave: (then: () -> Unit) -> Unit) -> Unit) {
+    val sheet = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val scope = rememberCoroutineScope()
+    var left by remember { mutableStateOf(false) }
+    ModalBottomSheet(onDismissRequest = onClose, sheetState = sheet) {
+        content { then ->
+            if (left) return@content
+            left = true
+            then()
+            scope.launch { sheet.hide() }.invokeOnCompletion { onClose() }
+        }
+    }
+}
 
 /** The gutter every screen keeps at its sides. */
 val Gutter: Dp = 16.dp
@@ -135,8 +214,8 @@ fun Action(icon: Int, label: String, on: Boolean = false, enabled: Boolean = tru
  * or on the flag set takes it away.
  */
 @Composable
-fun Rating(stars: Int, flag: Flag, onStars: (Int) -> Unit, onFlag: (Flag) -> Unit, modifier: Modifier = Modifier) {
-    Row(modifier) {
+fun Rating(stars: Int, flag: Flag, onStars: (Int) -> Unit, onFlag: (Flag) -> Unit) {
+    Row {
         for (n in 1..5) {
             Action(
                 if (n <= stars) R.drawable.ic_star else R.drawable.ic_star_outline,

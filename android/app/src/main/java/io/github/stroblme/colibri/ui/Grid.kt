@@ -1,15 +1,14 @@
 package io.github.stroblme.colibri.ui
 
-import android.content.Context
 import android.graphics.Bitmap
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,7 +35,6 @@ import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -46,6 +44,7 @@ import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
@@ -56,10 +55,8 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.inset
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onPlaced
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
@@ -83,10 +80,10 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.filterNotNull
 
 /** Tiles in a row, as a pinch leaves them on this phone. */
 private const val COLUMNS = 3
-private val Columns = 2..5
 private const val KEY = "columns"
 
 /** How far the grid goes the other way before it counts as turned, more than a resting finger shakes. */
@@ -117,9 +114,9 @@ internal fun Grid(
     onOpen: (String) -> Unit,
     onSelect: (Set<String>) -> Unit,
 ) {
-    val (columns, pinch) = rememberColumns(KEY, COLUMNS)
+    val columns = rememberColumns(KEY, COLUMNS)
     KeepPlace(state, grid)
-    Days(state.cells, state.photos, { it.rel }, grid, grow, columns, pinch, BarRoom, selected, onSelect, way = way) { photo, edge, rest ->
+    Days(state.cells, state.photos, { it.rel }, grid, grow, columns, BarRoom, selected, onSelect, way = way) { photo, edge, rest ->
         Tile(
             photo,
             state.root.orEmpty(),
@@ -143,7 +140,7 @@ internal fun Grid(
 }
 
 /**
- * [photos], each known by its [id], under their days as [cells] has them, [columns] to a row, with
+ * [photos], each known by its [id], under their days as [cells] has them, [columns] of them, with
  * [room] below them for what floats there, a [scroller][Scroller] beside them and [tail] after them.
  * While any is [selected], a check on each day selects those of it that it [selects] or lets go of
  * them. A [tile] is told its edge in pixels and what to call as a finger rests on it.
@@ -156,8 +153,7 @@ internal fun <T, K : Any> Days(
     id: (T) -> K,
     grid: LazyGridState,
     grow: Grow,
-    columns: Int,
-    pinch: Modifier,
+    columns: Columns,
     room: Dp,
     selected: Set<K>,
     onSelect: (Set<K>) -> Unit,
@@ -167,23 +163,29 @@ internal fun <T, K : Any> Days(
     tile: @Composable (photo: T, edge: Int, rest: () -> Unit) -> Unit,
 ) {
     val (sweep, follow) = rememberSweep(grid, cells, photos, selected, onSelect) { photo -> id(photo).takeIf { selects(photo) } }
-    BoxWithConstraints(Modifier.fillMaxSize().onPlaced { grow.area = it }.then(pinch)) {
-        val edge = constraints.maxWidth / columns
+    BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().onPlaced { grow.area = it }.pointerInput(columns) { with(columns) { follow() } }) {
+        val across = columns.across(columns.count)
+        val edge = constraints.maxWidth / across
         val foot = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding() + room
         val (header, gap) = with(LocalDensity.current) { MaterialTheme.typography.labelMedium.lineHeight.roundToPx() + 32.dp.roundToPx() to Gap.roundToPx() }
-        val tops = remember(cells, columns, constraints.maxWidth, header) {
-            // The grid gives what a row's width leaves over to its first tiles, so its height is rounded up.
-            tops(cells, columns, header, (constraints.maxWidth - gap * (columns - 1) + columns - 1) / columns, gap)
+        // The grid gives what a row's width leaves over to its first tiles, so its height is rounded up.
+        fun lay(across: Int) = tops(cells, across, header, (constraints.maxWidth - gap * (across - 1) + across - 1) / across, gap)
+        val tops = remember(cells, across, constraints.maxWidth, header) { lay(across) }
+        columns.onStep = { from, to, at ->
+            val (old, new) = lay(from) to lay(to)
+            val top = kept(old, new, grid.top(old), at.y.roundToInt(), (at.x * from / constraints.maxWidth).toInt())
+            new.at(top).let { grid.requestScrollToItem(it, top - new[it]) }
         }
         val slop = with(LocalDensity.current) { Slop.roundToPx() }
         LaunchedEffect(way, tops) {
             // Another list or other columns move the grid without a scroll.
             way?.from(grid.top(tops))
-            snapshotFlow { grid.top(tops) }.collect { way?.to(it, slop) }
+            // The grid is there before it is laid out in other columns.
+            snapshotFlow { if (columns.across(columns.count) == across) grid.top(tops) else null }.filterNotNull().collect { way?.to(it, slop) }
         }
         LazyVerticalGrid(
-            columns = GridCells.Fixed(columns),
-            modifier = follow,
+            columns = GridCells.Fixed(across),
+            modifier = with(columns) { Modifier.scaled() }.then(follow),
             state = grid,
             contentPadding = PaddingValues(bottom = foot),
             cacheWindow = Ahead,
@@ -199,7 +201,9 @@ internal fun <T, K : Any> Days(
                 when (cell) {
                     is Cell.Day -> Box(Modifier.height(with(LocalDensity.current) { header.toDp() }), contentAlignment = Alignment.BottomStart) {
                         Caption(title(cell.day), Modifier.padding(start = Gutter, end = 48.dp, bottom = 8.dp), maxLines = 1)
-                        if (selected.isNotEmpty()) DayCheck(cell.day, cells.under(at, sweep.keys), selected, onSelect)
+                        AnimatedVisibility(selected.isNotEmpty(), Modifier.align(Alignment.BottomEnd), fadeIn(moves()), fadeOut(moves())) {
+                            DayCheck(cell.day, cells.under(at, sweep.keys), selected, onSelect)
+                        }
                     }
                     is Cell.Photo -> photos[cell.at].let { photo -> tile(photo, edge) { sweep.rest(id(photo)) } }
                 }
@@ -212,13 +216,12 @@ internal fun <T, K : Any> Days(
 
 /** The check that selects a [day]'s photos, known by [keys], or lets go of them where all are [selected]. */
 @Composable
-private fun <K : Any> BoxScope.DayCheck(day: String?, keys: List<K>, selected: Set<K>, onSelect: (Set<K>) -> Unit) {
+private fun <K : Any> DayCheck(day: String?, keys: List<K>, selected: Set<K>, onSelect: (Set<K>) -> Unit) {
     if (keys.isEmpty()) return
     val count = keys.count { it in selected }
     val state = if (count == keys.size) ToggleableState.On else if (count > 0) ToggleableState.Indeterminate else ToggleableState.Off
     Box(
-        Modifier.align(Alignment.BottomEnd)
-            .size(48.dp)
+        Modifier.size(48.dp)
             .clip(MaterialTheme.shapes.small)
             .triStateToggleable(state, role = Role.Checkbox) { onSelect(if (state == ToggleableState.On) selected - keys.toSet() else selected + keys) }
             .semantics { contentDescription = title(day) },
@@ -226,20 +229,6 @@ private fun <K : Any> BoxScope.DayCheck(day: String?, keys: List<K>, selected: S
     ) {
         // On a line with the day.
         TriStateCheckbox(state, onClick = null, Modifier.padding(bottom = 4.dp))
-    }
-}
-
-/** How many tiles a row has, as a pinch leaves them under [key] on this phone and [first] until then, and that pinch on a grid. */
-@Composable
-internal fun rememberColumns(key: String, first: Int): Pair<Int, Modifier> {
-    val context = LocalContext.current
-    val prefs = remember { context.getSharedPreferences("grid", Context.MODE_PRIVATE) }
-    var columns by remember { mutableIntStateOf(prefs.getInt(key, first).coerceIn(Columns)) }
-    return columns to Modifier.pointerInput(Unit) {
-        pinched { step ->
-            columns = (columns + step).coerceIn(Columns)
-            prefs.edit().putInt(key, columns).apply()
-        }
     }
 }
 
@@ -331,11 +320,7 @@ private fun Tile(
         Modifier
             .aspectRatio(1f)
             .tile(grow, photo.rel, MaterialTheme.shapes.extraSmall)
-            .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-            .drawBehind {
-                // One selected lies inset on the accent, which shows whatever its colours are.
-                picture.value?.let { cropped(it, selected, shows(photo)) }
-            }
+            .picture(selected, shows(photo)) { picture.value }
             .combinedClickable(onLongClick = onHold, onLongClickLabel = "Select", onClick = onTap)
             .semantics {
                 contentDescription = listOfNotNull(name, *said(photo).toTypedArray()).joinToString()
@@ -357,8 +342,22 @@ private fun Tile(
     }
 }
 
-/** Draw the middle of [picture] over a square tile, one [selected] inset and as round as the tile itself. */
-internal fun DrawScope.cropped(picture: Bitmap, selected: Boolean, alpha: Float) {
+/**
+ * Draw the tile of a [picture], which [shows] so much of it and only this reads. One [selected] draws
+ * back on the accent, which is seen whatever its colours are.
+ */
+@Composable
+internal fun Modifier.picture(selected: Boolean, shows: Float, picture: () -> Bitmap?): Modifier {
+    val back by animateFloatAsState(if (selected) 1f else 0f, moves())
+    val (accent, empty) = MaterialTheme.colorScheme.run { primary to outlineVariant }
+    return drawBehind {
+        drawRect(if (back > 0f) accent else empty)
+        picture()?.let { cropped(it, 8.dp.toPx() * back, shows) }
+    }
+}
+
+/** Draw the middle of [picture] over a square tile, [back] from its edges and as round as the tile itself. */
+private fun DrawScope.cropped(picture: Bitmap, back: Float, alpha: Float) {
     val side = minOf(picture.width, picture.height)
     fun DrawScope.draw() = drawImage(
         picture.asImageBitmap(),
@@ -367,8 +366,8 @@ internal fun DrawScope.cropped(picture: Bitmap, selected: Boolean, alpha: Float)
         dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
         alpha = alpha,
     )
-    if (!selected) return draw()
-    inset(8.dp.toPx()) {
+    if (back == 0f) return draw()
+    inset(back) {
         clipPath(Path().apply { addRoundRect(RoundRect(size.toRect(), CornerRadius(Corner.toPx()))) }) { draw() }
     }
 }
@@ -402,26 +401,6 @@ internal fun said(photo: PhotoRow): List<String> = listOfNotNull(
     "RAW".takeIf { photo.mark == Mark.RAW },
     "video".takeIf { photo.mark == Mark.VIDEO },
 )
-
-/** Report each step of a pinch, one column fewer as the fingers part and one more as they close. */
-private suspend fun androidx.compose.ui.input.pointer.PointerInputScope.pinched(onStep: (Int) -> Unit) = awaitEachGesture {
-    awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-    var zoom = 1f
-    do {
-        // Before the grid sees it, so a pinch scrolls nothing.
-        val event = awaitPointerEvent(PointerEventPass.Initial)
-        if (event.changes.size < 2) continue
-        zoom *= event.calculateZoom()
-        if (zoom > STEP || zoom < 1 / STEP) {
-            onStep(if (zoom > 1) -1 else 1)
-            zoom = 1f
-        }
-        event.changes.forEach { it.consume() }
-    } while (event.changes.any { it.pressed })
-}
-
-/** How far a pinch goes for a column more or fewer. */
-private const val STEP = 1.3f
 
 /** A capture day as the phone's locale writes a date in [style], or what stands for none. */
 fun title(day: String?, style: FormatStyle = FormatStyle.FULL): String =

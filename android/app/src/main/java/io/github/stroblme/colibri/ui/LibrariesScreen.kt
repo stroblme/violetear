@@ -170,7 +170,7 @@ fun Libraries(model: LibraryModel, modifier: Modifier = Modifier, now: String? =
                     else -> null
                 },
                 colors = flatRow(),
-                modifier = Modifier.clickable(enabled = now == null || !missing) { onOpen(root) },
+                modifier = Modifier.animateItem(fadeInSpec = null, moves(), moves()).clickable(enabled = now == null || !missing) { onOpen(root) },
             )
         }
     }

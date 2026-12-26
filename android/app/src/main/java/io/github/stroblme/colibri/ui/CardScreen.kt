@@ -2,6 +2,7 @@ package io.github.stroblme.colibri.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Canvas
@@ -50,7 +51,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -189,17 +189,16 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
  */
 @Composable
 private fun CardGrid(card: Card, grid: LazyGridState, grow: Grow, selected: Set<Int>, onOpen: (UInt) -> Unit, onSelect: (Set<Int>) -> Unit) {
-    val (columns, pinch) = rememberColumns(KEY, COLUMNS)
+    val window = LocalWindowInfo.current.containerSize
     // As large held sideways as upright.
-    val across = LocalWindowInfo.current.containerSize.run { (columns * width.toFloat() / minOf(width, height)).roundToInt() }
+    val columns = rememberColumns(KEY, COLUMNS) { (it * window.width.toFloat() / minOf(window.width, window.height)).roundToInt() }
     Days(
         card.cells,
         card.shots,
         { it.id },
         grid,
         grow,
-        across,
-        pinch,
+        columns,
         FootRoom,
         selected,
         onSelect,
@@ -234,8 +233,7 @@ private val CardShot.id get() = number.toInt()
 private fun CardTile(shot: CardShot, grow: Grow, selected: Boolean, onTap: () -> Unit, onHold: () -> Unit) = Box(
     Modifier.aspectRatio(1f)
         .tile(grow, shot.id, MaterialTheme.shapes.extraSmall)
-        .background(if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant)
-        .drawBehind { Remote.preview(shot)?.let { cropped(it, selected, shows(shot)) } }
+        .picture(selected, shows(shot)) { Remote.preview(shot) }
         .combinedClickable(onLongClick = onHold, onLongClickLabel = "Select", onClick = onTap)
         .semantics {
             contentDescription = shot.name
@@ -279,28 +277,29 @@ private fun Problem(why: String) = Column(Modifier.fillMaxWidth().padding(Gutter
 
 /** The foot of the screen, a [fetch] under way over what can be fetched as [chosen] says it, neither of which has to be there. */
 @Composable
-private fun Foot(fetch: Fetch?, chosen: String?, enabled: Boolean = true, color: Color = MaterialTheme.colorScheme.surface, onFetch: () -> Unit) {
-    if (fetch == null && chosen == null) return
-    Surface(color = color, contentColor = MaterialTheme.colorScheme.onSurface) {
-        Column(Modifier.navigationBarsPadding().padding(vertical = 8.dp)) {
-            if (fetch != null) {
-                Row(Modifier.padding(start = Gutter, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {
-                        Text("$fetch", style = MaterialTheme.typography.titleMedium)
-                        LinearProgressIndicator({ fetch.part }, Modifier.fillMaxWidth())
+private fun Foot(fetch: Fetch?, chosen: String?, enabled: Boolean = true, color: Color = MaterialTheme.colorScheme.surface, onFetch: () -> Unit) =
+    Bars(fetch to chosen, { it == null to null }) { (fetch, chosen) ->
+        if (fetch == null && chosen == null) return@Bars
+        Surface(color = color, contentColor = MaterialTheme.colorScheme.onSurface) {
+            Column(Modifier.animateContentSize(moves()).navigationBarsPadding().padding(vertical = 8.dp)) {
+                if (fetch != null) {
+                    Row(Modifier.padding(start = Gutter, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f), Arrangement.spacedBy(8.dp)) {
+                            Text("$fetch", style = MaterialTheme.typography.titleMedium)
+                            LinearProgressIndicator({ fetch.part }, Modifier.fillMaxWidth())
+                        }
+                        TextButton({ Remote.stopFetch() }, Modifier.heightIn(min = 48.dp)) { Text("Stop") }
                     }
-                    TextButton({ Remote.stopFetch() }, Modifier.heightIn(min = 48.dp)) { Text("Stop") }
                 }
-            }
-            if (chosen != null) {
-                Row(Modifier.padding(horizontal = Gutter), verticalAlignment = Alignment.CenterVertically) {
-                    Text(chosen, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    Button(onFetch, Modifier.heightIn(min = 48.dp), enabled) { Text("Fetch") }
+                if (chosen != null) {
+                    Row(Modifier.padding(horizontal = Gutter), verticalAlignment = Alignment.CenterVertically) {
+                        Text(chosen, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                        Button(onFetch, Modifier.heightIn(min = 48.dp), enabled) { Text("Fetch") }
+                    }
                 }
             }
         }
     }
-}
 
 /**
  * The photo [at] its place among [shots] full screen on black, as far as it [grow]s there, swiped

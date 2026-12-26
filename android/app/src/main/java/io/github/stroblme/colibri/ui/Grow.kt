@@ -15,7 +15,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.MotionDurationScale
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -111,7 +110,7 @@ internal class Grow(open: Boolean = false) {
 
     /** Go along with a back gesture that is [progress] far, unless Android is to animate nothing. */
     suspend fun follow(progress: Float) {
-        if (coroutineContext[MotionDurationScale]?.scaleFactor != 0f) way.snapTo(1 - progress * BACK)
+        if (!coroutineContext.still) way.snapTo(1 - progress * BACK)
     }
 }
 

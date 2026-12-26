@@ -1,6 +1,7 @@
 package io.github.stroblme.colibri.ui
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
@@ -28,6 +29,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -93,7 +95,8 @@ internal fun BoxScope.Scroller(cells: List<Cell>, grid: LazyGridState, tops: Int
                 shadowElevation = 2.dp,
                 modifier = Modifier.padding(end = 4.dp).size(8.dp, Thumb),
             ) {}
-            if (held != null) {
+            val seen by animateFloatAsState(if (held != null) 1f else 0f, moves())
+            if (seen > 0f) {
                 val day by remember(cells, tops) { derivedStateOf { cells.day(tops.at((now() / track * far).roundToInt())) } }
                 Text(
                     title(day, FormatStyle.MEDIUM),
@@ -103,6 +106,7 @@ internal fun BoxScope.Scroller(cells: List<Cell>, grid: LazyGridState, tops: Int
                     modifier = Modifier
                         .wrapContentWidth(Alignment.End, unbounded = true)
                         .padding(end = 56.dp)
+                        .graphicsLayer { alpha = seen }
                         .background(MaterialTheme.colorScheme.primary, MaterialTheme.shapes.extraLarge)
                         .padding(horizontal = 16.dp, vertical = 8.dp),
                 )

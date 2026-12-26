@@ -32,17 +32,23 @@ import io.github.stroblme.colibri.R
 /** What the app is set to, and which build of it this is. */
 @Composable
 fun SettingsScreen(onClose: () -> Unit) {
+    var page by rememberSaveable { mutableStateOf(CameraPage.None) }
+    var licences by rememberSaveable { mutableStateOf(false) }
+    Pages(if (licences) null else page) { shown ->
+        when (shown) {
+            null -> LicencesScreen(onClose = { licences = false })
+            CameraPage.None -> Settings(onClose, onCamera = { page = it }, onLicences = { licences = true })
+            CameraPage.Setup -> CameraSetup(onClose = { page = CameraPage.None })
+            CameraPage.Log -> CameraLog(onClose = { page = CameraPage.None })
+        }
+    }
+}
+
+@Composable
+private fun Settings(onClose: () -> Unit, onCamera: (CameraPage) -> Unit, onLicences: () -> Unit) {
     val context = LocalContext.current
     val prefs = remember { context.getSharedPreferences("settings", Context.MODE_PRIVATE) }
     var theme by remember { mutableStateOf(theme(prefs.getString(THEME, null))) }
-    var page by rememberSaveable { mutableStateOf(CameraPage.None) }
-    var licences by rememberSaveable { mutableStateOf(false) }
-    if (licences) return LicencesScreen(onClose = { licences = false })
-    when (page) {
-        CameraPage.None -> {}
-        CameraPage.Setup -> return CameraSetup(onClose = { page = CameraPage.None })
-        CameraPage.Log -> return CameraLog(onClose = { page = CameraPage.None })
-    }
     BackHandler(onBack = onClose)
     Surface {
         Column(Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState())) {
@@ -63,14 +69,14 @@ fun SettingsScreen(onClose: () -> Unit) {
                     )
                 }
             }
-            CameraPart(onOpen = { page = it })
+            CameraPart(onCamera)
             Spacer(Modifier.weight(1f))
             val version = remember { context.packageManager.getPackageInfo(context.packageName, 0).versionName }
             ListItem(
                 headlineContent = { Text("Licences") },
                 supportingContent = { Text("Colibri $version, GPL-3.0-or-later") },
                 colors = flatRow(),
-                modifier = Modifier.clickable(role = Role.Button) { licences = true },
+                modifier = Modifier.clickable(role = Role.Button, onClick = onLicences),
             )
         }
     }

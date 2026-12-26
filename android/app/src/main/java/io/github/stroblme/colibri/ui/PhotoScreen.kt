@@ -2,8 +2,12 @@ package io.github.stroblme.colibri.ui
 
 import android.app.Activity
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.animate
+import androidx.compose.animation.expandHorizontally
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,6 +25,7 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -28,14 +33,11 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Text
-import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -64,6 +66,7 @@ import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
@@ -74,6 +77,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
@@ -102,9 +106,12 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -152,13 +159,7 @@ internal fun PhotoScreen(
         produceState<Video?>(null) { if (photo.mark != Mark.VIDEO) value = withContext(Dispatchers.IO) { clipOf(photo, root) } }
     }
     val editing by model.editing.collectAsState()
-    editing?.takeIf { !it.left }?.let { shown ->
-        EditScreen(model, shown, moves = clip?.file == shown.file, onSaved = { rel ->
-            onShow(rel)
-            model.leave(shown)
-        })
-        return
-    }
+    val edited = editing?.takeIf { !it.left }
     if (opening) {
         // A 3:2 photo upright then fills the screen's width pixel for pixel, and every pixel more
         // makes each change slower to show.
@@ -207,7 +208,7 @@ internal fun PhotoScreen(
         }
     }
 
-    Box(Modifier.fillMaxSize().blackens(grow)) {
+    Box(Modifier.fillMaxSize().blackens(grow).then(if (edited == null) Modifier else Modifier.clearAndSetSemantics {})) {
         HorizontalPager(
             state = pager,
             key = { photos.getOrNull(it)?.rel ?: it },
@@ -249,11 +250,10 @@ internal fun PhotoScreen(
             // The light theme's accent would hardly show on the black.
             ColibriTheme(dark = true) {
                 Column {
-                    if (opening) LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (photo.mark == Mark.VIDEO) {
-                        val shown = player.takeIf { photo.rel == settled?.rel }
-                        if (shown?.failed != true) SeekBar(shown, muted.value)
-                    }
+                    // Its room stays.
+                    Box(Modifier.fillMaxWidth().height(4.dp)) { if (opening) LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    val shown = player.takeIf { photo.rel == settled?.rel }
+                    Unfolds(photo.mark == Mark.VIDEO && shown?.failed != true) { SeekBar(shown, muted.value) }
                     ActionBar(
                         model,
                         listOf(photo),
@@ -261,7 +261,11 @@ internal fun PhotoScreen(
                         onRate = { rating = !rating },
                         onDelete = { deleting = photo },
                         color = Shade,
-                        lead = { if (photo.mark != Mark.VIDEO) Action(R.drawable.ic_edit, "Edit") { opening = true } },
+                        lead = {
+                            AnimatedVisibility(photo.mark != Mark.VIDEO, enter = fadeIn(moves()) + expandHorizontally(moves()), exit = fadeOut(moves()) + shrinkHorizontally(moves())) {
+                                Action(R.drawable.ic_edit, "Edit") { opening = true }
+                            }
+                        },
                         end = { Action(R.drawable.ic_info, "Details") { details = true } },
                     )
                 }
@@ -277,6 +281,18 @@ internal fun PhotoScreen(
         }
     }
     if (details) DetailsPanel(model, photo.rel, onClose = { details = false })
+    Crossfade(edited, if (edited == null) Modifier.pointerInput(Unit) { deaf() } else Modifier, moves()) { shown ->
+        if (shown == null) return@Crossfade
+        EditScreen(model, shown, moves = clip?.file == shown.file, onSaved = { rel ->
+            onShow(rel)
+            model.leave(shown)
+        })
+    }
+}
+
+/** Take every finger from an editor that goes, as the core let go of its photo. */
+private suspend fun PointerInputScope.deaf() = awaitPointerEventScope {
+    while (true) awaitPointerEvent(PointerEventPass.Initial).changes.forEach { it.consume() }
 }
 
 /** What the bars over a photo are drawn on. */
@@ -509,13 +525,31 @@ internal fun Modifier.zooms(
     // The taps see each finger first, so a second one that zooms drags nothing.
     return pointerInput(key) { zoomed({ zoom.value.scale > 1f && free() }) { by, at, pan -> change(by, at, pan) } }
         .pointerInput(key) {
-            tapped(
-                free,
-                onTap,
-                onTwice = { if (zoom.value.scale > 1f) zoom.value = Zoom() else change(DOUBLE_TAP, it) },
-                onSlide = { at, by -> change(2f.pow(by / Doubling.toPx()), at) },
-            )
+            coroutineScope {
+                tapped(
+                    free,
+                    onTap,
+                    onTwice = {
+                        val from = zoom.value
+                        if (from.scale > 1f) zoom.value = Zoom() else change(DOUBLE_TAP, it)
+                        launch { zoom.come(from) }
+                    },
+                    onSlide = { at, by -> change(2f.pow(by / Doubling.toPx()), at) },
+                )
+            }
         }
+}
+
+/** Come [from] there to where the photo is zoomed, unless something else zooms it meanwhile. */
+private suspend fun MutableState<Zoom>.come(from: Zoom) {
+    val to = value
+    var last = from
+    value = from
+    animate(0f, 1f, animationSpec = moves()) { part, _ ->
+        if (value != last) throw CancellationException()
+        last = lerp(from, to, part)
+        value = last
+    }
 }
 
 /** Draw a photo as [zoom] says. */
@@ -618,7 +652,6 @@ private suspend fun PointerInputScope.zoomed(free: () -> Boolean, onZoom: (by: F
     }
 
 /** What the photo at [rel] says of itself, over the photo from the foot of the screen. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun DetailsPanel(model: LibraryModel, rel: String, onClose: () -> Unit) {
     val details by produceState<Details?>(null, rel) {
@@ -626,9 +659,11 @@ private fun DetailsPanel(model: LibraryModel, rel: String, onClose: () -> Unit) 
         // The reason is in the `Snackbar`, and a panel of nothing says less.
         if (value == null) onClose()
     }
-    ModalBottomSheet(onDismissRequest = onClose, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+    // Not before it is known how high it is.
+    val shown = details ?: return
+    Panel(onClose) {
         Column(Modifier.verticalScroll(rememberScrollState()).padding(start = Gutter, end = Gutter, bottom = 24.dp)) {
-            details?.let { for ((what, said) in lines(rel, it)) Line(what, said) }
+            for ((what, said) in lines(rel, shown)) Line(what, said)
         }
     }
 }
