@@ -4,8 +4,8 @@
 //! as on a system mount or in a sandbox without a trash portal, is deleted for good after a second
 //! question. A library elsewhere has no Trash of the desktop's, so there one question asks to
 //! delete them for good on a host, or into the trash bin of a Nextcloud that keeps one, as
-//! accent's remote vault asks. The view in front then steps on from the photos gone, before the
-//! watcher's news removes their rows.
+//! accent's remote vault asks. The view in front and every loupe then step on from the photos
+//! gone, before the watcher's news removes their rows.
 
 use crate::item::Item;
 use crate::source::Source;
@@ -304,20 +304,15 @@ fn delete(
     });
 }
 
-/// Step the view in front on from the photos `gone`: the loupe shows `next`, or goes back to the
-/// grid with none left, the grid selects it, and compare and survey drop what they showed of them.
+/// Step the views on from the photos `gone`: each loupe that shows one of them, in front or not
+/// (`Window::step_loupes_on`), the grid in front, which selects `next`, and compare and survey in
+/// front, which drop what they showed of them.
 fn step(window: &Rc<Window>, gone: &[String], next: Option<Item>) {
     // Their edits went with them, as the question said, so closing the window asks about none.
     window.edit.gone(gone);
     let gone: HashSet<String> = gone.iter().cloned().collect();
+    window.step_loupes_on(&gone);
     match window.front() {
-        Front::Loupe => match (window.loupe(), next) {
-            (Some(loupe), Some(next)) => {
-                loupe.show(&next);
-                window.loupe_moved();
-            }
-            _ => window.grid_with(None),
-        },
         Front::Grid => {
             if let (Some(grid), Some(next)) = (window.grid(), next) {
                 grid.select(&next);
@@ -337,7 +332,7 @@ fn step(window: &Rc<Window>, gone: &[String], next: Option<Item>) {
     }
 }
 
-/// The photo the grid or the loupe steps on to once the photos at `rels` are gone.
+/// The photo the grid selects once the photos at `rels` are gone.
 fn next(window: &Window, rels: &[String]) -> Option<Item> {
     let grid = window.grid()?;
     let order: Vec<String> = grid.items().map(|i| i.rel()).collect();
@@ -390,7 +385,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_views_step_on_past_the_last_photo_gone() {
+    fn the_grid_steps_on_past_the_last_photo_gone() {
         let order: Vec<String> = ["a", "b", "c", "d", "e"].map(String::from).into();
         let gone = |rels: &[&str]| {
             after(

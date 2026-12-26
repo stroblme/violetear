@@ -707,8 +707,8 @@ impl Grid {
         };
         let old: Vec<Item> = self.items().collect();
         // A partner a closed stack hid keeps its item as the stack opens, and one it shows as it
-        // closes, and a photo the duplicates or quality tab holds is its item, so the window has
-        // one item a photo.
+        // closes, and a photo a loupe or the duplicates or quality tab holds is its item, so the
+        // window has one item a photo.
         let hidden: Vec<Item> = self.partners.borrow().values().flatten().cloned().collect();
         let held = window.held();
         let mut by_rel: HashMap<String, Item> = (held.iter().chain(&old).chain(&hidden))
@@ -747,6 +747,9 @@ impl Grid {
         drop(renamed);
         let unselected = self.selection.selection().is_empty();
         let gone = splice(&self.store, &self.selection, &old, &items);
+        for loupe in window.loupes.borrow().iter() {
+            loupe.relisted(&old, &items);
+        }
         // The first photo is picked as an answer leaves none selected, so the culling keys always
         // have one, unless the photos that stay had none, as `Ctrl+Shift+A` leaves them.
         let left_unselected = unselected && gone < old.len();
@@ -779,9 +782,9 @@ impl Grid {
     }
 
     /// Give the photos `moves` renames, each `(from, to)` relative to the library, their new
-    /// names at once, those the store shows, those its closed stacks hide and those the
-    /// duplicates and quality tabs hold. Their old names in the index's answers are taken as
-    /// theirs until it answers with the new ones.
+    /// names at once, those the store shows, those its closed stacks hide and those the loupes
+    /// and the duplicates and quality tabs hold. Their old names in the index's answers are taken
+    /// as theirs until it answers with the new ones.
     pub fn rename(&self, moves: &[(String, String)]) {
         let hidden: Vec<Item> = self.partners.borrow().values().flatten().cloned().collect();
         let held = self.window.upgrade().map(|w| w.held()).unwrap_or_default();

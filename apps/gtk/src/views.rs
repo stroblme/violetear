@@ -258,9 +258,39 @@ impl Window {
                 if let Some(map) = window.map.borrow().clone() {
                     map.refresh();
                 }
+                window.refresh_unlisted();
             }
         });
         self.soon.replace(Some(id));
+    }
+
+    /// Ask again for each loupe's photo the grid does not list, which its answers leave as it was,
+    /// so one that changed reloads as the grid's do.
+    fn refresh_unlisted(self: &Rc<Self>) {
+        let Some(grid) = self.grid() else {
+            return;
+        };
+        let asked = grid.ticket();
+        for loupe in self.loupes.borrow().iter() {
+            let unlisted = loupe.item().filter(|i| grid.store.find(i).is_none());
+            let Some(item) = unlisted else {
+                continue;
+            };
+            let rel = item.rel();
+            self.ask_library(
+                "photo",
+                move |l| l.photo(&rel),
+                move |_, photo| {
+                    // A tab whose cell shows it takes the change in and asks for its thumbnail.
+                    if let Ok(Some(photo)) = photo
+                        && photo.rel == item.rel()
+                        && !item.is_shown()
+                    {
+                        item.update(photo, asked);
+                    }
+                },
+            );
+        }
     }
 
     /// Read the library's folders on a worker and show them in the Folders pane.
@@ -327,17 +357,19 @@ impl Window {
         }
     }
 
-    /// The photos the duplicates and quality tabs hold, whose items the grid takes as it lists
-    /// them.
+    /// The photos the loupes show and the duplicates and quality tabs hold, whose items the grid
+    /// takes as it lists them.
     pub(crate) fn held(&self) -> Vec<Item> {
-        let mut held = (self.groups.borrow().as_ref()).map_or_else(Vec::new, |g| g.items());
+        let loupes = self.loupes.borrow();
+        let mut held: Vec<Item> = loupes.iter().filter_map(|l| l.item()).collect();
+        held.extend((self.groups.borrow().as_ref()).map_or_else(Vec::new, |g| g.items()));
         held.extend((self.quality.borrow().as_ref()).map_or_else(Vec::new, |q| q.items()));
         held
     }
 
-    /// The item of each photo the window's views hold, by its path: the duplicates' and the
-    /// quality suspects', then the grid's with the partners its closed stacks hide, which win, so
-    /// a tab takes the one item the window has for a photo.
+    /// The item of each photo the window's views hold, by its path: the loupes', the duplicates'
+    /// and the quality suspects', then the grid's with the partners its closed stacks hide, which
+    /// win, so a tab takes the one item the window has for a photo.
     pub(crate) fn shared(&self) -> HashMap<String, Item> {
         let grid: Vec<Item> = self.grid().map(|g| g.items().collect()).unwrap_or_default();
         (self.held().into_iter().chain(self.with_partners(&grid)))
@@ -459,23 +491,26 @@ impl Window {
         });
     }
 
-    /// Title the loupe's tab after its photo, with the icon of its kind, and show it in the Info
-    /// pane.
+    /// Title each loupe's tab after its photo, with the icon of its kind, and show the photo of
+    /// the one in front in the Info pane.
     pub(crate) fn loupe_moved(&self) {
-        let Some((loupe, item)) = self.loupe().and_then(|l| Some((l.clone(), l.item()?))) else {
-            return;
-        };
-        if let Some(page) = self.page_of(&loupe.page) {
+        for loupe in self.loupes.borrow().iter() {
+            let (Some(item), Some(page)) = (loupe.item(), self.page_of(&loupe.page)) else {
+                continue;
+            };
             let rel = item.rel();
             page.set_title(rel.rsplit('/').next().unwrap_or(&rel));
-            // A window with no library is titled after its photo.
-            if self.loose.get() {
-                self.title.set_title(&rel);
-                self.window.set_title(Some(&rel));
-            }
             page.set_tooltip(&rel);
             let icon = crate::badges::kind_icon(Some(item.photo().kind));
             page.set_icon(Some(&gio::ThemedIcon::new(icon)));
+        }
+        let Some(item) = self.loupe().and_then(|l| l.item()) else {
+            return;
+        };
+        // A window with no library is titled after its photo.
+        if self.loose.get() {
+            self.title.set_title(&item.rel());
+            self.window.set_title(Some(&item.rel()));
         }
         self.sync_info();
         self.sync_tree();

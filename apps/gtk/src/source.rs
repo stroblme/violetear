@@ -114,6 +114,25 @@ impl Source {
         each!(self, l => l.photos(folder, q))
     }
 
+    /// The photo at `rel` as the index has it, looked for in its folder's in a library elsewhere.
+    pub fn photo(&self, rel: &str) -> Result<Option<Photo>> {
+        if let Some(library) = self.local() {
+            return Ok(library.photo_at(rel)?);
+        }
+        let folder = rel.rsplit_once('/').map_or("", |(folder, _)| folder);
+        let photos = self.photos(folder, &Query::default())?;
+        Ok(photos.into_iter().find(|p| p.rel == rel))
+    }
+
+    /// Whether the photo at `rel` is gone, by its file here, which may be back before the index
+    /// has it again, and by the index elsewhere. One that cannot be looked for is there still.
+    pub fn is_gone(&self, rel: &str) -> bool {
+        match self.local() {
+            Some(library) => matches!(library.root().join(rel).try_exists(), Ok(false)),
+            None => matches!(self.photo(rel), Ok(None)),
+        }
+    }
+
     pub fn photos_under(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
         let q = &self.hiding(q, folder);
         each!(self, l => l.photos_under(folder, q))

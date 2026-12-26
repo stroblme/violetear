@@ -34,7 +34,7 @@ use colibri_core::Kind;
 use colibri_core::decode::Rgba32F;
 use gtk::{gdk, glib};
 use std::cell::Cell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
@@ -434,7 +434,8 @@ impl Loupe {
     }
 
     /// Up to `before` photos before `item` in the grid's list and `after` after it, nearest
-    /// first, from where it stands, or from where it stood once the grid has let go of it.
+    /// first, from where it stands, or from where it stood once the grid has let go of it, the end
+    /// where that lists fewer now.
     fn neighbours(
         &self,
         grid: &Grid,
@@ -447,7 +448,10 @@ impl Loupe {
                 self.at.set(at);
                 (at, at + 1)
             }
-            None => (self.at.get(), self.at.get()),
+            None => {
+                let at = self.at.get().min(grid.store.n_items());
+                (at, at)
+            }
         };
         let item = |at: u32| grid.store.item(at).and_downcast::<Item>();
         (
@@ -457,6 +461,40 @@ impl Loupe {
                 .collect(),
             (on..on + after).filter_map(item).collect(),
         )
+    }
+
+    /// The grid lists `new` in place of `old`. Where the photo shown is not among them, note where
+    /// the photo after it stands now, or the end of those before it, which a step goes on from.
+    pub fn relisted(&self, old: &[Item], new: &[Item]) {
+        let Some(item) = self.item().filter(|item| !new.contains(item)) else {
+            return;
+        };
+        let at = old.iter().position(|i| *i == item);
+        let at = at.unwrap_or(self.at.get() as usize).min(old.len());
+        let places: HashMap<&Item, usize> = new.iter().enumerate().map(|(n, i)| (i, n)).collect();
+        let place = |item: &Item| places.get(item).copied();
+        let next = (old[at..].iter().find_map(place))
+            .or_else(|| Some(old[..at].iter().rev().find_map(place)? + 1));
+        // Another folder's list holds none of them, and leaves the place as it was.
+        if let Some(next) = next {
+            self.at.set(next as u32);
+        }
+    }
+
+    /// Show the photo after the one shown that `gone` does not hold, or the one before it at the
+    /// end, as the one shown went, and answer whether there is one.
+    pub(super) fn step_on(self: &Rc<Self>, gone: &HashSet<String>) -> bool {
+        let grid = self.window.upgrade().and_then(|w| w.grid());
+        let (Some(grid), Some(item)) = (grid, self.item()) else {
+            return false;
+        };
+        let all = grid.store.n_items();
+        let (before, after) = self.neighbours(&grid, &item, all, all);
+        let next = (after.iter().chain(&before)).find(|i| !gone.contains(&i.rel()));
+        if let Some(next) = next {
+            self.show(next);
+        }
+        next.is_some()
     }
 
     /// Keep what is decoded for the photos `moves` renames, each `(from, to)`, under their new
@@ -481,8 +519,8 @@ impl Loupe {
     /// Decode `rel` again, as after it was written over, showing it anew if it is shown.
     pub fn forget(self: &Rc<Self>, rel: &str) {
         self.decodes.forget(rel);
-        self.preview.clear();
         if let Some(item) = self.item().filter(|i| i.rel() == rel) {
+            self.preview.clear();
             self.show(&item);
         }
     }

@@ -356,7 +356,9 @@ pub fn legs(window: &Rc<Window>) {
 /// "<heading>" "<body>"`, which over WebDAV is the test server's Nextcloud trash and else Delete
 /// Permanently?, pictured into `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file. It
 /// prints `bench <drill> deleted photos=<n> files=<m> next=<rel>` once the stack's photos and
-/// sidecars are gone from the library and the grid selects the photo after it.
+/// sidecars are gone from the library and the grid selects the photo after it. On a host, whose
+/// news come at once, it then opens that photo in the loupe and removes it as another tool there
+/// would, and prints `bench <drill> removed loupe=<rel>` once the loupe has stepped on.
 async fn delete(window: &Rc<Window>, drill: &str, root: &Path, dav: bool) {
     let win = window.window.downgrade();
     let Some(grid) = window.grid() else {
@@ -421,6 +423,23 @@ async fn delete(window: &Rc<Window>, drill: &str, root: &Path, dav: bool) {
         files.len(),
         next.rel()
     );
+    if dav {
+        return;
+    }
+    let at = grid.items().position(|i| i == next);
+    let Some((at, after)) = at.and_then(|at| Some((at, grid.items().nth(at + 1)?))) else {
+        fail(drill, "the grid lists no photo after the next");
+    };
+    window.open_loupe(at as u32);
+    if let Err(e) = std::fs::remove_file(root.join(next.rel())) {
+        fail(drill, &format!("cannot remove {}: {e}", next.rel()));
+    }
+    let why = "the loupe never stepped on from a photo removed on the host";
+    soon(&win, 10, drill, why, || {
+        (window.loupe()?.item()? == after).then_some(())
+    })
+    .await;
+    println!("bench {drill} removed loupe={}", after.rel());
 }
 
 /// The photo the rename leg renames, and the name `{name}-r` gives it.

@@ -223,8 +223,8 @@ pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), Strin
     let dest = source.clone();
     let _busy = window.busy.start();
     // The index's news of our own write is no change by another tool.
-    let loupe = window.loupe();
-    if let Some(loupe) = &loupe {
+    let loupes = window.loupes.borrow().clone();
+    for loupe in &loupes {
         loupe.writing(Some(item.rel()));
     }
     let done = off_thread("save", move || {
@@ -234,7 +234,7 @@ pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), Strin
     let written = match done {
         Some(Ok(())) => {
             window.edit.forget(item);
-            if let Some(loupe) = &loupe {
+            for loupe in &loupes {
                 loupe.forget(&item.rel());
             }
             Ok(())
@@ -242,7 +242,7 @@ pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), Strin
         Some(Err(e)) => Err(e.to_string()),
         None => Err("its encoder stopped".to_string()),
     };
-    if let Some(loupe) = &loupe {
+    for loupe in &loupes {
         loupe.writing(None);
     }
     written

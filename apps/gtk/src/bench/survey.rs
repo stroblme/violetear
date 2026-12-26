@@ -25,8 +25,9 @@ const LANDSCAPE: &str = "2025/2025-08 Alps/IMG_0105.JPG";
 /// through its Survey (`from-compare advanced=true tiles=2 selected=3`). Last it surveys
 /// [`PORTRAIT`] beside [`LANDSCAPE`], selected in the
 /// grid, and prints `bench survey-follow pair hugged=2`, with a picture of each survey at `shot`
-/// and `<shot>.pair.png` unless that is `1`. It exits 1 where survey holds a photo it does not
-/// show, misses a change of the selection or outlines a photo's slot.
+/// and `<shot>.pair.png` unless that is `1`, moves survey into a pane of its own, selects three
+/// in the grid and brings survey back (`apart tiles=3 held=3`). It exits 1 where survey holds a
+/// photo it does not show, misses a change of the selection or outlines a photo's slot.
 pub fn follow(window: &Rc<Window>, shot: PathBuf) {
     let win = window.window.downgrade();
     let weak = Rc::downgrade(window);
@@ -126,6 +127,27 @@ pub fn follow(window: &Rc<Window>, shot: PathBuf) {
         }
         says(&format!("pair hugged=2 held={held}"), 2, held);
         picture(&window, &shot, "pair.png").await;
+
+        // Survey in a pane of its own, whose tab in front stays the same.
+        let _ =
+            gtk::prelude::WidgetExt::activate_action(&window.window, "win.move-tab-right", None);
+        soon(
+            &win,
+            10,
+            "survey-follow",
+            "survey never moved into a pane of its own",
+            || (window.splits.borrow().len() == 2).then_some(()),
+        )
+        .await;
+        window.grid_with(None);
+        grid.select_images(3);
+        window.bring_child(&survey.page);
+        let (_, held) = laid(
+            3,
+            "survey in a pane of its own did not follow the selection",
+        )
+        .await;
+        says(&format!("apart tiles=3 held={held}"), 3, held);
         quit(&win);
     });
 }

@@ -398,6 +398,9 @@ impl Window {
             loupe.rerender();
             self.loupe.replace(Some(loupe));
         }
+        if let Some(survey) = self.survey.borrow().clone() {
+            survey.follow();
+        }
         self.sync_info();
         self.sync_tree();
     }

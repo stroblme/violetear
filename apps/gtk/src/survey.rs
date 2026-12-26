@@ -65,8 +65,8 @@ pub struct Survey {
     /// The tiles' decodes on their way.
     wait: Wait,
     active: Cell<usize>,
-    /// The grid's selection and the tabs, heard while survey is open, with the handlers.
-    followed: RefCell<Vec<(glib::Object, glib::SignalHandlerId)>>,
+    /// The grid's selection, heard while survey is open, with the handler.
+    followed: RefCell<Option<(gtk::SelectionModel, glib::SignalHandlerId)>>,
     /// The grid's selection as survey last took it, so only a change of it is followed and a
     /// survey of compare's photos stays until the selection changes.
     seen: RefCell<Vec<Item>>,
@@ -175,40 +175,34 @@ impl Survey {
         self.reshape();
     }
 
-    /// Hear the grid's selection and the tabs, so survey shows the selection as it changes while
-    /// survey is in front, or as survey comes to the front.
+    /// Hear the grid's selection, so survey shows it as it changes while survey is in front, as it
+    /// does once survey comes to the front (`Window::front_changed`).
     fn follow_grid(self: &Rc<Self>) {
         self.unfollow();
         let Some(window) = self.window.upgrade() else {
             return;
         };
         let weak = Rc::downgrade(self);
-        let follow = move || {
-            if let Some(survey) = weak.upgrade() {
-                survey.follow();
-            }
-        };
-        let mut followed = self.followed.borrow_mut();
         if let Some(selection) = window.grid().and_then(|g| g.view.model()) {
-            let follow = follow.clone();
-            let handler = selection.connect_selection_changed(move |_, _, _| follow());
-            followed.push((selection.upcast(), handler));
+            let handler = selection.connect_selection_changed(move |_, _, _| {
+                if let Some(survey) = weak.upgrade() {
+                    survey.follow();
+                }
+            });
+            self.followed.replace(Some((selection, handler)));
         }
-        let tabs = window.tabs();
-        let handler = tabs.connect_selected_page_notify(move |_| follow());
-        followed.push((tabs.upcast(), handler));
     }
 
     fn unfollow(&self) {
-        for (object, handler) in self.followed.take() {
-            object.disconnect(handler);
+        if let Some((selection, handler)) = self.followed.take() {
+            selection.disconnect(handler);
         }
     }
 
     /// Show the grid's selection as it is now while survey is in front, where it changed since
     /// survey last took it, the active photo staying where it is still selected. An empty
     /// selection leaves survey as it is.
-    fn follow(self: &Rc<Self>) {
+    pub fn follow(self: &Rc<Self>) {
         let Some(window) = self.window.upgrade() else {
             return;
         };

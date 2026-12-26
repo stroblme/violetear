@@ -342,8 +342,8 @@ impl Edit {
         };
         if let Some(loupe) = window.loupe().filter(|l| l.item().as_ref() == Some(item)) {
             loupe.changed();
-            loupe.edits_settled();
         }
+        self.settled(item);
         window.sync_front();
     }
 
@@ -478,12 +478,14 @@ impl Edit {
         self.settled(item);
     }
 
-    /// Tell the loupe showing `item` that its edits may no longer be unsaved, for a preview Keep
-    /// Editing kept.
+    /// Tell the loupes showing `item` that its edits may no longer be unsaved, for a preview Keep
+    /// Editing kept and a photo that is gone.
     fn settled(&self, item: &Item) {
-        let loupe = self.window().and_then(|w| w.loupe());
-        if let Some(loupe) = loupe.filter(|l| l.item().as_ref() == Some(item)) {
-            loupe.edits_settled();
+        let loupes = self.window().map(|w| w.loupes.borrow().clone());
+        for loupe in loupes.unwrap_or_default() {
+            if loupe.item().as_ref() == Some(item) {
+                loupe.edits_settled();
+            }
         }
     }
 
@@ -518,12 +520,13 @@ impl Edit {
                 .collect();
             edits.extend(moved);
         }
-        // A render in flight under the loupe's photo's old name is dropped as it lands, so it is
+        // A render in flight under a loupe's photo's old name is dropped as it lands, so it is
         // asked again under the new one.
-        if let Some(loupe) = self.window().and_then(|w| w.loupe())
-            && (loupe.item()).is_some_and(|item| moves.iter().any(|(_, to)| *to == item.rel()))
-        {
-            loupe.rerender();
+        let loupes = self.window().map(|w| w.loupes.borrow().clone());
+        for loupe in loupes.unwrap_or_default() {
+            if (loupe.item()).is_some_and(|item| moves.iter().any(|(_, to)| *to == item.rel())) {
+                loupe.rerender();
+            }
         }
     }
 

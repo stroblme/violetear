@@ -151,8 +151,10 @@
 //!   followed|came-back> tiles=<n> … held=<n>`, rates the first and the last tile with Auto
 //!   Advance on, printing `bench survey-follow advanced to=1 rated=3 last=<n>`, compares three
 //!   photos, rates the candidate with Auto Advance on and runs Survey there, printing `bench
-//!   survey-follow from-compare advanced=true tiles=2 selected=3 held=2`, and last prints `bench
-//!   survey-follow pair hugged=2` for a portrait beside a landscape. It exits 1 where survey holds
+//!   survey-follow from-compare advanced=true tiles=2 selected=3 held=2`, prints `bench
+//!   survey-follow pair hugged=2` for a portrait beside a landscape, and last `bench survey-follow
+//!   apart tiles=3 held=3` once survey, moved into a pane of its own, followed the selection as it
+//!   came back to the front. It exits 1 where survey holds
 //!   a photo it does not show, misses a change of the selection, draws a photo's outline around
 //!   more than the photo, or where compare's candidate or Survey does not follow (`survey.rs`).
 //! - `COLIBRI_BENCH_MENU=1` with a folder inside `/tmp`: opens the photo menu by real input
@@ -348,7 +350,9 @@
 //!   the closed stack of `IMG_0102.JPG` by Move to Trash…, answering its one question, printed as
 //!   `bench <drill> asked "<heading>" "<body>"` and pictured into `COLIBRI_BENCH_ELSEWHERE_SHOT`
 //!   where it names a file, then print `bench <drill> deleted photos=2 files=<m> next=<rel>` once
-//!   the stack's photos and sidecars are gone and the grid selects the photo after it.
+//!   the stack's photos and sidecars are gone and the grid selects the photo after it, and on a
+//!   host `bench remote-delete removed loupe=<rel>` once the loupe stepped on from a photo another
+//!   tool removed there.
 //! - `COLIBRI_BENCH_REMOTE_RENAME=<library>` with a library inside `/tmp`: opens it as
 //!   `COLIBRI_BENCH_REMOTE` does, renames `DSCF0004.JPG` by `{name}-r` through the Rename dialog,
 //!   planned and run on the host, and prints `bench remote-rename renamed <rel>` once the host
@@ -468,8 +472,9 @@
 //!   files=<m> next=<rel> via=<trash|delete>` once the stack's photos and sidecars are gone and
 //!   the grid selects the photo after it, `bench delete loupe shown=<rel> unsaved=0` once the
 //!   loupe shows the photo after its own, edited first, whose question names the edits not saved,
-//!   which go with it, and `bench delete compare candidate=<rel>` once compare's candidate
-//!   has stepped on (`trash.rs`).
+//!   which go with it, `bench delete split left=<rel> right=<rel>` once two loupes on one photo
+//!   have both stepped on from it, and `bench delete compare candidate=<rel>` once compare's
+//!   candidate has stepped on (`trash.rs`).
 //! - `COLIBRI_BENCH_SPLIT=1` (or `<file.png>` for a picture of the split view) with a folder:
 //!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, turns the wheel over a slider
 //!   and over the crop's aspect with every section open and prints `bench sidebar scroll
@@ -492,6 +497,18 @@
 //!   reloaded exposure=1.0` once Reload decoded a second write with a new edit over it, and
 //!   `bench reload unedited reloaded=true banner=false` once a write over it unedited reloaded it
 //!   without asking (`reload.rs`).
+//! - `COLIBRI_BENCH_LOUPES=1` with a folder inside `/tmp`: opens a loupe behind the grid's tab and
+//!   one in a pane beside it, and prints `bench loupes renamed behind=<name>` once the one behind
+//!   follows a rename, `bench loupes saved kept=true` where it stays on a photo another tool saved
+//!   by a rename over it and on one gone for a moment, `bench loupes removed behind=<name>
+//!   beside=<name>` once both step on past three photos removed at once, and `bench loupes end
+//!   beside=<name>` once one steps back from the last photo. A photo removed with edits not saved
+//!   prints `bench loupes unsaved kept=true then=<name>` once both stayed until its edits were
+//!   undone, one saved over and renamed while the grid lists another folder `bench loupes unlisted
+//!   reloads=2 renamed=<name> one-item=true`, `bench loupes elsewhere behind=<name>
+//!   beside=<name>` once both stepped to the one photo of the folder the grid lists, one by an
+//!   arrow and one as its photo was removed, and `bench loupes lone front=grid` once that one is
+//!   removed too (`loupes.rs`).
 //! - `COLIBRI_BENCH_DAV_LOADING=<library>` with a library inside `/tmp`: opens it through
 //!   colibri-dav's test server with each answer held back 100 ms, and prints `bench dav-loading
 //!   held places=<n> photos=<m> rows=<k>` once the grid holds places for the photos still coming,
@@ -522,8 +539,10 @@
 //!   several windows=4 opened=<rel>,<rel>` once a window of each shows its first photo. Last it
 //!   copies a photo into the first window's folder as `IMG_0199.JPG` and over the photo shown
 //!   there, and prints `bench single landed=IMG_0199.JPG reloaded=true` once the window lists the
-//!   new photo and the loupe has reloaded the one written over. It exits 1 where the window offers
-//!   a view of a whole library or a photo of its folder opens elsewhere.
+//!   new photo and the loupe has reloaded the one written over, then splits the photo shown into a
+//!   second loupe and removes it, and prints `bench single removed=<rel> shown=<rel>,<rel>
+//!   title=<rel>` once both have stepped on. It exits 1 where the window offers a view of a whole
+//!   library or a photo of its folder opens elsewhere.
 //! - `COLIBRI_BENCH_SHOTS=<dir>` beside `COLIBRI_BENCH_WINDOWS`, `_PANES`, `_SINGLE` or `_MAP`
 //!   writes into `<dir>` a picture of each window once a folder opened in the second, of the two
 //!   loupes side by side, of the window with no library once it stepped and once it shows the
@@ -646,6 +665,7 @@ mod edit;
 mod grid;
 mod library;
 mod loupe;
+mod loupes;
 mod output;
 mod places;
 mod previews;
@@ -771,6 +791,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(shot) = shot("COLIBRI_BENCH_RELOAD") {
         reload::reload(window, shot);
+    }
+    if std::env::var_os("COLIBRI_BENCH_LOUPES").is_some() {
+        loupes::loupes(window);
     }
     let hold = |name: &str| std::env::var(name).ok().map(|v| v == "hold");
     if let Some(hold) = hold("COLIBRI_BENCH_VIDEO") {

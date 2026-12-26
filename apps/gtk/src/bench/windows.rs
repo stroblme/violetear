@@ -11,6 +11,7 @@ use adw::prelude::*;
 use gtk::glib;
 use std::cell::Cell;
 use std::rc::Rc;
+use std::time::Instant;
 
 /// `COLIBRI_BENCH_WINDOWS`: New Window twice, which presents one start screen, a folder opened
 /// from the window with a library, which the start screen takes, the same folder again, which
@@ -157,7 +158,8 @@ fn spawn_with(path: &std::path::Path) {
 /// photo of another folder, which opens in a window of its own, and one on a photo of the first
 /// folder, which the first window shows. A launch on two photos of a third folder and one of a
 /// fourth opens a window on the first photo of each, and last a photo another tool adds to the
-/// first window's folder lands in its photos and one it writes over the photo in front reloads.
+/// first window's folder lands in its photos and one it writes over the photo in front reloads, and
+/// one it removes, shown in two loupes, has both step on.
 pub fn single(window: &Rc<Window>) {
     let mut step = 0;
     let mut opened = String::new();
@@ -166,6 +168,8 @@ pub fn single(window: &Rc<Window>) {
     let mut saving: Option<std::path::PathBuf> = None;
     // How often the loupe had reloaded before another tool wrote over the photo in front.
     let mut reloads = 0;
+    // When another tool removed a photo.
+    let mut since = Instant::now();
     let reloaded = || crate::loupe::RELOADS.load(std::sync::atomic::Ordering::Relaxed);
     poll(window, move |window| {
         keep_chrome(window);
@@ -340,7 +344,8 @@ pub fn single(window: &Rc<Window>) {
                 }
                 println!("bench single landed={LANDED} reloaded=true");
                 if shots().is_none() {
-                    return true;
+                    step = 8;
+                    return false;
                 }
                 window.pick_photo(LANDED, true);
                 settled = 0;
@@ -353,6 +358,33 @@ pub fn single(window: &Rc<Window>) {
                 }
                 if let Some(dir) = shots() {
                     super::shot(&window.window, &dir.join("single-file-landed.png"));
+                }
+            }
+            // The photo in front, split into a second loupe, removed by another tool.
+            8 => {
+                let _ = WidgetExt::activate_action(&window.window, "win.split-right", None);
+                opened = item.rel();
+                if let Err(e) = std::fs::remove_file(folder.join(&opened)) {
+                    fail("single", &format!("cannot remove {opened}: {e}"));
+                }
+                since = Instant::now();
+            }
+            9 => {
+                let loupes = window.loupes.borrow().clone();
+                let shown: Vec<String> = (loupes.iter().filter_map(|l| l.item()))
+                    .map(|i| i.rel())
+                    .collect();
+                let stepped = shown.len() == 2 && !shown.contains(&opened);
+                if !stepped && since.elapsed().as_secs() < 10 {
+                    return false;
+                }
+                println!(
+                    "bench single removed={opened} shown={} title={}",
+                    shown.join(","),
+                    window.title.title()
+                );
+                if !stepped || shown[0] != shown[1] || window.title.title() != shown[1] {
+                    fail("single", "a loupe kept a photo another tool removed");
                 }
                 return true;
             }

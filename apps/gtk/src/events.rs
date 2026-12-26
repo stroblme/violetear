@@ -50,6 +50,9 @@ impl Window {
             self.count_batch(0, 0);
         }
         self.palette.heard(&event);
+        if let Event::Removed(rel) = &event {
+            self.photo_removed(rel.clone());
+        }
         match event {
             Event::Walked | Event::Changed(_) | Event::Removed(_) | Event::Folders => {
                 self.refresh_soon()

@@ -7,12 +7,24 @@
 //! on with the old preview until the edit is saved or dropped, and then the photo reloads. A save
 //! meanwhile renders the file as it is on disk now, so the banner says that a save applies the
 //! edits to the changed file.
+//!
+//! A photo whose file is gone has each loupe that shows it step on, as Move to Trash does, but one
+//! with edits not saved, which stays until they are saved or dropped. A tool that saves by a rename
+//! over the file never leaves it missing by the time the library looks, and one that takes the
+//! file away first brings it back within [`BACK`], after which the loupe looks again.
 
 use super::Loupe;
 use crate::item::Item;
+use crate::window::Window;
+use gtk::glib;
 use gtk::prelude::*;
 use std::cell::RefCell;
+use std::collections::HashSet;
 use std::rc::Rc;
+use std::time::Duration;
+
+/// How long a photo that is gone has to come back before the loupes step on from it.
+const BACK: Duration = Duration::from_secs(1);
 
 /// How many times a photo reloaded, for the export drill, which writes over its photo itself.
 #[cfg(feature = "bench")]
@@ -25,6 +37,8 @@ pub(super) struct Disk {
     reload: gtk::Button,
     /// The photo whose old preview Keep Editing kept, by its path.
     kept: RefCell<Option<String>>,
+    /// The photo that is gone and stays shown for its edits not saved, by its path.
+    gone: RefCell<Option<String>>,
     /// The photo an overwrite of ours is writing, whose change is no news.
     writing: RefCell<Option<String>>,
 }
@@ -63,6 +77,7 @@ impl Disk {
             keep,
             reload,
             kept: RefCell::default(),
+            gone: RefCell::default(),
             writing: RefCell::default(),
         }
     }
@@ -139,13 +154,20 @@ impl Loupe {
     }
 
     /// The photo shown no longer holds edits not saved, as it was saved or its edit dropped, so
-    /// a preview Keep Editing kept gives way to its file as it is now.
+    /// a preview Keep Editing kept gives way to its file as it is now, and a photo that is gone
+    /// to the next.
     pub fn edits_settled(self: &Rc<Self>) {
         let (Some(window), Some(item)) = (self.window.upgrade(), self.item()) else {
             return;
         };
-        let kept = self.disk.kept.borrow().as_deref() == Some(&item.rel());
-        if kept && !window.edit.unsaved(&item.rel()) {
+        let rel = item.rel();
+        if window.edit.unsaved(&rel) {
+            return;
+        }
+        let gone = self.disk.gone.take().is_some_and(|gone| gone == rel);
+        if gone {
+            window.photo_removed(rel);
+        } else if self.disk.kept.borrow().as_deref() == Some(&rel) {
             self.reload(&item);
         }
     }
@@ -173,6 +195,81 @@ impl Loupe {
         match reload {
             true => self.disk.reload.emit_clicked(),
             false => self.disk.keep.emit_clicked(),
+        }
+    }
+}
+
+impl Window {
+    /// The loupes that show the photo at `rel`.
+    fn loupes_on(&self, rel: &str) -> Vec<Rc<Loupe>> {
+        let loupes = self.loupes.borrow();
+        let on = loupes
+            .iter()
+            .filter(|l| l.item().is_some_and(|i| i.rel() == rel));
+        on.cloned().collect()
+    }
+
+    /// The photo at `rel` is gone, as the library says: have the loupes that show it step on
+    /// where it is gone still after [`BACK`] and the writes on their way, as a rename of ours may
+    /// have moved it.
+    pub(crate) fn photo_removed(self: &Rc<Self>, rel: String) {
+        if self.loupes_on(&rel).is_empty() {
+            return;
+        }
+        let weak = Rc::downgrade(self);
+        glib::spawn_future_local(async move {
+            glib::timeout_future(BACK).await;
+            let Some(writes) = weak.upgrade().map(|w| w.writes.clone()) else {
+                return;
+            };
+            writes.run(|| ()).await;
+            let asked = rel.clone();
+            if let Some(window) = weak.upgrade() {
+                window.ask_library(
+                    "photo",
+                    move |l| l.is_gone(&asked),
+                    move |window, gone| {
+                        if gone {
+                            window.photo_gone(rel);
+                        }
+                    },
+                );
+            }
+        });
+    }
+
+    /// Have the loupes that show the photo at `rel`, which is gone, step on, and look for the
+    /// photo each then shows, which may have gone with it, but stay on one with edits not saved.
+    fn photo_gone(self: &Rc<Self>, rel: String) {
+        let loupes = self.loupes_on(&rel);
+        if self.edit.unsaved(&rel) {
+            for loupe in loupes {
+                loupe.disk.gone.replace(Some(rel.clone()));
+            }
+            return;
+        }
+        self.step_loupes_on(&HashSet::from([rel.clone()]));
+        for item in loupes.iter().filter_map(|l| l.item()) {
+            if item.rel() != rel {
+                self.photo_removed(item.rel());
+            }
+        }
+    }
+
+    /// Have each loupe that shows a photo of `gone` show the next that stays, or the one before it
+    /// at the end. With none left the loupe in front gives way to the grid, where there is one.
+    pub(crate) fn step_loupes_on(&self, gone: &HashSet<String>) {
+        let front = self.front_loupe_page();
+        let mut moved = false;
+        for loupe in gone.iter().flat_map(|rel| self.loupes_on(rel)) {
+            if loupe.step_on(gone) {
+                moved = true;
+            } else if front.as_ref().is_some_and(|f| Rc::ptr_eq(f, &loupe)) {
+                self.grid_with(None);
+            }
+        }
+        if moved {
+            self.loupe_moved();
         }
     }
 }

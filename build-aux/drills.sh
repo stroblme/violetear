@@ -367,6 +367,11 @@ drill_reload() {
 		on_copy COLIBRI_BENCH_RELOAD=1
 }
 
+drill_loupes() {
+	expect 'bench loupes lone front=grid' "a loupe behind another tab or beside the one in front kept the old name of a photo renamed, never reloaded one saved over, left one saved over or with edits not saved, or kept one that another tool removed" \
+		on_copy COLIBRI_BENCH_LOUPES=1
+}
+
 drill_camera() {
 	expect 'bench camera closed session=closed' "the fake camera's live view or settings never reached the Camera tab, a click on the live view never focused there with its AF frame drawn in green, its button never cancelled that, one beside the image or one too many reached the camera, its shots never landed under the template's next free numbers, a pair split, or closing the tab never ended the session" \
 		on_copy COLIBRI_BENCH_CAMERA=1
@@ -394,7 +399,7 @@ drill_frame() {
 }
 
 drill_remote_delete() {
-	expect 'bench remote-delete deleted photos=2' "Move to Trash… on a library over ssh never asked Delete Permanently? once, or never deleted the closed stack's photos and sidecars on the host, or the grid did not step on to the photo after it" \
+	expect 'bench remote-delete removed loupe=' "Move to Trash… on a library over ssh never asked Delete Permanently? once, or never deleted the closed stack's photos and sidecars on the host, or the grid did not step on to the photo after it, or the loupe from one another tool removed there" \
 		elsewhere COLIBRI_BENCH_REMOTE_DELETE
 }
 

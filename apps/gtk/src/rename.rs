@@ -502,7 +502,7 @@ fn follow(window: &Window, moves: &[(String, String)]) {
     if let Some(grid) = window.grid() {
         grid.rename(moves);
     }
-    if let Some(loupe) = window.loupe.borrow().clone() {
+    for loupe in window.loupes.borrow().iter() {
         loupe.renamed(moves);
     }
     if let Some(compare) = window.compare.borrow().clone() {
@@ -514,7 +514,7 @@ fn follow(window: &Window, moves: &[(String, String)]) {
     window.edit.renamed(moves);
     window.palette.renamed(moves);
     window.folders.rename(moves);
-    // Retitles the loupe's tab after its photo's new name.
+    // Retitles the loupes' tabs after their photos' new names.
     window.loupe_moved();
     window.sync_info();
 }

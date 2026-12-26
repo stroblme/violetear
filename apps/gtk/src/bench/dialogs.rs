@@ -19,6 +19,8 @@ use std::time::{Duration, Instant};
 thread_local! {
     /// The photos the library has reported changed, by path.
     static HEARD: RefCell<HashSet<String>> = RefCell::default();
+    /// The photos the library has reported removed, by path.
+    static GONE: RefCell<HashSet<String>> = RefCell::default();
     /// What the last import copied, and the duplicates its plan skipped.
     static IMPORTED: Cell<Option<(usize, usize)>> = const { Cell::new(None) };
     /// The undo of the last rename.
@@ -35,11 +37,19 @@ pub(super) fn heard_of(rel: &str) -> bool {
     HEARD.with_borrow(|h| h.contains(rel))
 }
 
+/// Whether the library has reported the photo at `rel` removed since the drill started.
+pub(super) fn heard_gone(rel: &str) -> bool {
+    GONE.with_borrow(|g| g.contains(rel))
+}
+
 /// Note the photo a change of the library names.
 pub fn heard(event: &Event) {
     match event {
         Event::Changed(rel) => {
             HEARD.with_borrow_mut(|h| h.insert(rel.clone()));
+        }
+        Event::Removed(rel) => {
+            GONE.with_borrow_mut(|g| g.insert(rel.clone()));
         }
         Event::PutBack(n) => PUT_BACK.set(Some(*n)),
         _ => {}

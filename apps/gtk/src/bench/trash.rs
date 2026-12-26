@@ -30,8 +30,9 @@ const XMP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="htt
 /// gone from the library and the grid selects the photo after it, then does the same to
 /// [`SHOWN`] in the loupe, edited first, so its question has to name the edits not saved, `bench
 /// delete loupe shown=<rel> unsaved=0` once the loupe shows the next photo and no edits are left,
-/// and to compare's candidate, `bench delete compare candidate=<rel>` once the photo after it is
-/// the candidate.
+/// to the photo then shown, split into a second loupe, `bench delete split left=<rel>
+/// right=<rel>` once both show the photo after it, and to compare's candidate, `bench delete
+/// compare candidate=<rel>` once the photo after it is the candidate.
 /// A `shot` that is no `1` gets pictures of the two questions as `<shot>` and
 /// `<shot>.permanent.png`, and of the loupe's as `<shot>.edits.png`. It deletes, so it refuses a
 /// library outside `/tmp` and a trash outside the launch's scratch data directory.
@@ -134,6 +135,28 @@ pub fn delete(window: &Rc<Window>, shot: Option<PathBuf>) {
         if window.edit.unsaved_count() != 0 {
             fail("delete", "the photo deleted kept its edits");
         }
+        // The photo shown in two loupes, which both step on from it.
+        let (shown, next) = neighbour(&window, &next.rel());
+        let _ = WidgetExt::activate_action(&window.window, "win.split-right", None);
+        let why = "the loupe never split into a second one with the keyboard";
+        let second = soon(&win, 10, "delete", why, || {
+            let second = window.loupes.borrow().get(1).cloned()?;
+            (second.page.has_focus() && second.item().as_ref() == Some(&shown)).then_some(second)
+        })
+        .await;
+        let path = root.join(shown.rel());
+        let mut files = vec![path.clone()];
+        files.extend(Some(sidecar::path_for(&path)).filter(|s| s.is_file()));
+        xtest("key Delete").await;
+        answer(&window, &files, None).await;
+        let why = "a loupe beside the one in front never stepped on from the photo deleted";
+        soon(&win, 10, "delete", why, || {
+            let stepped = |l: &Rc<crate::loupe::Loupe>| l.item().as_ref() == Some(&next);
+            (stepped(&loupe) && stepped(&second)).then_some(())
+        })
+        .await;
+        println!("bench delete split left={0} right={0}", next.rel());
+        window.close_tab(&second.page);
         // Compare's candidate, after which the next photo of the pool is the candidate.
         grid.select_images(3);
         window.grid_with(None);
