@@ -67,15 +67,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Editing works on rendered formats (JPEG, PNG, TIFF, WebP and GIF, with HEIF, AVIF and JPEG XL waiting for a decoder each), and a RAW is developed by a decode stage in front of the same pipeline, so it is edited, saved and exported like any photo (user decision 2026-12-17).
   A file's kind is told by its extension, any case, and a `.xmp` is never a photo.
 - **Metadata lives in XMP sidecars.**
-  Ratings, flags, colour labels, tags, captions and places go into `<name>.<ext>.xmp` beside each file, RAW and video included, which digiKam and darktable read under the same name.
+  Ratings, flags, colour labels, tags, captions, copyrights and places go into `<name>.<ext>.xmp` beside each file, RAW and video included, which digiKam and darktable read under the same name.
   A RAW also gets Lightroom's `<stem>.xmp`, kept in step with its own and read where that is missing.
   A sidecar keeps whatever another tool wrote into it, so colibri rewrites only its own fields, in the forms digiKam, darktable and Lightroom write.
   The photo itself is never written for metadata until the app is stable.
 - **Sidecars** are read by a small XMP module of colibri's own over `roxmltree`, which finds each property by its namespace URI, whatever its prefix, its form or the `rdf:Description` it sits in.
   Each field reads from the first property that holds it, since digiKam and darktable both read the first alias they find.
   The flag comes from `xmp:Rating="-1"`, `xmpDM:pick`, `digiKam:PickLabel` and `xmpDM:good` in that order, the stars from `xmp:Rating`, and the colour label from `xmp:Label`, `digiKam:ColorLabel` and `darktable:colorlabels`.
-  Tags come from `lr:hierarchicalSubject` without darktable's own `darktable|…` entries, else `digiKam:TagsList`, else `dc:subject`, and the title and caption are the `x-default` items of `dc:title` and `dc:description`.
-  A write changes only the fields that differ from what the file reads as, in `xmp:Rating`, `xmpDM:pick`, `xmp:Label`, `lr:hierarchicalSubject`, `dc:subject`, `dc:title` and `dc:description`.
+  Tags come from `lr:hierarchicalSubject` without darktable's own `darktable|…` entries, else `digiKam:TagsList`, else `dc:subject`, and the title, caption and copyright are the `x-default` items of `dc:title`, `dc:description` and `dc:rights`.
+  The copyright is read from `tiff:Copyright` where a sidecar holds no `dc:rights`, as digiKam reads the two, while darktable and Lightroom write `dc:rights` alone.
+  A write changes only the fields that differ from what the file reads as, in `xmp:Rating`, `xmpDM:pick`, `xmp:Label`, `lr:hierarchicalSubject`, `dc:subject`, `dc:title`, `dc:description` and `dc:rights`.
   It also updates or removes each alias of a changed field that the file already holds, such as `digiKam:ColorLabel`, because digiKam would read the stale one first.
   A reject is `xmp:Rating="-1"` as darktable writes it, so a rejected photo's sidecar keeps no stars, and a label name colibri does not know, such as digiKam's `Orange`, stays until the user sets another.
   Each edit is spliced into the original text and read back before the safe save, so every other byte stays as another tool wrote it.
@@ -581,7 +582,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The library's events come as `event` notifications, and a link lost unasked reaches the window as `Event::WorkerGone`, whose Reopen connects again.
   The window pings every 10 s, and a host that has been pinged ends after 90 s without a line, so a link that died without closing leaves no server behind.
   A call waits 30 s from the last byte either side read, so a long answer crossing a slow link is a busy link and not a lost one, and four threads answer on the host, so a thumbnail being made never holds up a query.
-- **The methods** are `hello`, `folders`, `photos`, `photos_under`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `duplicates`, `set_meta`, `edit_meta`, `rename_plan`, `rename_run`, `delete`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name, `rename::plan`, `rename::run` and `trash::delete` among them.
+- **The methods** are `hello`, `folders`, `tags`, `photos`, `photos_under`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `duplicates`, `set_meta`, `edit_meta`, `rename_plan`, `rename_run`, `delete`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name, `rename::plan`, `rename::run` and `trash::delete` among them.
   A method that may work longer than a call's deadline, as a first find of duplicates reading every file that shares its size, sends an empty part every 10 s meanwhile, so the window takes the link for a busy one.
   `RemoteLibrary` offers them as `Library` does, so the window can hold either behind one type, which works out the stacks from the answer of `photos_under` alike for both.
   Its `thumbnail` and `read` answer the path of a local copy, as `thumb::thumbnail` does, since the core decodes from a path.
@@ -873,6 +874,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo's decode is stamped with its file's size and mtime, read as it is decoded, so the index's news of a change tells it apart from a rating, and an overwrite of ours is no news to ask about.
 - Every loupe of the window hears of its own photo, in front or not, so one in another pane or behind another tab reloads, takes a new name and steps on as the one in front does.
   Compare and survey hear of a rename, a Move to Trash and a removal in the same way (`Window::step_on`).
+  A photo of theirs that another tool saved over is decoded again at once, in compare at the zoom it has, with nothing asked first, as neither shows an edit.
+  What each of the three holds is told from the file on disk by the store it decodes with (`Decodes::on_changed`).
+  A photo they show that the grid does not list is asked for again with the library's news, so it takes a changed rating too.
   A photo another tool removes has each view that shows it step on as Move to Trash does (Deleting), in a window with no library too.
   A tool that saves by a rename over the file never leaves it missing by the time the library looks, and for one that takes the file away first the window waits a second and looks for the file again before its views step on.
   A photo with edits not saved stays until they are saved or dropped, so a file that goes never takes them along.
@@ -984,13 +988,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The other shots of a burst are left as they were, as in Lightroom, where a key on a closed stack acts on its top alone, since each shot is a photo of its own.
 - A culling key or an Info edit in the duplicates or quality tab, or in compare opened from one, reaches each RAW+JPEG partner of the photos it acts on, the files of their folder that share their stem, whatever the grid shows (user decision 2026-12-16).
   A partner the tab lists itself is culled only on its own, so the best a group keeps stays as it was.
-  Edit RAW+JPEG Partners Together (Preferences, `cull_partners` in the config, on by default) turns that off, so such an edit acts on its photos alone, and an Info entry written as the pane moves on goes by the tab then in front.
+  Edit RAW+JPEG Partners Together (Preferences, `cull_partners` in the config, on by default) turns that off, so such an edit acts on its photos alone.
+  An Info entry written as the pane moves on goes by the tab it was typed in, whichever is in front by then.
 - Stars given to a rejected photo lift the reject and a reject takes the stars, since a sidecar keeps both in `xmp:Rating` as darktable writes it.
   A reject lifted with `U` therefore leaves the photo unrated, as in darktable, and the window's Undo is the way back to the stars it had (user decision 2026-12-15).
 - An edit shows on the photo at once and is written through `Library::edit_meta` on the window's one writer thread, in order, so a slow disk never holds up typing and two quick edits of one photo land as they were made.
   The write carries the fields the edit changed alone, so another tool's change to the photo's other fields stays and shows on it once the write lands.
   A write asked for while a rename or its Undo is on its way finds the photo under the name the rename leaves it, since the writer makes the rename first.
-  A write that fails puts the photo back and says why in a toast, and the window waits for the writes on their way as it closes, opens another library or quits.
+  A write that fails puts the photo back and says why in a toast, and the window waits for the writes on their way as it closes, opens another library or quits, and stays responsive meanwhile (`Window::once_written`).
 - An edit of several photos says what it did in a toast with Undo ("Rated 12 photos 3 stars"), which writes back what each held before.
 - Every culling and metadata write is a step of the window's history (`history.rs`), a rating or a flag, a label, an Info pane edit, a place cleared, a geotag and a batch rename, which Undo and Redo walk wherever the loupe is not in front.
   A step is the pair of writes that put the fields it changed back and forth over what the photos hold by then, so a change another tool made since to any other field stays, the same writes a toast's Undo makes, so a toast's Undo is the history's Undo of its step, and one made before others is undone with no redo, as the steps after it start from what it left.
@@ -1017,7 +1022,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Info
 
 - The current photo's metadata to edit over its details to read, its name heading the pane over its folder.
-- Stars, colour label and flag are flat `AdwToggleGroup`s in that order, and the title, caption and tags are `AdwEntryRow`s, saved on Enter or as the keyboard leaves them, the tags written comma-separated as `a/b` paths.
+- Stars, colour label and flag are flat `AdwToggleGroup`s in that order, and the title, caption, tags and copyright are `AdwEntryRow`s, saved on Enter or as the keyboard leaves them, the tags written comma-separated as `a/b` paths.
+- Copyright stands below the tags suggested and shows the photo's own EXIF's where its sidecar holds none, so emptying the entry takes the sidecar's away and the EXIF's shows again.
+- While a tag is typed, the library's tags with a word that begins with what stands after the last comma show in a list under the entry, the one on most photos first and at most eight of them (`complete.rs`).
+  A part of a nested tag counts as a word too, so `be` finds `places/beach`, and a tag the entry holds already is left out.
+  Down and Up pick one and Enter or a click takes it and goes on after a comma, while Enter with none picked saves what is typed and Escape closes the list and keeps it.
+  The keyboard never leaves the entry, and the tags are read once as it comes there, so no keystroke waits for the library.
 - The details are a grid of names and selectable values under Photo (taken, size, file size), Camera (camera, lens, focal length, aperture, shutter, ISO) and Location (coordinates and altitude), each only where the file or the sidecar says it.
   Tab passes the values and the photo's name, where GTK would select their text, while a click still gives one the keyboard for `Ctrl+C`.
 - Show on Map brings up the map close on the photo's place, and Clear Place takes the sidecar's place off, with Undo in the toast (`place.rs`).
@@ -1033,7 +1043,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each question waits for the sidecar writes before it, as the index has the photo's new tags only then.
   In a library of 50,000 photos they show about 160 ms after a step and 310 ms after the first one behind a write (AMCOMP at a load of 7, 2026-12-25).
 - With several photos current it shows what they share, says Mixed where a text differs and writes an edit to all of them, a tag added or removed going onto or off each, so the tags they do not share stay.
-- An edit still in an entry is written to the photos it was made for before the pane moves on to others.
+- An edit still in an entry is written to the photos it was made for before the pane moves on to others or the window closes.
 
 ### Edit
 
@@ -1383,6 +1393,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   It lies over the bottom of the main column so it reserves no height, inset as the status bar's text is and lifted 4 px off it.
   It fades in once the work has taken 160 ms, fills where the work counts and pulses otherwise, and goes at once before the work's toast, each work holding it through an `Operation` that it drops as it ends.
   Save As and Overwrite Original pulse it, and a batch fills it by photos once its dialog is closed while it runs.
+  The writes of a cull, an Info edit or a geotag pulse it too, as a delete does, and Move to Trash fills it by files.
   A work that starts while the bar is up for another comes up at once, so a work that takes over from another never has it go out between them.
   The analysis pass never touches it, as the status bar says how far that has got (Status bar).
 - A library holds the bar until its first walk has landed or its worker has gone, a Nextcloud folder from its connection, a library over ssh from once its dialog has connected it and a folder here from its opening, and meanwhile neither the grid nor the Folders pane says it is empty (user decisions 2026-12-17 and 2026-12-22).
@@ -1393,7 +1404,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - One flat background, the view's, runs across the sidebar, the chrome and the photos, so the columns never band against each other.
   Only a video and the slideshow sit on black, as a player letterboxes its frames.
-- The sidebar's panes set their controls straight on that background with nothing grey behind them, so a toggle group is `.flat`, a section is a plain list under a `GtkExpander` header as accent's sections are, the Info pane's title, caption and tags sit in a plain list too, and the histogram and the curve draw on the pane itself.
+- The sidebar's panes set their controls straight on that background with nothing grey behind them, so a toggle group is `.flat`, a section is a plain list under a `GtkExpander` header as accent's sections are, the Info pane's title, caption, tags and copyright sit in plain lists too, and the histogram and the curve draw on the pane itself.
   Only buttons, text fields and a toggle that is on keep a fill of their own.
 - The theme is System, Light, Dark or Solarized.
   libadwaita supplies the first three, and Solarized overrides only its background and foreground variables, so GNOME still supplies the accent, shades and borders.
