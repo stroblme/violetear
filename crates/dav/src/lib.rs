@@ -135,6 +135,11 @@ impl DavLibrary {
         Ok(self.index().folders()?)
     }
 
+    /// Every tag the photos have, the one on most of them first.
+    pub fn tags(&self) -> Result<Vec<String>> {
+        Ok(self.index().tags()?)
+    }
+
     /// The photos directly in `folder` that `q` matches, by capture time and then name.
     pub fn photos(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
         Ok(self.index().photos(folder, false, q)?)

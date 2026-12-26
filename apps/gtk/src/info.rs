@@ -5,6 +5,7 @@
 //! added or removed being added to or removed from each, so the tags they do not share stay.
 
 use crate::badges::label_class;
+use crate::complete::Completion;
 use crate::cull::{self, Edit};
 use crate::item::Item;
 use crate::suggest::Suggested;
@@ -67,6 +68,8 @@ pub struct Info {
     flag: adw::ToggleGroup,
     label: adw::ToggleGroup,
     texts: [Text; 4],
+    /// The library's tags, listed as one is typed into the Tags entry (`complete.rs`).
+    pub completion: Rc<Completion>,
     /// Tags to add by a press, under the Tags entry (`suggest.rs`).
     pub suggested: Rc<Suggested>,
     details: gtk::Grid,
@@ -176,6 +179,7 @@ impl Info {
         // Close together, so Copyright stands under Tags as Tags under Caption with none suggested.
         let entries = gtk::Box::new(gtk::Orientation::Vertical, 0);
         entries.append(&list(described));
+        let completion = Completion::new(&texts[Field::Tags as usize].row);
         let suggested = Suggested::new(&texts[Field::Tags as usize].row);
         entries.append(&suggested.root);
         entries.append(&list(rights));
@@ -213,6 +217,7 @@ impl Info {
             flag,
             label,
             texts,
+            completion,
             suggested,
             details,
             location,
@@ -231,6 +236,7 @@ impl Info {
         self.window.replace(Rc::downgrade(window));
         self.location.attach(window);
         self.suggested.attach(window);
+        self.completion.attach(window);
     }
 
     fn connect(self: &Rc<Self>) {
@@ -280,10 +286,21 @@ impl Info {
             focus.connect_leave(move |_| {
                 if let Some(info) = weak.upgrade() {
                     info.commit(field);
+                    // Without the comma a tag picked from the list leaves after it.
+                    info.refresh_soon();
                 }
             });
             text.row.add_controller(focus);
         }
+        let weak = Rc::downgrade(self);
+        (self.texts[Field::Tags as usize].row).connect_changed(move |_| {
+            // What is typed alone, and not what the photos turn out to have.
+            match weak.upgrade() {
+                Some(info) if info.quiet.get() => info.completion.close(),
+                Some(info) => info.completion.offer(),
+                None => {}
+            }
+        });
     }
 
     /// Show `items`, writing an edit still in an entry to the photos it was made for first. The
@@ -586,7 +603,7 @@ fn common_tags(items: &[Item]) -> Vec<String> {
 }
 
 /// The tags an entry holds: comma-separated, each trimmed, an empty one dropped.
-fn tags_in(text: &str) -> Vec<String> {
+pub fn tags_in(text: &str) -> Vec<String> {
     let tags = text.split(',').map(str::trim).filter(|t| !t.is_empty());
     tags.map(String::from).collect()
 }

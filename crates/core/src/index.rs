@@ -268,6 +268,15 @@ impl Index {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// Every tag the photos have, the one on most of them first.
+    pub fn tags(&self) -> Result<Vec<String>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT tag FROM tags GROUP BY tag ORDER BY count(*) DESC, tag")?;
+        let rows = stmt.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The photos directly in `folder`, or with `below` in every folder under it too, that `q`
     /// matches, sorted by capture time, name and folder, the undated first. With a `shows:` those
     /// tagged with its words come before that and then the closest to them, to all of them together
@@ -1115,6 +1124,25 @@ pub(crate) mod tests {
             // None made it anew under another.
             assert_eq!(Index::open_at(db).unwrap().folders().unwrap().len(), 8);
         }
+    }
+
+    #[test]
+    fn the_tags_come_by_how_many_photos_have_them() {
+        let cache = tempfile::tempdir().unwrap();
+        let mut index = Index::open_at(&cache.path().join("i.db")).unwrap();
+        for (rel, tags) in [
+            ("a.jpg", &["sea", "boat"][..]),
+            ("b.jpg", &["sea"]),
+            ("c.jpg", &["Alps"]),
+        ] {
+            put_image(&mut index, rel, &Exif::default());
+            let meta = Meta {
+                tags: tags.iter().map(|t| t.to_string()).collect(),
+                ..Default::default()
+            };
+            index.set_meta(rel, &meta, None).unwrap();
+        }
+        assert_eq!(index.tags().unwrap(), ["sea", "Alps", "boat"]);
     }
 
     #[test]

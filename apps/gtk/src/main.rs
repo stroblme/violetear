@@ -23,6 +23,7 @@ mod badges;
 mod bench;
 mod camera;
 mod compare;
+mod complete;
 mod connect;
 mod content;
 mod cull;

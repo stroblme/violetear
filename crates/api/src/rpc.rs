@@ -659,6 +659,7 @@ fn dispatch(
             version: env!("CARGO_PKG_VERSION").to_string(),
         })),
         "folders" => ok(library.folders()),
+        "tags" => ok(library.tags()),
         "photos" => ok(library.photos(&arg::<String>(p, 0)?, &arg(p, 1)?)),
         "photos_under" => ok(library.photos_under(&arg::<String>(p, 0)?, &arg(p, 1)?)),
         "timeline" => ok(library.timeline(&arg::<String>(p, 0)?, &arg(p, 1)?)),

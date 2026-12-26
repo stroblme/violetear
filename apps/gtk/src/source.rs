@@ -109,6 +109,11 @@ impl Source {
         each!(self, l => l.folders())
     }
 
+    /// Every tag the library's photos have, the one on most of them first.
+    pub fn tags(&self) -> Result<Vec<String>> {
+        each!(self, l => l.tags())
+    }
+
     /// The photos directly in `folder` that `q` matches, as the Folders pane lists them.
     pub fn photos(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
         each!(self, l => l.photos(folder, q))

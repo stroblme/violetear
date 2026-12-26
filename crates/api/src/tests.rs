@@ -95,6 +95,8 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
         (written.rating, written.label),
         (Some(4), Some(Label::Yellow))
     );
+    let tags = library.tags().unwrap();
+    assert!(tags.contains(&"places/spain/coast".into()), "{tags:?}");
     let rated = library.photos_under("", &Query::parse("rating:4")).unwrap();
     assert!(
         rated

@@ -253,6 +253,48 @@ async fn legs(window: &Rc<Window>, shots: Option<PathBuf>) {
         expect("the entry lost the keyboard", in_entry());
     }
 
+    // The library's tags that match what is typed show under the entry, which keeps the keyboard,
+    // and one is taken only as it is picked, never by the pointer resting on it.
+    let listed = async |steps: &str, tags: &str, entry: &str| {
+        xtest(&format!("{steps}; sleep 0.2")).await;
+        let (now, said) = (window.info.completion.shown().join("|"), window.info.tags());
+        if now != tags || said != entry || !in_entry() {
+            let why = format!("after {steps} the entry says {said:?} over the tags {now:?}");
+            fail("tags", &why);
+        }
+        println!("bench tags listed={now} entry={said}");
+    };
+    // From beside it, as a press where the pointer rested as the list came up went to the button
+    // under the list now and then.
+    let over = || match window.info.completion.first() {
+        Some((x, y)) => format!(
+            "move {} {y:.0}; sleep 0.1; move {x:.0} {y:.0}; sleep 0.2",
+            x - 9.0
+        ),
+        None => fail("tags", "no tag is listed"),
+    };
+    listed("type hus", place, "hus").await;
+    listed(&over(), place, "hus").await;
+    listed("key Return", "", "hus").await;
+    shows("listed", OWN, "hus").await;
+    undo();
+    shows("undone", OWN, "").await;
+    listed("type s", &format!("{place}|sunset"), "s").await;
+    let pick = "key Down; key Down; key Up; key Down; key Return";
+    listed(pick, "", "sunset, ").await;
+    listed("type HUS", place, "sunset, HUS").await;
+    listed("key Escape", "", "sunset, HUS").await;
+    listed("key BackSpace", place, "sunset, HU").await;
+    let took = format!("sunset, {place}, ");
+    listed(&format!("{}; down; sleep 0.1; up", over()), "", &took).await;
+    listed("key Return", "", &took).await;
+    // Which says the photo's tags alone once the keyboard leaves it.
+    xtest("key Tab").await;
+    shows("listed", evening, &format!("sunset|{place}")).await;
+    undo();
+    shows("undone", OWN, "").await;
+    window.info.focus_tags();
+
     // Enter comes before what the entry's save asks for is answered.
     xtest("type boat; key Tab; key Return").await;
     let has = &format!("boat|{evening}");

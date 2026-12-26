@@ -275,6 +275,11 @@ impl Library {
         self.index().folders()
     }
 
+    /// Every tag the photos have, the one on most of them first.
+    pub fn tags(&self) -> Result<Vec<String>> {
+        self.index().tags()
+    }
+
     /// The photos directly in `folder` that `q` matches, by capture time and then name.
     pub fn photos(&self, folder: &str, q: &Query) -> Result<Vec<Photo>> {
         self.index_for(q)?.photos(folder, false, q)
