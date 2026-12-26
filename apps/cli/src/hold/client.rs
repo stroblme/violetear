@@ -48,8 +48,8 @@ pub fn held() -> io::Result<()> {
 /// One JSON object a line and held shell, starting no holder to list them.
 fn listing() -> io::Result<Vec<u8>> {
     let socket = super::dir()?.join(SOCKET);
-    let mut conn = match UnixStream::connect(socket) {
-        Ok(conn) => conn,
+    match UnixStream::connect(socket) {
+        Ok(conn) => listed(conn),
         // No holder runs, so it holds nothing.
         Err(e)
             if matches!(
@@ -57,17 +57,27 @@ fn listing() -> io::Result<Vec<u8>> {
                 io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused
             ) =>
         {
-            return Ok(Vec::new());
+            Ok(Vec::new())
         }
-        Err(e) => return Err(e),
-    };
+        Err(e) => Err(e),
+    }
+}
+
+/// What the holder at `conn` lists, nothing where it leaves with its last shell before it answers.
+fn listed(mut conn: UnixStream) -> io::Result<Vec<u8>> {
+    use io::ErrorKind::{BrokenPipe, ConnectionReset, UnexpectedEof};
     conn.set_read_timeout(Some(Duration::from_secs(5)))?;
-    protocol::write_frame(&mut conn, LIST, &[])?;
-    match protocol::read_frame(&mut conn)? {
-        Some((OUTPUT, lines)) => Ok(lines),
-        _ => Err(io::Error::other(
+    let asked = protocol::write_frame(&mut conn, LIST, &[]);
+    match asked.and_then(|()| protocol::read_frame(&mut conn)) {
+        Ok(Some((OUTPUT, lines))) => Ok(lines),
+        Ok(Some(_)) => Err(io::Error::other(
             "the terminal holder did not list its shells",
         )),
+        Ok(None) => Ok(Vec::new()),
+        Err(e) if matches!(e.kind(), BrokenPipe | ConnectionReset | UnexpectedEof) => {
+            Ok(Vec::new())
+        }
+        Err(e) => Err(e),
     }
 }
 
@@ -286,5 +296,24 @@ fn winsize() -> (u16, u16) {
     match (size.ws_row, size.ws_col) {
         (rows, cols) if known && rows > 0 && cols > 0 => (rows, cols),
         _ => (24, 80),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A holder leaves with its last shell whatever is on its way to it: before the question, with
+    /// the question unread or with it read, and holds nothing then.
+    #[test]
+    fn a_holder_that_leaves_before_it_answers_lists_nothing() {
+        for read in [0, 1, 5] {
+            let (ours, mut holder) = UnixStream::pair().unwrap();
+            let leaves = thread::spawn(move || holder.read_exact(&mut vec![0; read]).unwrap());
+            if read == 0 {
+                leaves.join().unwrap();
+            }
+            assert_eq!(listed(ours).unwrap(), b"", "{read} bytes read");
+        }
     }
 }
