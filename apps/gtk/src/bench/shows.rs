@@ -334,6 +334,27 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
     empty("nothing", "No Results", false).await;
     picture("nothing").await;
 
+    // Words not typed yet search for nothing.
+    let listing = async |search: &str| {
+        grid.search.set_text(search);
+        let why = format!("{search:?} never listed the photos");
+        let landed = || grid.answers(search).then(|| grid.store.n_items());
+        soon(&win, 10, "shows", &why, landed).await
+    };
+    let all = listing("").await;
+    for blank in [
+        r#"shows:"""#,
+        "shows:",
+        r#"shows:""#,
+        r#"shows:" ""#,
+        r#"shows:" "#,
+        r#"-shows:" ""#,
+    ] {
+        let n = listing(blank).await;
+        expect(&format!("{blank:?} listed {n} of {all} photos"), n == all);
+    }
+    println!("bench shows blank photos=all");
+
     let _ = WidgetExt::activate_action(&window.window, "win.search-content", None);
     wait(400).await;
     let left = (grid.search.text(), grid.search.position(), holds(&entry));

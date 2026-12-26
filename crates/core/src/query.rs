@@ -99,7 +99,9 @@ impl Query {
             let term = match token.qualifier {
                 _ if token.quoted => Some(Term::Text(token.text.clone())),
                 Some(name) => match token.text.split_once(':') {
+                    // Not typed yet, as the blank before a word to show is, while a path may hold one.
                     Some((_, "")) => continue,
+                    Some((_, words)) if name == "shows" && words.trim().is_empty() => continue,
                     Some((_, value)) => term(name, value),
                     None => None,
                 },
@@ -209,10 +211,7 @@ fn term(name: &str, value: &str) -> Option<Term> {
             "video" => Kind::Video,
             _ => return None,
         }),
-        "shows" => match value.trim() {
-            "" => return None,
-            words => Term::Shows(words.to_string()),
-        },
+        "shows" => Term::Shows(value.trim().to_string()),
         _ => return None,
     })
 }
@@ -351,8 +350,9 @@ mod tests {
                 only(false, Term::Shows("dog on a beach".into())),
             ),
             ("-shows:Boot", only(true, Term::Shows("Boot".into()))),
-            (r#"shows:" ""#, text("shows: ")),
+            (r#"shows:" ""#, text("")),
             (r#"shows:"""#, text("")),
+            (r#"path:" ""#, only(false, Term::Path(" ".into()))),
             (r#"-"red eye""#, only(true, Term::Text("red eye".into()))),
             (r#""rating:5""#, only(false, Term::Text("rating:5".into()))),
             ("-word", text("-word")),
