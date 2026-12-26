@@ -139,9 +139,9 @@ pub fn factory(
 }
 
 struct Cell {
-    /// The list item's child, the whole card, which hears the right click.
+    /// The list item's child, as wide as the grid spreads its columns, which hears the right click.
     root: gtk::Box,
-    /// The thumbnail over the strip, centred in the card.
+    /// The thumbnail over the strip, in the card centred in the cell.
     body: gtk::Box,
     square: Square,
     badge: gtk::Label,
@@ -205,16 +205,22 @@ impl Cell {
             .margin_end(4)
             .margin_top(4)
             .margin_bottom(2)
-            .halign(gtk::Align::Center)
             .build();
         body.append(&square.frame);
         body.append(&badges.strip);
-        // The whole card, padding included, so a right click anywhere on it is the cell's.
+        // What the hover, the selection and the keyboard's outline are drawn on, apart from the
+        // body, whose dimming and tint are the photo's.
+        let card = gtk::Box::builder()
+            .halign(gtk::Align::Center)
+            .css_classes(["colibri-card"])
+            .build();
+        card.append(&body);
+        // The whole cell, so a right click anywhere on it is the cell's. It has no padding, as the
+        // thumbnails tell a cell GTK has not laid out yet, which waits its turn, by its empty bounds.
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
-            .css_classes(["colibri-cell"])
             .build();
-        root.append(&body);
+        root.append(&card);
         Cell {
             root,
             body,
@@ -276,12 +282,32 @@ impl Cell {
     }
 }
 
-/// The cells' CSS: the card's padding moved from the list item onto the cell, a gap round each
-/// card, as GNOME's file chooser leaves one, so selected neighbours stand apart, the badges, an
-/// open stack's tint and the dimmed reject, which the tiles and survey dim their rejects with too.
+/// The cells' CSS: what Adwaita draws on a grid's list item, which spans its column, drawn on the
+/// card round the thumbnail in its place, a gap round each cell, as GNOME's file chooser leaves
+/// one, so selected neighbours stand apart, the badges, an open stack's tint and the dimmed
+/// reject, which the tiles and survey dim their rejects with too.
 pub fn css() -> &'static str {
-    ".colibri-grid > child { padding: 0; margin: 3px; } \
-     .colibri-cell { padding: 3px; } \
+    ".colibri-grid > child { padding: 0; margin: 3px; background: none; box-shadow: none; \
+       outline: none; } \
+     .colibri-card { padding: 3px; border-radius: 9px; outline: 0 solid transparent; \
+       outline-offset: 4px; transition: outline-color 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), \
+       outline-width 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), \
+       outline-offset 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94); } \
+     .colibri-grid > child:focus:focus-visible .colibri-card { outline-width: 2px; \
+       outline-offset: -2px; outline-color: alpha(var(--accent-color), 0.5); } \
+     .colibri-grid > child:hover .colibri-card { background-color: alpha(currentColor, 0.04); } \
+     .colibri-grid > child:active .colibri-card { background-color: alpha(currentColor, 0.08); } \
+     .colibri-grid > child:selected .colibri-card { \
+       background-color: alpha(var(--accent-bg-color), 0.25); } \
+     .colibri-grid > child:selected:hover .colibri-card { \
+       background-color: alpha(var(--accent-bg-color), 0.32); } \
+     .colibri-grid > child:selected:active .colibri-card { \
+       background-color: alpha(var(--accent-bg-color), 0.39); } \
+     @media (prefers-contrast: more) { \
+       .colibri-grid > child:focus:focus-visible .colibri-card { \
+         outline-color: alpha(var(--accent-color), 0.8); } \
+       .colibri-grid > child:selected .colibri-card, .colibri-grid > child:hover .colibri-card { \
+         box-shadow: inset 0 0 0 1px alpha(currentColor, var(--border-opacity)); } } \
      .colibri-badge { padding: 0 6px; border-radius: 9px; } \
      .colibri-edited { padding: 4px; border-radius: 99px; } \
      .colibri-stack { min-height: 0; padding: 2px 8px; border-radius: 99px; } \

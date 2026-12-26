@@ -122,6 +122,9 @@ async fn dropped(win: &glib::WeakRef<adw::ApplicationWindow>, grid: &Rc<Grid>) {
             grid.select(&item);
         }
     };
+    // The rows around the view the drill jumped to before load last.
+    let through = || (grid.dropping().0 == 0).then_some(());
+    soon(win, 30, "grid", "the earlier batches never ended", through).await;
     let (last, before) = (grid.store.n_items() - 1, grid.dropping().1);
     crate::decodes::DELAY_MS.store(400, Ordering::Relaxed);
     jump(last);

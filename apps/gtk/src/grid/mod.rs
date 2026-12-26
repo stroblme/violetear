@@ -1076,9 +1076,10 @@ impl Grid {
         let mut cells = Vec::new();
         let mut child = self.view.first_child();
         while let Some(widget) = child {
-            // The list item's widget, round the card, round the cell's box, round its frame,
-            // round its picture with the broken-image sign after it.
-            let body = widget.first_child().and_then(|card| card.first_child());
+            // The list item's widget, round the cell, round its card, round the card's box, round
+            // its frame, round its picture with the broken-image sign after it.
+            let card = widget.first_child().and_then(|cell| cell.first_child());
+            let body = card.and_then(|card| card.first_child());
             let picture = (body.and_then(|c| c.first_child()))
                 .and_then(|frame| frame.first_child())
                 .and_downcast::<gtk::Picture>();
