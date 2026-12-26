@@ -65,7 +65,7 @@ class MainActivity : ComponentActivity() {
                 Pages(if (state.root != null) null else settings) { on ->
                     when (on) {
                         null -> LibraryScreen(model, settings, onSettings = { settings = it }, camera, onCamera = { camera = it })
-                        true -> SettingsScreen(onClose = { settings = false })
+                        true -> SettingsScreen(model, onClose = { settings = false })
                         false -> LibrariesScreen(model)
                     }
                 }

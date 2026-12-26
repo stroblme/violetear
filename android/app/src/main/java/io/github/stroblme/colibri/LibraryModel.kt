@@ -5,8 +5,12 @@ import android.os.Environment
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import io.github.stroblme.colibri.content.Content
 import io.github.stroblme.colibri.ffi.CameraSession
 import io.github.stroblme.colibri.ffi.CardShot
+import io.github.stroblme.colibri.ffi.ColibriException
+import io.github.stroblme.colibri.ffi.ContentCount
+import io.github.stroblme.colibri.ffi.ContentModel
 import io.github.stroblme.colibri.ffi.Details
 import io.github.stroblme.colibri.ffi.Event
 import io.github.stroblme.colibri.ffi.Flag
@@ -88,6 +92,11 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     /** Outlives the screen, as a write asked for lands whatever closes meanwhile. */
     private val writes = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+    init {
+        // The switch goes on and off beside an open library too.
+        viewModelScope.launch { Content.model.collect { model -> library?.let { equip(it, model) } } }
+    }
+
     /**
      * Open the library used last in place of the Libraries screen, once a process, unless access
      * to all files is missing, which only that screen asks for.
@@ -133,6 +142,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     /** List [l] and then drain its events for as long as it is the library open. */
     private fun listen(l: PhotoLibrary) = viewModelScope.launch(Dispatchers.IO) {
         relist(l)
+        equip(l, Content.model.value)
         try {
             while (isActive && library === l) {
                 // Half a second is short enough that closing is not felt and long enough that a
@@ -248,6 +258,19 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         val l = library ?: return
         asked = to
         viewModelScope.launch { relist(l) }
+    }
+
+    /** Have [l] search by content with [model], or with `null` no more. */
+    private suspend fun equip(l: PhotoLibrary, model: ContentModel?) {
+        withContext(Dispatchers.IO) { runCatching { l.setContent(model) } }
+            // Neither a library nor a model let go of meanwhile is worth a word.
+            .onFailure { if (it is ColibriException) fail("Cannot search by content", it) }
+    }
+
+    /** How far the library open is indexed for Search by Content, `null` while that is off. */
+    suspend fun indexed(): ContentCount? {
+        val l = library ?: return null
+        return withContext(Dispatchers.IO) { runCatching { l.contentCount() }.getOrNull() }
     }
 
     /** Give [photos] [stars], 0 taking them away, in their sidecars and those of their partners. */

@@ -152,7 +152,7 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
         Box(Modifier.fillMaxSize().padding(padding)) {
             Pages(if (settings) null else camera, under = switching) { on ->
                 when (on) {
-                    null -> SettingsScreen(onClose = { onSettings(false) })
+                    null -> SettingsScreen(model, onClose = { onSettings(false) })
                     false -> Box(Modifier.fillMaxSize().below(grow, shown != null)) {
                         // The room of a system's bar a photo hides stays, so the grid does not move as it comes back.
                         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)) {

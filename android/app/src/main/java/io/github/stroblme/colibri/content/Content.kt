@@ -10,10 +10,12 @@ import androidx.core.net.toFile
 import androidx.core.net.toUri
 import io.github.stroblme.colibri.Native
 import io.github.stroblme.colibri.failure
+import io.github.stroblme.colibri.ffi.ContentCount
 import io.github.stroblme.colibri.ffi.ContentModel
 import io.github.stroblme.colibri.ffi.ModelFile
 import io.github.stroblme.colibri.ffi.keepModelFile
 import io.github.stroblme.colibri.ffi.modelFiles
+import io.github.stroblme.colibri.photos
 import io.github.stroblme.colibri.remote.barred
 import java.io.File
 import kotlinx.coroutines.CoroutineScope
@@ -197,6 +199,18 @@ object Content {
     private const val ON = "on"
     private const val WHY = "why"
 }
+
+/** What the switch says below it, [indexed] being how far the library open is. */
+internal fun line(standing: Standing, indexed: ContentCount?): String? = when (standing) {
+    is Standing.Off -> standing.why ?: if (standing.left > 0) "Downloads ${megabytes(standing.left)}" else null
+    is Standing.Coming -> "${standing.come / 1_000_000} of ${megabytes(standing.size)}" + if (standing.waits) ", waiting for Wi-Fi" else ""
+    Standing.On -> indexed?.run {
+        if (waiting == 0u) "${photos(photos.toInt())} indexed"
+        else "${photos - waiting} of ${photos(photos.toInt())} indexed, the rest while the phone charges"
+    }
+}
+
+private fun megabytes(bytes: Long) = "${(bytes + 500_000) / 1_000_000} MB"
 
 private const val BARRED = "the network is off in Colibri's Permissions"
 
