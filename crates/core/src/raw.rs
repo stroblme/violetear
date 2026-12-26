@@ -542,10 +542,11 @@ fn sized(file: &RawSource) -> Option<(u32, u32)> {
     raw.ok().map(|raw| size_of(&raw))
 }
 
-/// The size `raw` develops into.
+/// The size `raw` develops into, its [`crop`]'s. Where the crop lies in the active area is not
+/// asked, since rawler gives a compressed RAF read without its photosites the area of an
+/// uncompressed one, which the crop may reach past, and panics on such a pair.
 fn size_of(raw: &RawImage) -> (u32, u32) {
-    let whole = Rect::new(Point::zero(), Dim2::new(raw.width, raw.height));
-    let size = crop(raw, raw.active_area.unwrap_or(whole)).d;
+    let size = (raw.crop_area.or(raw.active_area)).map_or(raw.dim(), |area| area.d);
     (size.w as u32, size.h as u32)
 }
 
@@ -1010,6 +1011,20 @@ mod tests {
 
     /// A RAF names its camera as the JPEG it holds does, wherever that starts, and one without a
     /// JPEG keeps the name it came under.
+    /// rawler reads a compressed RAF of an X-T2 so where it is not asked for the photosites, its
+    /// crop wider than the active area.
+    #[test]
+    fn a_crop_past_the_active_area_still_says_the_size() {
+        let jpeg = quadrants(64, 48);
+        let file = held(crate::testing::dng_of(Sensor::Rggb, &jpeg, 1, ""));
+        let mut raw = (rawler::get_decoder(&file).unwrap())
+            .raw_image(&file, &RawDecodeParams::default(), true)
+            .unwrap();
+        raw.active_area = Some(Rect::new(Point::zero(), Dim2::new(50, 48)));
+        raw.crop_area = Some(Rect::new(Point::new(2, 2), Dim2::new(60, 40)));
+        assert_eq!(size_of(&raw), (60, 40));
+    }
+
     #[test]
     fn a_raf_names_its_camera_as_its_jpeg_does() {
         let jpeg = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/IMG_0104.JPG");
