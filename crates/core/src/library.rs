@@ -646,7 +646,12 @@ fn work(
         pass: None,
     };
     put_back(root, events);
-    let unnamed = worker.walk("")?;
+    let (unnamed, journals) = worker.walk("")?;
+    // Those of renames without a library, whose folder is walked again as it was before them.
+    for folder in journals {
+        put_back(&root.join(&folder), events);
+        worker.walk(&folder)?;
+    }
     if unnamed > 0 {
         let _ = events.send(Event::Unnamed(unnamed));
     }
@@ -739,8 +744,9 @@ struct Worker<'a> {
 
 impl Worker<'_> {
     /// Walk the folder `dir`, `""` being the whole library, watching what it keeps, and answer how
-    /// many photos it left out for their names.
-    fn walk(&mut self, dir: &str) -> Result<usize> {
+    /// many photos it left out for their names and which folders below the root hold a rename's
+    /// journal.
+    fn walk(&mut self, dir: &str) -> Result<(usize, Vec<String>)> {
         self.lacking = None;
         let started = std::time::Instant::now();
         let (watcher, events) = (&mut self.watcher, self.events);
@@ -749,7 +755,7 @@ impl Worker<'_> {
                 let _ = events.send(Event::Unwatched);
             }
         };
-        let walked = walk::walk(&mut self.index, self.root, dir, watch, self.stop)?;
+        let mut walked = walk::walk(&mut self.index, self.root, dir, watch, self.stop)?;
         tracing::debug!(
             "walked {:?} of {}: {} read, {} removed in {:?}",
             dir,
@@ -767,9 +773,9 @@ impl Worker<'_> {
         if walked.folders && !dir.is_empty() {
             let _ = self.events.send(Event::Folders);
         }
-        let unnamed = walked.unnamed;
+        let found = (walked.unnamed, std::mem::take(&mut walked.journals));
         report(self.events, walked);
-        Ok(unnamed)
+        Ok(found)
     }
 
     /// Take in what the watcher says changed: a path that is or was a folder is walked, and a
@@ -1018,28 +1024,54 @@ mod tests {
     }
 
     /// A rename whose process stopped in a loose folder is put back as the folder opens again,
-    /// before its photos are listed, and leaves nothing of its own there.
+    /// before its photos are listed, or as a library above it does, before that says it walked, and
+    /// leaves nothing of its own there.
     #[test]
-    fn a_loose_folder_puts_a_stopped_rename_back() {
+    fn a_rename_stopped_in_a_loose_folder_is_put_back_there_and_in_a_library_above() {
         let root = library();
         let alps = root.path().join("2025/2025-08 Alps");
-        let parked = alps.join(".colibri-rename-4194304-0-0");
-        fs::rename(alps.join("IMG_0101.JPG"), &parked).unwrap();
-        let crate::fs::Etag {
-            mtime_ns,
-            size,
-            ino,
-        } = crate::fs::Etag::of(&parked).unwrap();
-        // A pid above the kernel's largest, which no process has.
-        let journal = alps.join(".colibri-rename-4194304-0.journal");
-        let moved = "IMG_0101.JPG\0trip-01.JPG";
-        let text = format!("4194304\x000\0{mtime_ns}\0{size}\0{ino}\0{moved}");
-        fs::write(&journal, text).unwrap();
+        let left = || {
+            let names = fs::read_dir(&alps).unwrap().flatten();
+            let names = names.map(|e| e.file_name().to_string_lossy().into_owned());
+            names.filter(|n| n.starts_with(".colibri-rename-")).count()
+        };
+        // One photo parked and one that has landed.
+        let stop = || {
+            let mut text = "4194304\x000".to_string();
+            for (from, at, to) in [
+                ("IMG_0101.JPG", ".colibri-rename-4194304-0-0", "trip-01.JPG"),
+                ("IMG_0102.JPG", "trip-02.JPG", "trip-02.JPG"),
+            ] {
+                fs::rename(alps.join(from), alps.join(at)).unwrap();
+                let crate::fs::Etag {
+                    mtime_ns,
+                    size,
+                    ino,
+                } = crate::fs::Etag::of(&alps.join(at)).unwrap();
+                text.push_str(&format!("\0{mtime_ns}\0{size}\0{ino}\0{from}\0{to}"));
+            }
+            // A pid above the kernel's largest, which no process has.
+            fs::write(alps.join(".colibri-rename-4194304-0.journal"), text).unwrap();
+        };
+        stop();
         let (loose, events) = Library::loose(&alps).unwrap();
         let heard = until(&events, &Event::Walked);
-        assert_eq!(heard, [Event::PutBack(1), Event::Walked]);
+        assert_eq!(heard, [Event::PutBack(2), Event::Walked]);
         assert!(loose.photo_at("IMG_0101.JPG").unwrap().is_some());
-        assert!(!journal.exists() && !parked.exists());
+        assert_eq!(left(), 0);
+        drop(loose);
+
+        stop();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        let heard = until(&events, &Event::Walked);
+        assert!(heard.contains(&Event::PutBack(2)), "{heard:?}");
+        let listed = |name: &str| {
+            let photo = library.photo_at(&format!("2025/2025-08 Alps/{name}"));
+            photo.unwrap().is_some()
+        };
+        assert!(listed("IMG_0101.JPG") && listed("IMG_0102.JPG") && !listed("trip-02.JPG"));
+        assert_eq!(left(), 0);
     }
 
     #[test]

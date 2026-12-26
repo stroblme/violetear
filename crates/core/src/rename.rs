@@ -6,7 +6,7 @@
 mod journal;
 mod template;
 
-pub(crate) use journal::recover;
+pub(crate) use journal::{is_journal, recover};
 pub use template::TOKENS;
 pub(crate) use template::{Fields, Group, Template, ext, groups, stem};
 

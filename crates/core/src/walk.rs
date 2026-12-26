@@ -50,6 +50,8 @@ pub(crate) struct Walked {
     pub folders: bool,
     /// How many photos it left out for their names ([`unnamed`]).
     pub unnamed: usize,
+    /// The folders below the root that hold a batch rename's journal.
+    pub journals: Vec<String>,
 }
 
 /// Walk the folder `dir` of the library at `root`, `""` being the whole library, and bring its
@@ -70,6 +72,7 @@ pub(crate) fn walk(
         folders: Vec::new(),
         files: Vec::new(),
         unnamed: 0,
+        journals: Vec::new(),
         watch,
         now: std::time::SystemTime::now(),
         stop,
@@ -90,6 +93,7 @@ pub(crate) fn walk(
         folders,
         files,
         unnamed,
+        journals,
         ..
     } = listing;
 
@@ -134,6 +138,7 @@ pub(crate) fn walk(
         gone,
         folders: folders_changed,
         unnamed,
+        journals,
     })
 }
 
@@ -297,6 +302,7 @@ struct Listing<'a> {
     folders: Vec<String>,
     files: Vec<File>,
     unnamed: usize,
+    journals: Vec<String>,
     watch: &'a mut dyn FnMut(&Path),
     /// When the walk started, which ages the temp files a crash left ([`crate::fs::left_behind`]).
     now: std::time::SystemTime,
@@ -327,6 +333,9 @@ impl Listing<'_> {
                     self.unnamed += unnamed(&e.path());
                     return None;
                 };
+                if !rel.is_empty() && crate::rename::is_journal(&name) {
+                    self.journals.push(rel.to_string());
+                }
                 let link = e.file_type().ok()?.is_symlink();
                 // Following a link, whose target is what the walk lists.
                 let meta = std::fs::metadata(e.path()).ok()?;
@@ -548,6 +557,7 @@ pub(crate) mod tests {
                 folders: Vec::new(),
                 files: Vec::new(),
                 unnamed: 0,
+                journals: Vec::new(),
                 watch: &mut |_| {},
                 now,
                 stop: &AtomicBool::new(false),

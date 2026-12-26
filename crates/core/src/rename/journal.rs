@@ -51,6 +51,11 @@ pub(super) fn write(plan: &Plan, tag: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
+/// Whether `name` is a journal's.
+pub(crate) fn is_journal(name: &str) -> bool {
+    name.starts_with(PREFIX) && name.ends_with(SUFFIX)
+}
+
 /// Put back the files of each run in the library at `root` whose process stopped on its way,
 /// and answer how many photos went back. A journal goes once every file it can reach is home, and
 /// one that does not read, or leads out of the library, stays as it is.
