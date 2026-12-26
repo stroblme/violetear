@@ -68,6 +68,9 @@ pub enum Event {
     /// The open put back this many photos of a batch rename whose process stopped on its way
     /// (`rename::recover`).
     PutBack(usize),
+    /// The open's walk left out this many photos, as their names or those of the folders they lie
+    /// in are no UTF-8, which the index keeps names in.
+    Unnamed(usize),
 }
 
 /// What stands in for content search's model in a build without it, where none can be opened, so
@@ -636,7 +639,10 @@ fn work(
         pass: None,
     };
     put_back(root, events);
-    worker.walk("")?;
+    let unnamed = worker.walk("")?;
+    if unnamed > 0 {
+        let _ = events.send(Event::Unnamed(unnamed));
+    }
     let _ = events.send(Event::Walked);
     // Whether photos may wait for the analysis pass: any news may have brought some.
     let mut unanalysed = true;
@@ -670,7 +676,7 @@ fn work(
                 let _ = events.send(Event::Walking(true));
                 let walked = worker.walk("");
                 let _ = events.send(Event::Walking(false));
-                walked.map(|()| {
+                walked.map(|_| {
                     let _ = events.send(Event::Walked);
                 })
             }
@@ -679,7 +685,7 @@ fn work(
                 if !matches!(walked, Err(Error::Cancelled)) {
                     let _ = events.send(Event::Walked);
                 }
-                walked
+                walked.map(|_| ())
             }
             Msg::News(News::Paths(paths)) => {
                 let mut walking = false;
@@ -725,8 +731,9 @@ struct Worker<'a> {
 }
 
 impl Worker<'_> {
-    /// Walk the folder `dir`, `""` being the whole library, watching what it keeps.
-    fn walk(&mut self, dir: &str) -> Result<()> {
+    /// Walk the folder `dir`, `""` being the whole library, watching what it keeps, and answer how
+    /// many photos it left out for their names.
+    fn walk(&mut self, dir: &str) -> Result<usize> {
         self.lacking = None;
         let started = std::time::Instant::now();
         let (watcher, events) = (&mut self.watcher, self.events);
@@ -753,8 +760,9 @@ impl Worker<'_> {
         if walked.folders && !dir.is_empty() {
             let _ = self.events.send(Event::Folders);
         }
+        let unnamed = walked.unnamed;
         report(self.events, walked);
-        Ok(())
+        Ok(unnamed)
     }
 
     /// Take in what the watcher says changed: a path that is or was a folder is walked, and a
@@ -899,7 +907,9 @@ fn rel_of(root: &Path, path: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use crate::walk::tests::library;
+    use std::ffi::OsStr;
     use std::fs;
+    use std::os::unix::ffi::OsStrExt;
     use std::time::Duration;
 
     /// The events up to and with `want`, which has to come within a few seconds.
@@ -912,6 +922,36 @@ mod tests {
             }
         }
         seen
+    }
+
+    /// The photos no row can name, in a folder of such a name too, are counted once as the library
+    /// opens, before its walk ends, and by no later one.
+    #[test]
+    fn an_open_says_how_many_photos_have_no_utf8_name() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let named = |name: &[u8]| root.path().join(OsStr::from_bytes(name));
+        for folder in [&b"Caf\xe9/deep"[..], b".tr\xe9sor"] {
+            fs::create_dir_all(named(folder)).unwrap();
+        }
+        for file in [
+            &b"Scans/\xfc.jpg"[..],
+            b"Caf\xe9/a.jpg",
+            b"Caf\xe9/deep/b.MP4",
+            b"Caf\xe9/notes.txt",
+            b"Scans/\xfc.jpg.xmp",
+            b".tr\xe9sor/c.jpg",
+            b"Scans/.\xfc.jpg",
+        ] {
+            fs::write(named(file), "").unwrap();
+        }
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        let mut heard = until(&events, &Event::Walked);
+        heard.retain(|e| !matches!(e, Event::Changed(_)));
+        assert_eq!(heard, [Event::Unnamed(3), Event::Walked]);
+        library.rescan().unwrap();
+        let heard = until(&events, &Event::Walked);
+        assert!(!heard.contains(&Event::Unnamed(3)), "{heard:?}");
     }
 
     /// A loose folder lists its own photos and not its subfolders', writes a sidecar on a cull

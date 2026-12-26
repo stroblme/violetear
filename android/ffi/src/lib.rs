@@ -111,11 +111,12 @@ impl Event {
             }
             library::Event::WorkerGone(why) => Some(Event::WorkerGone { why }),
             // A phone's library has neither the watcher nor the analysis pass, and the walk after
-            // a rename put back reports the photos it moved.
+            // a rename put back reports the photos it moved. What a walk left out it does not say.
             library::Event::Unwatched
             | library::Event::Walking(_)
             | library::Event::Analysed { .. }
-            | library::Event::PutBack(_) => None,
+            | library::Event::PutBack(_)
+            | library::Event::Unnamed(_) => None,
         }
     }
 }

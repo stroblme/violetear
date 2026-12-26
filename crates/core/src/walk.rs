@@ -7,6 +7,7 @@
 //! the read keeps a row whose stat is stale and is read again on the watcher's news of it.
 
 use std::collections::{HashMap, HashSet};
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -47,6 +48,8 @@ pub(crate) struct Walked {
     pub gone: Vec<String>,
     /// Whether it made or deleted a folder's row, which no photo's row tells of an empty folder.
     pub folders: bool,
+    /// How many photos it left out for their names ([`unnamed`]).
+    pub unnamed: usize,
 }
 
 /// Walk the folder `dir` of the library at `root`, `""` being the whole library, and bring its
@@ -66,6 +69,7 @@ pub(crate) fn walk(
         followed: Vec::new(),
         folders: Vec::new(),
         files: Vec::new(),
+        unnamed: 0,
         watch,
         now: std::time::SystemTime::now(),
         stop,
@@ -82,7 +86,12 @@ pub(crate) fn walk(
     if stop.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
-    let Listing { folders, files, .. } = listing;
+    let Listing {
+        folders,
+        files,
+        unnamed,
+        ..
+    } = listing;
 
     let known = index.stats_under(dir)?;
     let found: HashSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
@@ -124,6 +133,7 @@ pub(crate) fn walk(
         removed,
         gone,
         folders: folders_changed,
+        unnamed,
     })
 }
 
@@ -261,6 +271,23 @@ fn read(root: &Path, file: &File) -> (Exif, Meta) {
     (exif, meta)
 }
 
+/// How many photos lie at `path`, one itself or a folder, whose name is no UTF-8 and so no row's.
+/// No link to a folder is followed, and what is hidden is passed over as everywhere.
+fn unnamed(path: &Path) -> usize {
+    let hidden = |name: &OsStr| name.as_encoded_bytes().starts_with(b".");
+    if path.file_name().is_none_or(hidden) {
+        0
+    } else if path.is_dir() && !path.is_symlink() {
+        let entries = std::fs::read_dir(path).into_iter().flatten().flatten();
+        entries.map(|e| unnamed(&e.path())).sum()
+    } else if Kind::of(path).is_some() && path.is_file() {
+        tracing::warn!("{} is left out, its name being no UTF-8", path.display());
+        1
+    } else {
+        0
+    }
+}
+
 /// A walk's listing as it goes.
 struct Listing<'a> {
     root: &'a Path,
@@ -269,6 +296,7 @@ struct Listing<'a> {
     followed: Vec<PathBuf>,
     folders: Vec<String>,
     files: Vec<File>,
+    unnamed: usize,
     watch: &'a mut dyn FnMut(&Path),
     /// When the walk started, which ages the temp files a crash left ([`crate::fs::left_behind`]).
     now: std::time::SystemTime,
@@ -295,7 +323,10 @@ impl Listing<'_> {
         let entries = (entries.flatten()).take_while(|_| !self.stop.load(Ordering::Relaxed));
         let mut entries: Vec<_> = entries
             .filter_map(|e| {
-                let name = e.file_name().into_string().ok()?;
+                let Ok(name) = e.file_name().into_string() else {
+                    self.unnamed += unnamed(&e.path());
+                    return None;
+                };
                 let link = e.file_type().ok()?.is_symlink();
                 // Following a link, whose target is what the walk lists.
                 let meta = std::fs::metadata(e.path()).ok()?;
@@ -516,6 +547,7 @@ pub(crate) mod tests {
                 followed: Vec::new(),
                 folders: Vec::new(),
                 files: Vec::new(),
+                unnamed: 0,
                 watch: &mut |_| {},
                 now,
                 stop: &AtomicBool::new(false),

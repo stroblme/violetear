@@ -80,6 +80,10 @@ impl Window {
                 let photos = crate::window::photos(n);
                 self.toast(&format!("Undid a stopped rename of {photos}"))
             }
+            Event::Unnamed(n) => {
+                let photos = crate::window::photos(n);
+                self.toast(&format!("Left out {photos} without a UTF-8 name"))
+            }
             Event::Unwatched => self.toast(
                 "Some folders are not watched for changes. Raise fs.inotify.max_user_watches and reopen the library",
             ),
