@@ -248,7 +248,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Case is ignored in that test, since FAT and exFAT take a name in another case for the same file.
   Its journal, `.colibri-rename-<pid>-<n>.journal` in the library's root or in the folder of a window with no library, lists each move with its file's etag and lies there from before the first move until the last has landed or been put back (user decision 2026-12-15).
   The next open plays back a journal whose process has gone, told by its pid and that process's start, and puts every file back where it was before the run, sidecars included, a parked one known by its name and one under its new name by its etag, before the walk lists them.
-  A window with no library plays back the one in its folder in the same way, while a library plays back those in its root alone, so one a stopped rename without a library left in a folder below it waits until a photo there is opened without a library again.
+  A window with no library plays back the one in its folder in the same way, and a library also plays back those its first walk comes across in the folders below its root, each of which it then walks again.
   The journal names the machine, its boot and the pid namespace the run had, since only there does `/proc` know its pid (user decision 2026-12-17).
   A journal of an earlier boot of this machine is played back at once, while one this `/proc` cannot see, another machine's or one from beside a Flatpak's sandbox, waits until its ctime is a day old, as a walk's leftover temp file does, and a journal from before the machine was kept counts as this machine's.
   A file whose old name was taken since stays under its new one, so nothing in sight is hidden, and the journal waits for a later open, while one that leads out of the library is never played.
@@ -445,6 +445,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A holder that an older version still runs in a folder of `TMPDIR` is used until its last shell ends.
   An attach sends the shell's id, folder, owner and environment, and the holder starts the shell where it holds none of that id and otherwise replays its history, screen, title, the folder it last reported (OSC 7) and reporting modes, handing the shell to the newest terminal.
   A library's shells name its root as their owner, which `colibri-cli held` lists, and the window writes each down in `terminals/<id>` under the state directory with the folder it last reported, so a shell the holder lost starts again there.
+  The window keeps that file locked while it lists the shell, so a second colibri process leaves the shell to it, and the kernel lets go of the lock with a process that died.
   The holder tells an attach each folder the shell reports, so where it dies under a tab the attach starts another, with a fresh shell in the last of them.
   At startup the shells written down for a library no longer among the recent ones are ended where no terminal shows them and forgotten, while a shell this state directory did not write down is left alone, and so is every shell while the config does not parse or lists no recent library.
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
@@ -1309,9 +1310,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Where a program runs in the shell, Close Tab first asks in an `AdwAlertDialog`, Close Terminal?, whose default and close response is Cancel beside a destructive Close, as accent asks before it ends a terminal editor.
   The window closing asks the same as Close Window?, and a library opening in it as Close Terminal? or Close Terminals?, where they would end a shell with a program running, one of no library or one that no holder holds, and the question names the program or counts the terminals.
   It comes first, then the one about edits not saved and last the one about shots of the camera that cannot be saved, and nothing is given up before the last of them is answered, so a Cancel at any keeps the programs, the edits and the shots alike (`Window::give_up`).
-  A library elsewhere that connects to a window with no library asks only as it lands, since a program may start while it connects, and a Cancel then lets the connection go.
+  A library elsewhere asks all of this only as it lands, since a program, an edit or a shot may come while it connects, and a Cancel then lets the connection go.
+  One that lands while the window asks something already is let go with a toast.
   Opening the library again puts each of its held shells back in a tab behind the one in front, oldest first and titled with the title it last set, then each shell the holder lost, as to a reboot, started again in the folder it last reported, and attaches it once it is first shown, so its screen is replayed at the size it keeps.
-  A shell that the window of another colibri process shows stays there, and the tab of one that another terminal takes over closes with a toast.
+  A shell that the window of another colibri process shows, or lists in a tab not shown yet, stays there, and the tab of one that another terminal takes over closes with a toast.
   A shell of no library ends with its window or as a library opens, since nothing would attach it again.
 - The shell gets `COLIBRI_LIBRARY`, the library's root, and the app's own folder first on its `PATH`, so it runs the `colibri-cli` beside the app, an installation's or a build's in `target/`, and `colibri-cli query 'rating:>=4'` searches the library it was opened on.
   `COLIBRI_CLI` names that `colibri-cli` as well, for a script in a shell whose rc file builds `PATH` anew.
