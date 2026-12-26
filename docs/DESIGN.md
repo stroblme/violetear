@@ -26,7 +26,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The config lives in `~/.config/colibri/config.toml` and the sessions in `~/.local/state/colibri/`, so nothing but the user's photos and their sidecars is ever written into a library.
 - **Never block the UI** on the disk.
   `Library::open` starts one worker thread that walks and watches the library and writes the index, and it reports through `Event`s on a channel the window reads.
-  Dropping the library stops its worker at the next folder or batch it takes up and waits for none of it, while a library opened again on the same index waits for the worker before it, so two never write one index.
+  Dropping the library stops its worker at the next file of a walk or the next batch it takes up and waits for none of it, while a library opened again on the same index waits for the worker before it, so two never write one index.
   The window stops the library it lets go of as the next one opens, since a long query such as the duplicates scan may hold it a while.
   A worker that panics or fails says why on its way out (`Event::WorkerGone`), since nothing indexes or watches the library after it.
   The phone opens a library with neither the watcher nor the analysis pass (`Library::open_unwatched_at`) and walks it again on each return to the app (`Library::rescan`), which ends in `Event::Walked` even where the walk fails.
@@ -124,7 +124,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Stacks** (`stack`) are worked out from the photos a query returns each time it runs, so nothing about them is stored and a stack holds only what the query matched.
   Partners stack first under their rendered file, the JPEG of a RAW+JPEG pair, and sit where it does, so a RAW without a capture time of its own sits beside its JPEG, and the phone's grid stops there (`stack::partners`).
   A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top, and a video joins none.
-  A search by content stacks its photos the same way and then puts each stack where its closest photo stands, with that photo or the rendered file beside it on top (`stack::closest`).
+  A search by content stacks its photos the same way and then puts each stack where its closest photo stands, with that photo or the rendered file beside it on top (`stack::closest`), and the phone's grid does so with its pairs alone (`stack::closest_partners`).
 - **A video's capture time** (`video`) comes from the boxes of an MP4, MOV, M4V or 3GP, by a small reader of colibri's own that seeks from box to box and never reads the media.
   A local time stated with its zone goes first and its wall clock stands as it is, an iPhone's `com.apple.quicktime.creationdate` or the `CreationDate` in the XML a Sony camera adds.
   Else the movie box's creation time counts, which is in UTC and is put on this machine's clock as it stood at that date, or on the host's in a library over ssh.
@@ -154,7 +154,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The qualifiers are `rating:`, `flag:`, `label:`, `tag:` (the tag or one nested under it), `taken:` (a year, a month, a day, a span `a..b`, the last days, weeks, months or years up to today as `last-30-days`, or `none` for a photo with no capture time), `camera:`, `path:` (a piece of the path), `folder:` (the folder or one below it, named from the root), `kind:` and, once content search is on, `shows:` (words for what the photo shows), and a `-` before one leaves out what it names.
   A qualifier with nothing after its colon yet is left out of the search, and so is a `shows:` with only blanks between its quotes, as words still to be typed search for nothing.
   Each word that is no qualifier has to be in a photo's name, title, caption, tags or camera, a quoted text is matched whole, and case never matters.
-- **Content search** finds photos by what they show, as `shows:"dog on a beach"`, on the desktop for the libraries on this machine (user decisions 2026-12-24), while the phone and the libraries elsewhere are still to come.
+- **Content search** finds photos by what they show, as `shows:"dog on a beach"`, on the desktop for the libraries on this machine (user decisions 2026-12-24), while the phone's app and the libraries elsewhere are still to come.
   An image model turns each photo into a vector once and a text model turns the words searched for into another, so the photos whose vectors lie closest to the words' come first, and the other qualifiers narrow them as in any search.
   It stays off until the user switches it on, which downloads the model of about 380 MB once and checks its hash, and from then on nothing about it leaves the machine.
 - **Its model** is SigLIP 2 B/32 (Apache-2.0) with its whole vocabulary, so a search may be typed in many languages.
@@ -214,6 +214,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The phone makes its own vectors** while it charges and lies idle, since nothing carries the desktop's over and the photos taken from the camera may never reach the desktop.
   Android keeps such work on the four small cores, where a Pixel 8 takes about 220 ms a photo beside decoding it, and the first search there takes about two seconds.
   The model's download is the one connection the phone opens beside those to the camera.
+- **The phone's job runs a pass of its own** (`library::VectorPass`), which walks the library itself and needs none that is open, while one open beside it finds each new vector at its next search.
+  Android's decoder makes the pixels, as it is faster than the core's and takes a tenth of the memory, so the core says which photo is owed a vector, the app lends its pixels, and the core makes the vector and keeps it.
+  The core decodes a lone RAW and a TIFF itself, since Android may read neither and a photo it refuses is not tried again.
+  The newest photos come first, as those are searched for soonest, and each vector is written at once, since Android may end the job at any moment.
+  Its stop is heard at the next file of the walk and the next MiB of a file it hashes.
 - **Libraries on a host or on Nextcloud** come after both, and their 256 px thumbnails would do for it, as they cost about a point of recall at most.
 - **Import** (`import`) copies from a camera or a card into the library, planned first so the window can preview it and run it after.
   On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through gphoto2.
