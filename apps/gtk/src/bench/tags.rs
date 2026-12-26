@@ -206,11 +206,18 @@ async fn legs(window: &Rc<Window>, shots: Option<PathBuf>) {
     );
     let but_sunset = &format!("{evening}|{place}");
     // Its write waits behind a slow one, before which the index would suggest the tag again.
-    let writes = window.writes.clone();
-    let slow = || std::thread::sleep(Duration::from_millis(1500));
-    glib::spawn_future_local(async move { writes.run(slow).await });
+    let slow = |ms| move || std::thread::sleep(Duration::from_millis(ms));
+    drop(window.writes.run(slow(2500)));
     click("sunset").await;
+    let bar = async |said: &str, why: &str| {
+        soon(&win, 2, "tags", why, || {
+            (window.busy.shown() == said).then_some(())
+        })
+        .await;
+    };
+    bar("pulse", "a slow write never showed in the bar").await;
     shows("clicked", but_sunset, "sunset").await;
+    bar("off", "the bar stayed after the write").await;
     let raw = sidecar::read(&root.join("red_4.dng")).unwrap_or_default();
     expect("the pair's RAW got no tag", raw.tags == ["sunset"]);
     expect("a click took the keyboard", holds(grid.view.upcast_ref()));
@@ -380,6 +387,41 @@ async fn legs(window: &Rc<Window>, shots: Option<PathBuf>) {
     switch_off(&window.shell);
     expect("off it left room", !suggested.root.is_visible());
     shows("switched off", "", "").await;
+
+    // A write on its way and a title still in its entry land before the window goes, while the
+    // main loop turns.
+    drop(window.writes.run(slow(1500)));
+    crate::cull::key(
+        window,
+        std::slice::from_ref(&first),
+        gdk::Key::_3,
+        gdk::ModifierType::empty(),
+    );
+    window.info.type_title("typed");
+    let app = window.window.application();
+    let _running = app.as_ref().map(|app| app.hold());
+    let since = Instant::now();
+    window.window.close();
+    wait(300).await;
+    expect(
+        "closing held the main loop",
+        since.elapsed().as_millis() < 1200,
+    );
+    expect(
+        "the window went before a write landed",
+        window.window.is_visible(),
+    );
+    // Not by `soon`, which ends the drill once the window is gone.
+    while window.window.is_visible() {
+        expect("the window never closed", since.elapsed().as_secs() < 10);
+        wait(20).await;
+    }
+    let saved = sidecar::read(&root.join("red_4.jpg")).unwrap_or_default();
+    expect(
+        "the window closed without its last write",
+        saved.rating == Some(3) && saved.title == "typed",
+    );
+    println!("bench tags closed rating=3 title=typed");
     println!("bench tags done");
 }
 

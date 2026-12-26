@@ -11,13 +11,25 @@ use adw::prelude::*;
 use gtk::glib;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 /// `COLIBRI_BENCH_WINDOWS`: New Window twice, which presents one start screen, a folder opened
 /// from the window with a library, which the start screen takes, the same folder again, which
 /// raises its window, and a third library picked in Open Recent with Shift+Return, which takes the
 /// place of the library of the window it was picked in.
+///
+/// The folder and the third library are opened over a slow write, which each waits for without
+/// holding the main loop.
 pub fn windows(window: &Rc<Window>) {
+    let slow = |window: &Window, ms| {
+        let write = move || std::thread::sleep(Duration::from_millis(ms));
+        drop(window.writes.run(write));
+    };
+    let written = |window: &Window| {
+        if !window.writes.is_idle() {
+            fail("windows", "a library opened before a write had landed");
+        }
+    };
     let mut step = 0;
     let pressed: Rc<Cell<bool>> = Rc::default();
     let (mut root, mut other, mut third) = Default::default();
@@ -47,12 +59,21 @@ pub fn windows(window: &Rc<Window>) {
                     fail("windows", "New Window never showed one start screen");
                 }
                 // What Open Folder…'s chooser does with the folder picked.
+                slow(window, 600);
+                let asked = Instant::now();
                 window.open(&other);
+                if asked.elapsed() > Duration::from_millis(400) {
+                    fail(
+                        "windows",
+                        "opening a folder held the main loop over a write",
+                    );
+                }
             }
             2 => {
                 let Some(new) = windows.get(1).filter(|w| w.library().is_some()) else {
                     return false;
                 };
+                written(window);
                 if let Some(dir) = shots() {
                     let first = super::shot(&window.window, &dir.join("two-windows-first.png"));
                     if !first || !super::shot(&new.window, &dir.join("two-windows-second.png")) {
@@ -86,6 +107,7 @@ pub fn windows(window: &Rc<Window>) {
                 window.window.present();
                 let recent = palette::open(window, Mode::Libraries);
                 recent.type_query("third");
+                slow(window, 2500);
                 let pressed = pressed.clone();
                 glib::timeout_add_local_once(std::time::Duration::from_millis(800), move || {
                     glib::spawn_future_local(async move {
@@ -98,6 +120,7 @@ pub fn windows(window: &Rc<Window>) {
                 if !window.is_open(&third.display().to_string()) {
                     return false;
                 }
+                written(window);
                 println!(
                     "bench windows here windows={} here={}",
                     windows.len(),

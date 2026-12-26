@@ -13,7 +13,7 @@ use crate::window::Window;
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
 use colibri_core::Kind;
-use colibri_core::rename::{self, Conflict, Plan, TOKENS};
+use colibri_core::rename::{self, Conflict, Plan, Report, TOKENS};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -266,8 +266,9 @@ impl Rename {
         };
         self.button.set_sensitive(false);
         let weak = Rc::downgrade(self);
+        let ran = run(&window, plan, Run::New);
         glib::spawn_future_local(async move {
-            let ran = run(&window, plan, Run::New).await;
+            let ran = ran.await;
             let Some(rename) = weak.upgrade() else {
                 return;
             };
@@ -402,22 +403,17 @@ pub fn renamed(made: &Made, followed: u64, rel: &str) -> String {
 /// Make `plan`'s renames on the window's writer, after the sidecar writes asked for before them,
 /// have the views follow and say so in a toast. A new rename is a step of the window's history
 /// too, whose Undo the toast offers. Answers the plan that runs the renames back, `None` where
-/// they failed, which a toast says too.
-async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
-    let photos = (plan.moves.iter())
-        .filter(|m| Kind::of(Path::new(&m.from)).is_some())
-        .count();
+/// they failed, which a toast says too. The writer has them from the call on, so a write asked for
+/// next comes after them.
+fn run(window: &Rc<Window>, plan: Plan, how: Run) -> impl Future<Output = Option<Plan>> + use<> {
     let moves: Vec<(String, String)> = (plan.moves.iter())
         .map(|m| (m.from.clone(), m.to.clone()))
         .collect();
-    let library = window.library()?;
-    let ledger = &window.renames;
-    let n = ledger.asked.get() + 1;
-    ledger.asked.set(n);
-    let (made, landed) = (ledger.made.clone(), moves.clone());
-    let ran = window
-        .writes
-        .run(move || {
+    let n = window.renames.asked.get() + 1;
+    window.renames.asked.set(n);
+    let (made, landed) = (window.renames.made.clone(), moves.clone());
+    let ran = window.library().map(|library| {
+        window.writes.run(move || {
             let ran = library.rename(&plan);
             if ran.is_ok() {
                 made.lock()
@@ -426,7 +422,21 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
             }
             ran
         })
-        .await;
+    });
+    let window = window.clone();
+    async move { land(&window, ran?.await, &moves, n, how) }
+}
+
+/// Have the views follow `moves`, the renames of the `n`th run asked for, as `ran` says whether
+/// they landed, and say so as [`run`] does.
+fn land(
+    window: &Rc<Window>,
+    ran: Option<colibri_api::Result<Report>>,
+    moves: &[(String, String)],
+    n: u64,
+    how: Run,
+) -> Option<Plan> {
+    let ledger = &window.renames;
     let followed = || ledger.followed.set(ledger.followed.get().max(n));
     let report = match ran {
         Some(Ok(report)) => report,
@@ -443,9 +453,12 @@ async fn run(window: &Rc<Window>, plan: Plan, how: Run) -> Option<Plan> {
             return None;
         }
     };
-    follow(window, &moves);
+    follow(window, moves);
     followed();
-    let photos = crate::window::photos(photos);
+    let photos = moves
+        .iter()
+        .filter(|(from, _)| Kind::of(Path::new(from)).is_some());
+    let photos = crate::window::photos(photos.count());
     match how {
         Run::Undo => window.toast(&format!("Undid the rename of {photos}")),
         Run::Redo => window.toast(&format!("Renamed {photos}")),
@@ -472,9 +485,10 @@ fn record(window: &Rc<Window>, back: Plan) -> u64 {
             let Some(plan) = back.take() else {
                 return;
             };
+            let ran = run(window, plan.clone(), how);
             let (window, back, id) = (window.clone(), back.clone(), id.get());
             glib::spawn_future_local(async move {
-                let ran = run(&window, plan.clone(), how).await;
+                let ran = ran.await;
                 if ran.is_none() {
                     window.walk_failed(id, how == Run::Undo);
                 }
@@ -490,10 +504,7 @@ fn record(window: &Rc<Window>, back: Plan) -> u64 {
 /// Run `plan`, a rename's undo, as no step of the window's history.
 #[cfg(feature = "bench")]
 pub fn undo(window: &Rc<Window>, plan: Plan) {
-    let window = window.clone();
-    glib::spawn_future_local(async move {
-        run(&window, plan, Run::Undo).await;
-    });
+    glib::spawn_future_local(run(window, plan, Run::Undo));
 }
 
 /// Have the grid, the photo views, the Folders pane and the Info pane follow the photos `moves`

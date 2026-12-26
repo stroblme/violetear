@@ -269,21 +269,22 @@ pub fn store(window: &Rc<Window>, metas: Vec<(Item, Meta)>) -> Vec<(Item, Meta)>
         return before;
     }
     let wrote: Vec<Meta> = jobs.iter().map(|(_, _, meta)| meta.clone()).collect();
-    let (writes, written, weak) = (window.writes.clone(), before.clone(), Rc::downgrade(window));
+    let (written, weak) = (before.clone(), Rc::downgrade(window));
+    let busy = window.busy.start();
     // A rename on its way to the writer moves the photos before these writes reach them.
     let (followed, made) = window.renames.now();
-    glib::spawn_future_local(async move {
-        let landed = writes
-            .run(move || {
-                (jobs.into_iter())
-                    .map(|(rel, old, meta)| {
-                        let rel = crate::rename::renamed(&made, followed, &rel);
-                        (library.edit_meta(&rel, &old, &meta), rel)
-                    })
-                    .collect::<Vec<_>>()
+    // Asked for before anything else runs, so a window that closes next waits for it.
+    let landed = window.writes.run(move || {
+        (jobs.into_iter())
+            .map(|(rel, old, meta)| {
+                let rel = crate::rename::renamed(&made, followed, &rel);
+                (library.edit_meta(&rel, &old, &meta), rel)
             })
-            .await
-            .unwrap_or_default();
+            .collect::<Vec<_>>()
+    });
+    glib::spawn_future_local(async move {
+        let landed = landed.await.unwrap_or_default();
+        drop(busy);
         let window = weak.upgrade();
         let ticket = (window.as_ref().and_then(|w| w.grid())).map_or(0, |g| g.ticket());
         for (item, _) in &written {

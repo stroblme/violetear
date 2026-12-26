@@ -52,11 +52,13 @@
 //!   `undone` and `redone` by the chords in the Tags entry, `listed` with tags typed over the list
 //!   of the library's that match, each step of which prints `bench tags listed=<tags>
 //!   entry=<Tags>`, `keys` with one added by Tab and Enter and `added` with all, then `bench tags
-//!   stepped still=true` for the details under them, `none`, `several` and `switched off`. It exits
-//!   1 where a leg shows or writes anything else, or the keyboard is lost on the way. With a number
-//!   of photos and no folder it makes a library of as many, a fifth of them tagged, and prints
-//!   `bench tags step photos=<n> after=<write|step> shown=<ms> load=<load>`, from a step in the
-//!   grid to the tags on their buttons (`tags.rs`).
+//!   stepped still=true` for the details under them, `none`, `several` and `switched off`. A slow
+//!   write shows in the operation bar and, last, holds the window closing over it and a title still
+//!   in its entry until both landed, `bench tags closed rating=3 title=typed`. It exits 1 where a
+//!   leg shows or writes anything else, or the keyboard is lost on the way. With a number of photos
+//!   and no folder it makes a library of as many, a fifth of them tagged, and prints `bench tags
+//!   step photos=<n> after=<write|step> shown=<ms> load=<load>`, from a step in the grid to the
+//!   tags on their buttons (`tags.rs`).
 //! - `COLIBRI_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the first
 //!   frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
 //!   thumbnails. With the 3000 more photos `make drills` links into the folder it shows every
@@ -546,8 +548,9 @@
 //!   `build-aux/xtest.py` and prints `bench windows here windows=2 here=third` once it took the
 //!   first window's place. Then it launches colibri again on the library the second window has
 //!   open and on the first one, printing `bench windows launched raised=2 new=3` once that opened
-//!   in a window of its own. It exits 1 where a window too many opens or the first loses its
-//!   library before Shift+Return.
+//!   in a window of its own. It exits 1 where a window too many opens, the first loses its library
+//!   before Shift+Return, or a library opens before a slow write has landed or holds the main loop
+//!   over it.
 //! - `COLIBRI_BENCH_SINGLE=1` with a photo inside `/tmp`: prints `bench single opened=<rel>
 //!   grid=false map=false duplicates=false search=false rate=true` once the window with no library
 //!   shows it in the loupe, presses Right, `3` and Escape there and prints `bench single

@@ -577,11 +577,11 @@ impl Geotag {
             item.writing();
         }
         let (weak, items) = (Rc::downgrade(self), self.items.clone());
+        let busy = window.busy.start();
+        let written = (window.writes).run(move || library.geotag(&plan, &held, replace));
         glib::spawn_future_local(async move {
-            let written = window
-                .writes
-                .run(move || library.geotag(&plan, &held, replace))
-                .await;
+            let written = written.await;
+            drop(busy);
             let ticket = window.grid().map_or(0, |g| g.ticket());
             for item in &items {
                 item.landed(ticket);

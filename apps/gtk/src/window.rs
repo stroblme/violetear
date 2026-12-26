@@ -296,12 +296,6 @@ impl Window {
         crate::source::set_hidden(&shell.config.borrow().libraries);
         colibri_api::transfer::set_limit_gib(shell.config.borrow().remote_cache_gib);
         let writes = Serial::new("colibri-writes");
-        // The edits just made reach their sidecars before the window goes.
-        let flushed = writes.clone();
-        window.connect_close_request(move |_| {
-            flushed.flush();
-            glib::Propagation::Proceed
-        });
         let palette = palette::State::default();
         let kept = palette.clone();
         window.connect_close_request(move |_| {
@@ -385,6 +379,20 @@ impl Window {
                     closing.close();
                 }
             });
+            glib::Propagation::Stop
+        });
+        // The edits just made, one still in an entry of the Info pane included, reach their sidecars
+        // before the window goes, which stays until then.
+        let weak = Rc::downgrade(&window);
+        window.window.connect_close_request(move |_| {
+            let Some(window) = weak.upgrade() else {
+                return glib::Propagation::Proceed;
+            };
+            window.info.commit_all();
+            if window.writes.is_idle() {
+                return glib::Propagation::Proceed;
+            }
+            window.once_written(|window| window.window.close());
             glib::Propagation::Stop
         });
         // The shots the camera handed over land before the window goes, since the process may end

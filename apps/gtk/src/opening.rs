@@ -120,16 +120,29 @@ impl Window {
                 return;
             };
             window.edit.discard_all();
-            let writes = window.writes.clone();
-            glib::spawn_future_local(async move {
-                writes.run(|| ()).await;
-                crate::camera::leave(&window, move |window| {
+            window.once_written(move |window| {
+                crate::camera::leave(window, move |window| {
                     window.replace.set(true);
                     go(window);
                 });
             });
         });
         false
+    }
+
+    /// Run `then` once the sidecar writes on their way have landed, at once where there are none,
+    /// as the main loop never waits for them.
+    pub(crate) fn once_written(self: &Rc<Self>, then: impl FnOnce(&Rc<Self>) + 'static) {
+        if self.writes.is_idle() {
+            return then(self);
+        }
+        let (weak, writes) = (Rc::downgrade(self), self.writes.clone());
+        glib::spawn_future_local(async move {
+            writes.run(|| ()).await;
+            if let Some(window) = weak.upgrade() {
+                window.once_written(then);
+            }
+        });
     }
 
     /// Put `source`, the library open connected again, in its place with its `events`, keeping
@@ -158,11 +171,15 @@ impl Window {
         crate::content::share(&self.shell);
     }
 
-    /// Open the canonical folder `root` as [`Self::open`] says.
+    /// Open the canonical folder `root` as [`Self::open`] says, once the edits made in the library
+    /// before have reached it.
     fn open_now(self: &Rc<Self>, root: &Path) {
+        let root = root.to_path_buf();
+        self.once_written(move |window| window.open_written(&root));
+    }
+
+    fn open_written(self: &Rc<Self>, root: &Path) {
         let name = name_of(root);
-        // The edits made in the library before reach it first.
-        self.writes.flush();
         match Library::open(root) {
             Ok((library, events)) => {
                 // Stopped here where it goes, as a long query such as the duplicates scan may

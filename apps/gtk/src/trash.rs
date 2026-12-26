@@ -165,8 +165,10 @@ fn delete_elsewhere(window: &Rc<Window>, rels: Vec<String>, keeps: bool) {
     let next = next(window, &rels);
     let window = window.clone();
     glib::spawn_future_local(async move {
-        let asked = rels.clone();
-        let done = match off_thread("delete", move || library.delete(&asked)).await {
+        let (asked, busy) = (rels.clone(), window.busy.start());
+        let done = off_thread("delete", move || library.delete(&asked)).await;
+        drop(busy);
+        let done = match done {
             Some(Ok(done)) => done,
             Some(Err(e)) => return window.toast(&format!("Cannot delete the photos: {e}")),
             None => return,
@@ -198,7 +200,7 @@ fn trash(window: &Rc<Window>, rels: Vec<String>) {
     let next = next(window, &rels);
     let window = window.clone();
     glib::spawn_future_local(async move {
-        let (from, listed) = (root.clone(), rels.clone());
+        let (from, listed, busy) = (root.clone(), rels.clone(), window.busy.start());
         let files = off_thread("trash", move || colibri_core::trash::files(&from, &listed)).await;
         let files = match files {
             Some(Ok(files)) => files,
@@ -206,7 +208,9 @@ fn trash(window: &Rc<Window>, rels: Vec<String>) {
             None => return,
         };
         let (mut moved, mut refused) = (Vec::new(), Vec::new());
-        for path in files {
+        let all = files.len() as f64;
+        for (at, path) in files.into_iter().enumerate() {
+            busy.fill(at as f64 / all);
             match gio::File::for_path(&path)
                 .trash_future(glib::Priority::DEFAULT)
                 .await
@@ -222,6 +226,7 @@ fn trash(window: &Rc<Window>, rels: Vec<String>) {
                 )),
             }
         }
+        drop(busy);
         let gone = among(&root, &rels, &moved);
         if !gone.is_empty() {
             window.toast(&format!("Moved {} to the Trash", said(&gone)));
@@ -283,12 +288,14 @@ fn delete(
 ) {
     let window = window.clone();
     glib::spawn_future_local(async move {
+        let busy = window.busy.start();
         let done = off_thread("delete", move || {
             (paths.into_iter())
                 .map(|path| (std::fs::remove_file(&path), path))
                 .collect::<Vec<_>>()
         })
         .await;
+        drop(busy);
         let mut deleted = Vec::new();
         for (answer, path) in done.unwrap_or_default() {
             match answer {

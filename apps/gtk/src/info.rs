@@ -315,9 +315,7 @@ impl Info {
         if same && self.from.get() == from {
             return;
         }
-        for field in FIELDS {
-            self.commit(field);
-        }
+        self.commit_all();
         self.from.set(from);
         if same {
             return;
@@ -333,7 +331,7 @@ impl Info {
         self.stars.active_name().map(String::from)
     }
 
-    /// Put `text` into the Title entry as typing does, for the similar drill.
+    /// Put `text` into the Title entry as typing does, for the similar and tags drills.
     #[cfg(feature = "bench")]
     pub fn type_title(&self, text: &str) {
         self.texts[Field::Title as usize].row.set_text(text);
@@ -462,6 +460,14 @@ impl Info {
             }
         });
         self.refresh(false);
+    }
+
+    /// Write what each entry holds that was edited since it was set, as the keyboard leaving it
+    /// would.
+    pub fn commit_all(&self) {
+        for field in FIELDS {
+            self.commit(field);
+        }
     }
 
     /// Write what `field`'s entry holds, if it was edited since it was set.
