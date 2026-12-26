@@ -232,6 +232,27 @@ async fn legs(window: &Rc<Window>, shots: Option<PathBuf>) {
     undo();
     shows("undone", OWN, "").await;
 
+    // By the keyboard in the entry, its own typing first and then the window's steps.
+    xtest("type harbour").await;
+    click("sunset").await;
+    shows("typed", but_sunset, "harbour|sunset").await;
+    xtest("type xy; key ctrl+z; sleep 0.2").await;
+    let typed = window.info.tags();
+    let why = format!("Ctrl+Z took more than the typing: {typed}");
+    expect(&why, typed == "harbour, sunset");
+    for (leg, chord, now, tags) in [
+        ("undone", "ctrl+z", OWN, "harbour"),
+        ("undone", "ctrl+z", OWN, ""),
+        ("redone", "ctrl+shift+z", OWN, "harbour"),
+        ("redone", "ctrl+shift+z", but_sunset, "harbour|sunset"),
+        ("undone", "ctrl+z", OWN, "harbour"),
+        ("undone", "ctrl+z", OWN, ""),
+    ] {
+        xtest(&format!("key {chord}")).await;
+        shows(leg, now, tags).await;
+        expect("the entry lost the keyboard", in_entry());
+    }
+
     // Enter comes before what the entry's save asks for is answered.
     xtest("type boat; key Tab; key Return").await;
     let has = &format!("boat|{evening}");

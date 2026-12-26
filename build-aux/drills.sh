@@ -131,7 +131,7 @@ drill_shows() {
 }
 
 drill_tags() {
-	expect 'bench tags done' "the Info pane never suggested the tags of photos alike, or wrote one before a click, or a click, Undo, a tag typed before it or the keyboard did not do what they say, or the details under them moved at a step" \
+	expect 'bench tags done' "the Info pane never suggested the tags of photos alike, or wrote one before a click, or a click, Undo, its chord in the Tags entry, a tag typed before it or the keyboard did not do what they say, or the details under them moved at a step" \
 		env COLIBRI_BENCH_TAGS=1 sh -c 'exec timeout 60 "$0" "$HEADLESS_DIR/library"' "$colibri"
 }
 

@@ -449,13 +449,17 @@ pub fn menu_button() -> gtk::MenuButton {
 }
 
 /// Undo or redo a text's own typing while one has the keyboard, since the application's chords
-/// come before a widget's own, else in the view in front ([`walk`]).
+/// come before a widget's own, else in the view in front ([`walk`]), as where an entry of the Info
+/// pane has no typing to undo, since what it says may have been added by a click.
 fn undo(window: &Rc<Window>, back: bool) {
     let focus = gtk::prelude::GtkWindowExt::focus(&window.window);
     if let Some(text) = focus.and_downcast::<gtk::Text>() {
         let action = if back { "text.undo" } else { "text.redo" };
+        let was = text.text();
         let _ = text.activate_action(action, None);
-        return;
+        if text.text() != was || !text.is_ancestor(&window.info.root) {
+            return;
+        }
     }
     walk(window, back);
 }
