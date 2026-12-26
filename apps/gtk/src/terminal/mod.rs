@@ -13,6 +13,8 @@ mod holder;
 mod links;
 mod tabs;
 
+#[cfg(feature = "bench")]
+pub use tabs::asks;
 pub use tabs::{
     close_page, end_all, ends_with, focused, install, leave, let_go, reattach, repaint, sweep,
 };

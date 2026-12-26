@@ -226,6 +226,12 @@ pub fn end_all(window: &Window) {
     }
 }
 
+/// Whether `window` is asking about its shells ([`leave`]).
+#[cfg(feature = "bench")]
+pub fn asks(window: &Window) -> bool {
+    window.terminals.asking.get()
+}
+
 /// Run `then`, which shows the `library` at an address in `window` or closes it for `None`, once
 /// the shells that end for it may ([`may_end`]), at once where none does. It ends nothing itself,
 /// so it goes before a question whose answer does, and a Cancel here loses nothing.

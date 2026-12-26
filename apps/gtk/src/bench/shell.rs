@@ -412,15 +412,21 @@ fn answer(alert: &adw::AlertDialog, response: &str) {
     alert.close();
 }
 
-/// What the question that opens now says, answered `response` and gone again.
+/// What the question that opens now says, answered `response` and come through.
 async fn asked(window: &Window, response: &str) -> Option<String> {
     let alert = question(window).await?;
     answer(&alert, response);
-    until(Duration::from_secs(5), || {
-        window.window.visible_dialog().is_none().then_some(())
-    })
-    .await?;
+    settled(window).await?;
     Some(said(&alert))
+}
+
+/// `Some` once no question stands and the answer to the last has come through, so the window may
+/// ask again and what it does for the answer is done.
+async fn settled(window: &Window) -> Option<()> {
+    until(Duration::from_secs(5), || {
+        (window.window.visible_dialog().is_none() && !window.asks()).then_some(())
+    })
+    .await
 }
 
 /// Shells of no library with a program in each, kept as Cancel answers the window closing, a
@@ -447,7 +453,6 @@ async fn leave(window: &Rc<Window>) {
     };
     window.show_source(Source::Dav(Detached::new(library)), events);
     let landing = asked(window, "cancel").await;
-    glib::timeout_future(Duration::from_millis(300)).await;
     let kept = (window.terminals().len(), window.library().is_some());
     println!(
         "bench shell landing={landing:?} kept={} library={}",
@@ -460,7 +465,6 @@ async fn leave(window: &Rc<Window>) {
     }
     window.open(&root);
     let opening = asked(window, "cancel").await;
-    glib::timeout_future(Duration::from_millis(300)).await;
     let kept = (window.terminals().len(), window.library().is_some());
     window.open(&root);
     let again = asked(window, "close").await;
@@ -573,10 +577,7 @@ async fn give_up(window: &Rc<Window>, root: &Path) {
             answer(&alert, if nth == cancelled { "cancel" } else { yes });
             asked = Some(alert);
         }
-        let gone = || (window.window.visible_dialog().is_none()).then_some(());
-        until(Duration::from_secs(5), gone).await;
-        // As a question asks no second time until its Cancel has come through.
-        glib::timeout_future(Duration::from_millis(300)).await;
+        settled(window).await;
     }
     glib::timeout_future(Duration::from_secs(5)).await;
     fail(window, "the window given up never closed");

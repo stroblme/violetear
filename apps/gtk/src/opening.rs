@@ -167,6 +167,12 @@ impl Window {
         });
     }
 
+    /// Whether a question about what the window gives up waits for its answer.
+    #[cfg(feature = "bench")]
+    pub(crate) fn asks(&self) -> bool {
+        self.giving_up.borrow().strong_count() > 0 || crate::terminal::asks(self)
+    }
+
     /// Run `then` once the sidecar writes on their way have landed, at once where there are none,
     /// as the main loop never waits for them.
     pub(crate) fn once_written(self: &Rc<Self>, then: impl FnOnce(&Rc<Self>) + 'static) {
