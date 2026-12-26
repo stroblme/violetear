@@ -15,7 +15,9 @@ set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # Under /tmp whatever the caller's TMPDIR is, because a unix socket path is at most 108 bytes.
 dir=$(mktemp -d /tmp/colibri-headless-XXXXXX)
-trap 'rm -rf "$dir"' EXIT
+# What the command exits with stays the answer, as a server it started may still write a thumbnail
+# there while the folder goes, which then takes a second try.
+trap 'rm -rf "$dir" 2>/dev/null || { sleep 1; rm -rf "$dir"; } || :' EXIT
 mkdir -p "$dir/tmp" "$dir/library" "$dir/config/glib-2.0/settings"
 # The accent colour, which a distribution may change (Ubuntu: orange), so a screenshot looks the
 # same everywhere. libadwaita reads it from GSettings only with ADW_DISABLE_PORTAL. gvfs's volume
