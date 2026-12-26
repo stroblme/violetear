@@ -24,6 +24,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
 
+    <!-- The job that indexes the photos for Search by Content is still there after a restart of the phone. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <!--
       The camera is controlled over the Wi-Fi or this phone's hotspot (remote/), and nothing else goes
       over the network. A target of Android 17 has to ask for ACCESS_LOCAL_NETWORK beside it, which
@@ -75,6 +78,9 @@
 
         <!-- In the foreground while the camera is controlled from the phone or its photos wait to be saved. -->
         <service android:name=".remote.RemoteService" android:exported="false" android:foregroundServiceType="connectedDevice" />
+
+        <!-- Called by Android while the phone charges and lies idle, once Search by Content is on. -->
+        <service android:name=".content.IndexJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- What a photo is shared through, each by a grant of its own (Copies.kt). -->
         <provider

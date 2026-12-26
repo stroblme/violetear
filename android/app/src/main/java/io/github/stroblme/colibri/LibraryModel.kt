@@ -1,6 +1,7 @@
 package io.github.stroblme.colibri
 
 import android.app.Application
+import android.content.Context
 import android.os.Environment
 import android.util.Log
 import androidx.lifecycle.AndroidViewModel
@@ -47,12 +48,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
     private val trash = Trash(app)
     private val copies = Copies(app)
 
-    /**
-     * Where the index goes. It is a disposable cache, but `cacheDir` is what Android empties under
-     * pressure and indexing a large library again is the one slow thing the app does, while
-     * `noBackupFilesDir` survives and stays out of cloud backups.
-     */
-    private val cache = File(app.noBackupFilesDir, "cache").path
+    private val cache = indexFolder(app)
 
     private val _editing = MutableStateFlow<Editing?>(null)
 
@@ -466,6 +462,13 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
         _editing.value?.let(::leave)
     }
 }
+
+/**
+ * Where the index goes. It is a disposable cache, but `cacheDir` is what Android empties under pressure
+ * and indexing a large library again is the one slow thing the app does, while `noBackupFilesDir`
+ * survives and stays out of cloud backups.
+ */
+internal fun indexFolder(context: Context): String = File(context.noBackupFilesDir, "cache").path
 
 /** Whether the app may read every folder of shared storage, which a library needs. */
 internal fun hasAllFiles(): Boolean = Environment.isExternalStorageManager()

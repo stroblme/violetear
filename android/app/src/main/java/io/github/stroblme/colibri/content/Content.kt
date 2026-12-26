@@ -1,6 +1,9 @@
 package io.github.stroblme.colibri.content
 
 import android.app.DownloadManager
+import android.app.job.JobInfo
+import android.app.job.JobScheduler
+import android.content.ComponentName
 import android.content.Context
 import android.content.pm.ApplicationInfo
 import android.net.Uri
@@ -48,8 +51,8 @@ sealed interface Standing {
  * Search by Content's switch, the download of the model it takes and the one model of the process.
  *
  * Android's `DownloadManager` fetches the files and goes on without the app, and its own list of them
- * is all that is known of a download. Nobody is told as it ends, so [settle] looks for as long as the
- * app is in front.
+ * is all that is known of a download. Nobody is told as it ends, so [settle] looks, for as long as the
+ * app is in front and as the job starts.
  */
 object Content {
     private val _standing = MutableStateFlow<Standing>(Standing.Off())
@@ -60,9 +63,13 @@ object Content {
     /** The model while the switch is on and its files are there. */
     val model: StateFlow<ContentModel?> = _model.asStateFlow()
 
+    /** Counts up with each photo the job looked at and each library it is through, as there is more to find then. */
+    internal val looked = MutableStateFlow(0)
+
     private lateinit var app: Context
     private val prefs by lazy { app.getSharedPreferences("content", Context.MODE_PRIVATE) }
     private val downloads by lazy { app.getSystemService(DownloadManager::class.java) }
+    private val jobs by lazy { app.getSystemService(JobScheduler::class.java) }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     /** Held while the files, the downloads and the switch are looked at or changed. */
@@ -151,6 +158,7 @@ object Content {
         if (folder == null) return
         val on = prefs.getBoolean(ON, false)
         if (on) {
+            schedule()
             for (download in downloads()) when (download.status) {
                 DownloadManager.STATUS_FAILED -> return end(Exception(broken(download.reason)))
                 DownloadManager.STATUS_SUCCESSFUL -> {
@@ -184,6 +192,18 @@ object Content {
         }
     }
 
+    /** Have Android call the job for as long as the search is on. */
+    private fun schedule() {
+        // It outlives a restart of the phone but no forced stop, and set anew it would end a run under way.
+        if (jobs.getPendingJob(JOB) != null) return
+        jobs.schedule(
+            JobInfo.Builder(JOB, ComponentName(app, IndexJob::class.java))
+                .setPeriodic(PERIOD).setPersisted(true)
+                .setRequiresCharging(true).setRequiresDeviceIdle(true)
+                .build(),
+        )
+    }
+
     /** Turn the search off, for [why] where it was not the user who did. */
     private fun end(why: Throwable?) {
         val said = why?.let { failure("Cannot download the search model", it) }
@@ -191,10 +211,16 @@ object Content {
         prefs.edit { putBoolean(ON, false).putString(WHY, said) }
         // What came of a file goes with its download.
         for (download in downloads()) downloads.remove(download.id)
+        jobs.cancel(JOB)
         _model.value?.close()
         _model.value = null
         _standing.value = Standing.Off(files().filter { !it.there }.sumOf { it.size.toLong() }, said)
     }
+
+    private const val JOB = 1
+
+    /** How often new photos are looked for, so a night's charge has a run whenever the last one was. */
+    private const val PERIOD = 6 * 60 * 60 * 1000L
 
     private const val ON = "on"
     private const val WHY = "why"
