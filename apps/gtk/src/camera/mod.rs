@@ -364,6 +364,7 @@ impl Camera {
             .tooltip_text("Shoot (F12)")
             .css_classes(["suggested-action", "pill"])
             .build();
+        window.toasts.leave_free(&shoot);
         let bar = gtk::Box::builder()
             .spacing(12)
             .margin_start(12)

@@ -648,8 +648,10 @@
 //!   frames=<n>` once the page told of both files as they came and of the camera's settings after
 //!   them, with the live view's frames shown meanwhile, and `bench camera ftp <names>
 //!   replies=226,226 landed <ms>`, then `bench camera listed files=7` once the grid lists
-//!   them, each on its own, and `bench camera closed session=closed ftp=closed` once closing the
-//!   tab closed the session and freed the receiver's port. It exits 1 unless the first takes
+//!   them, each on its own, `bench camera toasts=3 shoot-free=true` with three long toasts in a
+//!   window of 360 px (`<file>.toasts.png`), and `bench camera closed session=closed ftp=closed`
+//!   once closing the tab closed the session and freed the receiver's port. It exits 1 unless
+//!   three toasts leave Shoot free, the first takes
 //!   `2025/2025-08-03/DSC00001.JPG` and the rest `tether_002.JPG`, `tether_003.JPG`,
 //!   `tether_004.JPG` with `tether_004.ARW` and over FTP `tether_005.JPG` with `tether_005.ARW`,
 //!   the shot without focus took no name, they hold what the camera sent, none was read before the

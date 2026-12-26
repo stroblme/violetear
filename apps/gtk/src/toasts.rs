@@ -45,6 +45,8 @@ impl Toast {
 pub struct Toasts {
     overlay: gtk::Overlay,
     pile: Pile,
+    /// What the pile stands above where it would cover it ([`Toasts::leave_free`]).
+    free: Rc<glib::WeakRef<gtk::Widget>>,
     /// The toasts standing, newest first.
     up: RefCell<Vec<Rc<Up>>>,
 }
@@ -72,9 +74,13 @@ impl Toasts {
         pile.add_css_class("colibri-toasts");
         let overlay = gtk::Overlay::builder().child(child).build();
         overlay.add_overlay(&pile);
+        let free = Rc::new(glib::WeakRef::new());
+        let left = free.clone();
+        overlay.connect_get_child_position(move |overlay, pile| above(overlay, pile, &left));
         let toasts = Rc::new(Toasts {
             overlay,
             pile,
+            free,
             up: RefCell::default(),
         });
         // Escape takes the newest away, as it takes libadwaita's one toast, and goes on to the
@@ -106,6 +112,18 @@ impl Toasts {
 
     pub fn widget(&self) -> &gtk::Overlay {
         &self.overlay
+    }
+
+    /// Have the pile stand above `widget`, a button at the bottom of the window, while it shows and
+    /// the window is so narrow that a toast would cover it.
+    pub fn leave_free(&self, widget: &impl IsA<gtk::Widget>) {
+        self.free.set(Some(widget.upcast_ref()));
+        let overlay = self.overlay.downgrade();
+        widget.connect_map(move |_| {
+            if let Some(overlay) = overlay.upgrade() {
+                overlay.queue_allocate();
+            }
+        });
     }
 
     /// Whether any toast stands, for the drills.
@@ -272,6 +290,21 @@ impl Toasts {
             });
         up.timer.replace(Some(timer));
     }
+}
+
+/// The part of `overlay` that `pile` stands in to leave `free` free, `None` for all of it where
+/// `free` does not show, lies beside the pile or stands too high up for it.
+fn above(
+    overlay: &gtk::Overlay,
+    pile: &gtk::Widget,
+    free: &glib::WeakRef<gtk::Widget>,
+) -> Option<gdk::Rectangle> {
+    let free = free.upgrade().filter(|w| w.is_mapped())?;
+    let free = free.compute_bounds(overlay)?;
+    let (width, height) = (overlay.width(), overlay.height());
+    let pile = pile.measure(gtk::Orientation::Horizontal, -1).1.min(width);
+    let covers = (width + pile) as f32 / 2.0 > free.x() && free.y() > height as f32 / 2.0;
+    covers.then(|| gdk::Rectangle::new(0, 0, width, free.y() as i32))
 }
 
 /// Slide `up` away, its timeout with it.

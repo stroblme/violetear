@@ -79,6 +79,42 @@ fn fits(drill: &str, camera: &Camera) {
     }
 }
 
+/// Put three toasts of two lines each up in a window of 360 px, which leave Shoot free.
+async fn toasts(window: &Window, picture: Option<&Path>) {
+    let (width, height) = (window.window.width(), window.window.height());
+    xtest("move 200 5; resize 360 760; sleep 0.5").await;
+    for n in 1..=3 {
+        window.toast(&format!(
+            "Cannot save DSC0000{n}.JPG into the folder that shots land in: it is not there"
+        ));
+    }
+    glib::timeout_future(Duration::from_millis(600)).await;
+    let shown = descendants(window.window.upcast_ref());
+    let bounds = |w: &gtk::Widget| w.compute_bounds(&window.window);
+    let shoot = shown.iter().find(|w| {
+        let button = w.downcast_ref::<gtk::Button>().filter(|b| b.is_mapped());
+        button.is_some_and(|b| b.action_name().as_deref() == Some("win.shoot"))
+    });
+    let toasts: Vec<_> = (shown.iter().filter(|w| w.css_name() == "toast"))
+        .filter_map(bounds)
+        .collect();
+    let free = shoot.and_then(bounds).is_some_and(|shoot| {
+        let covers = |t: &gtk::graphene::Rect| t.intersection(&shoot).is_some();
+        !toasts.iter().any(covers)
+    });
+    println!("bench camera toasts={} shoot-free={free}", toasts.len());
+    if let Some(picture) = picture {
+        until(&window.window.downgrade(), || {
+            shot(&window.window, &picture.with_extension("toasts.png")).then_some(())
+        })
+        .await;
+    }
+    if toasts.len() != 3 || !free {
+        fail("camera", "the toasts cover Shoot in a window of 360 px");
+    }
+    xtest(&format!("resize {width} {height}; sleep 0.3")).await;
+}
+
 /// Close the Camera tab and wait for its session to close on `fake`.
 async fn close(window: &Rc<Window>, camera: &Camera, fake: &Fake) {
     window.close_tab(&camera.page);
@@ -224,6 +260,7 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     )
     .await;
     println!("bench camera listed files={}", files().count());
+    toasts(&window, picture.as_deref()).await;
     close(&window, &camera, &fake).await;
     // Closing the tab turns the FTP receiver off, which frees its port.
     let never = "closing the tab never stopped the FTP receiver";
