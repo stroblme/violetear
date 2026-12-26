@@ -188,6 +188,12 @@ impl Compare {
                 }
             }
         });
+        let weak = Rc::downgrade(self);
+        self.decodes.on_changed(move |item| {
+            if let Some(compare) = weak.upgrade() {
+                compare.reload(item);
+            }
+        });
         // Linking again brings the other side to the active one.
         let weak = Rc::downgrade(self);
         self.link.connect_toggled(move |_| {
@@ -264,6 +270,26 @@ impl Compare {
         if let Some(window) = self.window.upgrade() {
             window.sync_info();
         }
+    }
+
+    /// What it holds of its photos, for the gone drill.
+    #[cfg(feature = "bench")]
+    pub fn decodes(&self) -> &Decodes {
+        &self.decodes
+    }
+
+    /// Decode `item`, whose file changed on disk, again, and show it at the zoom it has where a
+    /// side shows it.
+    fn reload(&self, item: &Item) {
+        self.decodes.forget(&item.rel());
+        self.quietly(|| {
+            for side in &self.sides {
+                if side.viewer.item().as_ref() == Some(item) {
+                    side.viewer.show_at(item, side.viewer.view());
+                }
+            }
+        });
+        self.ahead();
     }
 
     /// Decode the photos either side of the candidate ahead, and let go of the rest.

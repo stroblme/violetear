@@ -265,33 +265,39 @@ impl Window {
         self.soon.replace(Some(id));
     }
 
-    /// Ask again for each loupe's photo the grid does not list, which its answers leave as it was,
-    /// so one that changed reloads as the grid's do.
+    /// Ask again for the photos the loupes, compare and survey show that the grid does not list,
+    /// whose answers leave them as they were, so those that changed show it as the grid's do.
     fn refresh_unlisted(self: &Rc<Self>) {
         let Some(grid) = self.grid() else {
             return;
         };
+        let mut items: Vec<Item> = self
+            .loupes
+            .borrow()
+            .iter()
+            .filter_map(|l| l.item())
+            .collect();
+        items.extend(self.compare.borrow().iter().flat_map(|c| c.shown()));
+        items.extend(self.survey.borrow().iter().flat_map(|s| s.items()));
+        items.retain(|item| grid.store.find(item).is_none());
+        if items.is_empty() {
+            return;
+        }
         let asked = grid.ticket();
-        for loupe in self.loupes.borrow().iter() {
-            let unlisted = loupe.item().filter(|i| grid.store.find(i).is_none());
-            let Some(item) = unlisted else {
-                continue;
-            };
-            let rel = item.rel();
-            self.ask_library(
-                "photo",
-                move |l| l.photo(&rel),
-                move |_, photo| {
+        let rels: Vec<String> = items.iter().map(Item::rel).collect();
+        self.ask_library(
+            "photo",
+            move |l| l.photos_at(&rels),
+            move |_, photos| {
+                for photo in photos.unwrap_or_default() {
                     // A tab whose cell shows it takes the change in and asks for its thumbnail.
-                    if let Ok(Some(photo)) = photo
-                        && photo.rel == item.rel()
-                        && !item.is_shown()
-                    {
+                    let item = (items.iter()).find(|i| i.rel() == photo.rel && !i.is_shown());
+                    if let Some(item) = item {
                         item.update(photo, asked);
                     }
-                },
-            );
-        }
+                }
+            },
+        );
     }
 
     /// Read the library's folders on a worker and show them in the Folders pane.

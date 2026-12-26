@@ -52,6 +52,9 @@ pub enum Shown {
 /// What hears of each decode as it lands, with its path and whether it is the photo whole.
 type Landed = Box<dyn Fn(&str, bool)>;
 
+/// What hears of each photo held whose file changed on disk since its decode.
+type Changed = Box<dyn Fn(&Item)>;
+
 /// Set once the view no longer wants a decode on its way, which the worker reads before it
 /// starts.
 type Dropped = Arc<AtomicBool>;
@@ -76,6 +79,7 @@ pub struct Decodes {
     running: Cell<usize>,
     queued: RefCell<VecDeque<(Item, u32, Dropped, bool)>>,
     landed: RefCell<Option<Landed>>,
+    changed: RefCell<Option<Changed>>,
     /// Whether each preview's linear pixels are kept beside its texture.
     pixels: Cell<bool>,
     /// The file each photo held was decoded from, by its path, which tells one changed on disk
@@ -93,6 +97,7 @@ impl Decodes {
             running: Cell::new(0),
             queued: RefCell::default(),
             landed: RefCell::default(),
+            changed: RefCell::default(),
             pixels: Cell::new(false),
             stamps: RefCell::default(),
         })
@@ -103,11 +108,30 @@ impl Decodes {
         self.pixels.set(true);
     }
 
-    /// Let go of what is held for `rel`, so the next show decodes it again, as after it was
-    /// written over.
+    /// Let go of what is held for `rel` and of its decodes on their way, so the next show decodes
+    /// it again, as after it was written over.
     pub fn forget(&self, rel: &str) {
-        self.held.borrow_mut().retain(|(r, _)| r != rel);
-        self.stamps.borrow_mut().remove(rel);
+        self.keep_where(|r| r != rel);
+    }
+
+    /// Tell `changed` of each photo held whose file changed on disk since it was decoded
+    /// ([`stale`](Self::stale)), as the index's news of it comes, or as its decode lands after that
+    /// news. The view then shows it again, as only it knows how.
+    pub fn on_changed(self: &Rc<Self>, changed: impl Fn(&Item) + 'static) {
+        self.changed.replace(Some(Box::new(changed)));
+        let weak = Rc::downgrade(self);
+        crate::item::follow_all(move |item| {
+            if let Some(decodes) = weak.upgrade() {
+                decodes.check(item);
+            }
+        });
+    }
+
+    /// Say that the file of `item` changed on disk since it was decoded, where it did.
+    fn check(&self, item: &Item) {
+        if let Some(changed) = (self.changed.borrow().as_ref()).filter(|_| self.stale(item)) {
+            changed(item);
+        }
     }
 
     /// Whether the file of `item`, held, changed on disk since it was decoded, as the index now
@@ -141,17 +165,23 @@ impl Decodes {
 
     /// Let go of every photo but those in `rels`, and of the decodes on their way of the others.
     pub fn keep_only(&self, rels: &HashSet<String>) {
-        self.held.borrow_mut().retain(|(rel, _)| rels.contains(rel));
-        self.stamps.borrow_mut().retain(|rel, _| rels.contains(rel));
+        self.keep_where(|rel| rels.contains(rel));
+    }
+
+    /// Let go of every photo but those whose path `keeps` holds of, and of the decodes on their way
+    /// of the others.
+    fn keep_where(&self, keeps: impl Fn(&str) -> bool) {
+        self.held.borrow_mut().retain(|(rel, _)| keeps(rel));
+        self.stamps.borrow_mut().retain(|rel, _| keeps(rel));
         self.queued.borrow_mut().retain(|(item, ..)| {
-            let keep = rels.contains(&item.rel());
+            let keep = keeps(&item.rel());
             if !keep {
                 let_go();
             }
             keep
         });
         self.asked.borrow_mut().retain(|item, dropped| {
-            let keep = rels.contains(&item.rel());
+            let keep = keeps(&item.rel());
             if !keep {
                 dropped.store(true, Ordering::Relaxed);
             }
@@ -320,6 +350,7 @@ impl Decodes {
                 decodes.stamps.borrow_mut().insert(rel.clone(), stamp);
             }
             decodes.tell(&rel, false);
+            decodes.check(&item);
             if keep && embedded && item.photo().kind == Kind::Raw {
                 decodes.queue(&item, edge, true);
             }

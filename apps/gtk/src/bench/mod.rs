@@ -524,12 +524,13 @@
 //!   arrow and one as its photo was removed, and `bench loupes lone front=grid` once that one is
 //!   removed too (`loupes.rs`).
 //! - `COLIBRI_BENCH_GONE=1` with a folder inside `/tmp`: opens compare and survey behind the grid's
-//!   tab and prints `bench gone <leg> compare=<select>,<candidate> survey=<names>` for `renamed`,
-//!   once both follow renames while the grid lists another folder, `removed` once another tool
-//!   removed photos there, `saved` for a photo that was gone for a moment and `unsaved` for one
-//!   with edits not saved, which both keep, and `settled` once those edits went, then `bench gone
-//!   closed front=Loupe` once the tabs of both closed behind the loupe with no photo left
-//!   (`gone.rs`).
+//!   tab, prints `bench gone changed compare=4 survey=4` once both reloaded a photo saved over and
+//!   show the stars it got while the grid lists another folder, and then `bench gone <leg>
+//!   compare=<select>,<candidate> survey=<names>` for `renamed`, once both follow renames while the
+//!   grid lists another folder, `removed` once another tool removed photos there, `saved` for a
+//!   photo that was gone for a moment and `unsaved` for one with edits not saved, which both keep,
+//!   and `settled` once those edits went, then `bench gone closed front=Loupe` once the tabs of
+//!   both closed behind the loupe with no photo left (`gone.rs`).
 //! - `COLIBRI_BENCH_DAV_LOADING=<library>` with a library inside `/tmp`: opens it through
 //!   colibri-dav's test server with each answer held back 100 ms, and prints `bench dav-loading
 //!   held places=<n> photos=<m> rows=<k>` once the grid holds places for the photos still coming,

@@ -121,6 +121,18 @@ impl Survey {
                 }
             }
         });
+        // A photo whose file changed on disk is decoded again.
+        let weak = Rc::downgrade(&survey);
+        survey.decodes.on_changed(move |item| {
+            if let Some(survey) = weak.upgrade() {
+                survey.decodes.forget(&item.rel());
+                for tile in survey.tiles.borrow().iter().filter(|t| t.item == *item) {
+                    survey.redraw(tile);
+                }
+                survey.start_wait();
+                survey.decode_tiles();
+            }
+        });
         survey
     }
 
@@ -162,6 +174,18 @@ impl Survey {
         self.tiles.replace(tiles);
         self.decodes
             .keep_only(&items.iter().map(Item::rel).collect::<HashSet<_>>());
+        self.start_wait();
+        self.reshape();
+    }
+
+    /// What it holds of its photos, for the gone drill.
+    #[cfg(feature = "bench")]
+    pub fn decodes(&self) -> &Decodes {
+        &self.decodes
+    }
+
+    /// Put a spinner on each tile whose photo is not decoded once that has taken a moment.
+    fn start_wait(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
         self.wait.start(move || {
             let Some(survey) = weak.upgrade() else {
@@ -173,7 +197,6 @@ impl Survey {
                 }
             }
         });
-        self.reshape();
     }
 
     /// Hear the grid's selection, so survey shows it as it changes while survey is in front, as it

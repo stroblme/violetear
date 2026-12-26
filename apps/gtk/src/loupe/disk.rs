@@ -82,10 +82,10 @@ impl Disk {
 }
 
 impl Loupe {
-    /// Hear of every photo's change, and the banner's buttons.
+    /// Hear of the photos held whose file changed, and the banner's buttons.
     pub(super) fn connect_disk(self: &Rc<Self>) {
         let weak = Rc::downgrade(self);
-        crate::item::follow_all(move |item| {
+        self.decodes.on_changed(move |item| {
             if let Some(loupe) = weak.upgrade() {
                 loupe.photo_changed(item);
             }
@@ -106,13 +106,10 @@ impl Loupe {
         });
     }
 
-    /// `item` changed: a photo held whose file changed on disk since its decode is decoded again,
-    /// at once where it is shown, as [`Self::check_file`] says, and as it is shown otherwise,
-    /// unless it holds edits not saved, whose banner asks then.
+    /// The file of `item`, held, changed on disk since its decode, so it is decoded again, at once
+    /// where it is shown, as [`Self::check_file`] says, and as it is shown otherwise, unless it
+    /// holds edits not saved, whose banner asks then.
     fn photo_changed(self: &Rc<Self>, item: &Item) {
-        if !self.decodes.stale(item) {
-            return;
-        }
         let unsaved = (self.window.upgrade()).is_some_and(|w| w.edit.unsaved(&item.rel()));
         match self.item().as_ref() == Some(item) {
             true => self.check_file(),

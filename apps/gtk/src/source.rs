@@ -22,7 +22,7 @@ use colibri_core::similar::Alike;
 use colibri_core::stack::{self, Stack};
 use colibri_core::{Gps, Library, Meta, Photo, Query, paths, thumb};
 use colibri_dav::{Coming, DavLibrary};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -119,14 +119,26 @@ impl Source {
         each!(self, l => l.photos(folder, q))
     }
 
-    /// The photo at `rel` as the index has it, looked for in its folder's in a library elsewhere.
+    /// The photo at `rel` as the index has it.
     pub fn photo(&self, rel: &str) -> Result<Option<Photo>> {
+        Ok(self.photos_at(&[rel.to_string()])?.pop())
+    }
+
+    /// The photos at `rels` as the index has them, but for those it lacks, looked for in the
+    /// listings of their folders in a library elsewhere.
+    pub fn photos_at(&self, rels: &[String]) -> Result<Vec<Photo>> {
         if let Some(library) = self.local() {
-            return Ok(library.photo_at(rel)?);
+            let photos = rels.iter().map(|rel| library.photo_at(rel).transpose());
+            return Ok(photos.flatten().collect::<colibri_core::Result<_>>()?);
         }
-        let folder = rel.rsplit_once('/').map_or("", |(folder, _)| folder);
-        let photos = self.photos(folder, &Query::default())?;
-        Ok(photos.into_iter().find(|p| p.rel == rel))
+        let folders =
+            (rels.iter()).map(|rel| rel.rsplit_once('/').map_or("", |(folder, _)| folder));
+        let mut found = Vec::new();
+        for folder in folders.collect::<BTreeSet<_>>() {
+            let photos = self.photos(folder, &Query::default())?;
+            found.extend(photos.into_iter().filter(|p| rels.contains(&p.rel)));
+        }
+        Ok(found)
     }
 
     /// Whether the photo at `rel` is gone, by its file here, which may be back before the index

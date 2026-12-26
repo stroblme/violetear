@@ -5,6 +5,7 @@ use super::dialogs::heard_gone;
 use super::loupes::{FOLDER, OTHER, PAST, listed, of, read, remove, rename, write};
 use super::{fail, quit, ready, soon, until};
 use crate::compare::{self, Compare};
+use crate::decodes::{Decodes, Shown};
 use crate::item::Item;
 use crate::survey;
 use crate::views::Front;
@@ -14,7 +15,9 @@ use gtk::glib;
 use std::rc::Rc;
 
 /// `COLIBRI_BENCH_GONE`, with a library inside `/tmp`: opens compare on two photos of a folder and
-/// survey on three more, turns the grid in front to another folder and prints `bench gone <leg>
+/// survey on three more and turns the grid in front to another folder. It prints `bench gone
+/// changed compare=4 survey=4` once a photo of each that another tool saved over and rated is
+/// decoded again and shows its stars, compare at the zoom it had, and then `bench gone <leg>
 /// compare=<select>,<candidate> survey=<names>`, `renamed` once both follow renames, the photos
 /// compare has yet to step to among them, and `removed` once compare stepped past the photos
 /// another tool removed and survey dropped its tile. With the grid on their folder a photo gone
@@ -61,6 +64,71 @@ pub fn gone(window: &Rc<Window>) {
             compare::open(&window);
             window.grid_with(None);
         };
+
+        // Saved over and rated by another tool, behind the back of the grid too.
+        let texture = |decodes: &Decodes, item: &Item| match decodes.get(&item.rel()) {
+            Some(Shown::Photo { texture, .. }) => Some(texture),
+            _ => None,
+        };
+        survey::open_on(&window, order[12..14].to_vec());
+        let Some(survey) = window.survey.borrow().clone() else {
+            fail("gone", "no survey");
+        };
+        let why = "compare or survey never showed its photo";
+        let tile = soon(&win, 10, "gone", why, || {
+            texture(survey.decodes(), &order[13])
+        })
+        .await;
+        window.grid_with(Some(&order[11]));
+        compare::open(&window);
+        let side = soon(&win, 10, "gone", why, || {
+            texture(compare.decodes(), &order[11])
+        })
+        .await;
+        compare.set_zoom(Some(2.0));
+        glib::timeout_future(PAST / 5).await;
+        compare.pan(0, 60.0, 40.0);
+        let view = compare.sides();
+        window.grid_with(None);
+        listed(&win, &window, OTHER, 14).await;
+        let rated = [&order[11], &order[13]];
+        // Each as the other, so the photos before them keep their places in the folder's order.
+        let mut files = rated.map(|item| read(&root.join(item.rel())));
+        files.reverse();
+        for (item, bytes) in rated.into_iter().zip(files) {
+            let path = root.join(item.rel());
+            let mut meta = item.meta();
+            meta.set_rating(4);
+            if let Err(e) = colibri_core::sidecar::write(&path, &meta) {
+                fail("gone", &e.to_string());
+            }
+            write(&path, &bytes);
+        }
+        let why = "compare or survey never reloaded a photo saved over or showed its stars";
+        soon(&win, 10, "gone", why, || {
+            let reloaded = texture(compare.decodes(), &order[11])? != side
+                && texture(survey.decodes(), &order[13])? != tile;
+            (reloaded && rated.iter().all(|i| i.meta().rating == Some(4))).then_some(())
+        })
+        .await;
+        window.bring_child(&compare.page);
+        let why = "compare lost its zoom as it reloaded";
+        soon(&win, 10, "gone", why, || {
+            let near = |a: Option<f64>, b: Option<f64>| match a.zip(b) {
+                Some((a, b)) => (a - b).abs() < 0.01,
+                None => a == b,
+            };
+            let now = compare.sides();
+            (now.iter().zip(&view))
+                .all(|((zoom, at), (was, stood))| {
+                    near(*zoom, *was) && near(at[0], stood[0]) && near(at[1], stood[1])
+                })
+                .then_some(())
+        })
+        .await;
+        println!("bench gone changed compare=4 survey=4");
+        window.grid_with(None);
+        listed(&win, &window, FOLDER, 14).await;
 
         // Renamed and removed behind the back of the grid, which lists another folder.
         open(&order[1], &order[5..8]);
