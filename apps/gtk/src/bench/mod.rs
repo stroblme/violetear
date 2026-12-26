@@ -463,9 +463,10 @@
 //!   render held back too as `bench loading edited spinner-at=<ms> landed=<ms>`, the large photo
 //!   with the window made smaller during its decode as `bench loading resized photo=<w>x<h>`, two
 //!   photos compared and the candidate stepped on at 200 % as `bench loading compared
-//!   photo=<w>x<h> zoomed=<w>x<h>`, each landed where its stand-in was, a photo whose thumbnail
-//!   only the cache holds and one with a camera's preview in it as `bench loading cached|preview
-//!   shown=<ms> landed=<ms>`, and three photos
+//!   photo=<w>x<h> zoomed=<w>x<h>`, one stepped to at 400 % as the window is made smaller as `bench
+//!   loading resized-zoomed photo=<w>x<h>`, each landed where its stand-in was, a photo whose
+//!   thumbnail only the cache holds and one with a camera's preview in it as `bench loading
+//!   cached|preview shown=<ms> landed=<ms>`, and three photos
 //!   in survey as `bench loading survey spinner-at=<ms> painted=<ms>`. It exits 1 where the quick
 //!   photo showed a spinner or a slow one showed none, or showed it before 160 ms, where the
 //!   stand-in or the zoom past the preview showed one, where no decode of a photo stepped past was

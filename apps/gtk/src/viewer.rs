@@ -135,6 +135,19 @@ impl Viewer {
             drawn: Cell::new(None),
         });
         viewer.drag_to_pan();
+        // A stand-in at the zoom a step kept stays around its point as the view is resized, once
+        // the view is laid out, as a scroll in the middle of that is lost.
+        for side in [viewer.scroller.hadjustment(), viewer.scroller.vadjustment()] {
+            let weak = Rc::downgrade(&viewer);
+            side.connect_page_size_notify(move |_| {
+                let weak = weak.clone();
+                glib::idle_add_local_once(move || {
+                    if let Some(viewer) = weak.upgrade() {
+                        viewer.draw_stand_in();
+                    }
+                });
+            });
+        }
         viewer
     }
 

@@ -495,10 +495,12 @@ async fn stand_in(window: &Rc<Window>, images: &[(u32, String)], after: u32, sho
 }
 
 /// The large photo opened with its decode held back and the window made smaller meanwhile, whose
-/// stand-in follows the view, and then two photos compared and the candidate stepped on twice at
-/// 200 %. Each photo lands in its stand-in's place, printed as `bench loading resized
-/// photo=<w>x<h>` and `bench loading compared photo=<w>x<h> zoomed=<w>x<h>`.
-async fn in_place(window: &Rc<Window>, large: &str) {
+/// stand-in follows the view, then two photos compared and the candidate stepped on twice at
+/// 200 %, and last one stepped to at 400 % as the window is made smaller. Each photo lands in its
+/// stand-in's place, printed as `bench loading resized photo=<w>x<h>`, `bench loading compared
+/// photo=<w>x<h> zoomed=<w>x<h>` and `bench loading resized-zoomed photo=<w>x<h>`, with that
+/// stand-in at `<shot>.resized-zoomed.png` unless `shot` is `1`.
+async fn in_place(window: &Rc<Window>, large: &str, shot: &Path) {
     let (Some(grid), Some(loupe), Some(compare)) = (
         window.grid(),
         window.loupe(),
@@ -525,10 +527,12 @@ async fn in_place(window: &Rc<Window>, large: &str) {
         fail("loading", "the window kept its size");
     }
 
-    // Those the drill took no thumbnail from.
+    // Those the drill took no thumbnail from and edited none of.
     let items: Vec<_> = grid.items().collect();
     let held = |item: &crate::item::Item| {
-        item.photo().kind == colibri_core::Kind::Image && item.thumbnail().is_some()
+        item.photo().kind == colibri_core::Kind::Image
+            && item.thumbnail().is_some()
+            && !window.edit.unsaved(&item.rel())
     };
     let Some(four) = items.windows(4).find(|four| four.iter().all(held)) else {
         fail("loading", "the grid holds no run of four images");
@@ -543,6 +547,25 @@ async fn in_place(window: &Rc<Window>, large: &str) {
     }
     let (zw, zh) = lands_in_place(&compare.viewers()[1..]).await;
     println!("bench loading compared photo={w:.0}x{h:.0} zoomed={zw:.0}x{zh:.0}");
+
+    // Off the middle, so a stand-in that kept its corner as the view shrinks would stand elsewhere.
+    let viewer = loupe.viewer();
+    loupe.show(&four[0]);
+    window.bring_child(&loupe.page);
+    soon(|| viewer.zoom_now()).await;
+    glib::timeout_future(Duration::from_millis(100)).await;
+    viewer.set_view((Some(4.0), [Some(0.4); 2]));
+    glib::timeout_future(Duration::from_millis(100)).await;
+    loupe.decodes().clear();
+    loupe.step(1);
+    win.set_default_size(size.0 - 200, size.1 - 150);
+    if shot != Path::new("1") {
+        glib::timeout_future(Duration::from_millis(150)).await;
+        super::shot(win, &shot.with_extension("resized-zoomed.png"));
+    }
+    let (w, h) = lands_in_place(&[viewer]).await;
+    win.set_default_size(size.0, size.1);
+    println!("bench loading resized-zoomed photo={w:.0}x{h:.0}");
 }
 
 /// The large photo and a copy of it that holds a preview, as a camera files one, each opened with
@@ -827,7 +850,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         stepped_fast(&window).await;
         ahead(&window).await;
         edited(&window, &shot).await;
-        in_place(&window, large_rel).await;
+        in_place(&window, large_rel, &shot).await;
         filed(&window, large_rel, &shot).await;
         // Three photos in survey, which decodes its own.
         let (Some(grid), Some(survey)) = (window.grid(), window.survey.borrow().clone()) else {
