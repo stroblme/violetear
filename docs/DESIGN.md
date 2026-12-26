@@ -258,7 +258,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A sidecar write (`set_meta`, `edit_meta`) therefore looks for its photo on the disk, so a culling key just after a rename lands before the watcher's news, and a photo gone from the disk never gets a sidecar.
 - **Edits are held in memory** with undo until they are saved to a new folder or written over the original on request.
   No slider values are recorded anywhere, so a saved photo does not reopen with its sliders, and overwriting a lossy format re-encodes it.
-  A saved edit carries the original's EXIF and its sidecar along, so ratings and tags survive a Save As or an overwrite.
+  A saved edit carries the original's EXIF, its colour profile and its sidecar along, so ratings and tags survive a Save As or an overwrite.
   A preset is a saved set of adjustments in the config, and batch editing applies one to a selection and writes the results to a folder.
 - **The engine** (`develop`) is colibri's own CPU pipeline in the core, linear Rec.2020 in f32, in a fixed order of stages with one display transform at the end, as darktable's scene-referred model has it.
   The colour stages work pixel by pixel in bands on rayon, the detail stages filter whole planes, and the result reaches GTK as a `GdkMemoryTexture`.
@@ -332,9 +332,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A watermark is one line of text in a corner, its height and margin a share of the short edge, set in the bundled DejaVu Sans Bold through `ab_glyph` and blended in linear light, which adds 0.85 MB to a release binary, 0.71 MB of it the font.
   It takes the colour its preset names over a soft shadow, black under a light colour and white under a dark one, so it reads on light and dark photos alike.
   A character DejaVu Sans has no glyph for, as a CJK one or an emoji, is left out where it would show as a box.
-  Its pixels are sRGB, converted exactly through moxcms, and the original's EXIF and XMP go along, and a JPEG's or a TIFF's IPTC, wherever the format has a place for them, which a PNG has for no IPTC.
-  They are tagged with moxcms's sRGB profile as libpng accepts it, its PCS illuminant exactly D50 and each tag on a multiple of four bytes, and dated 2026-12-19 where moxcms stamps the time of the save, so two saves of one edit are equal byte for byte.
-  The EXIF says what the file holds, its `ImageWidth`, `ImageLength`, `PixelXDimension`, `PixelYDimension` and `ColorSpace` set where it has them.
+  Its pixels are in the space of the original's profile and tagged with that profile as the original holds it, where it is one made to see photos in (`color::Space`), as Display P3, Adobe RGB, Rec.2020 and ProPhoto are, a display's of a matrix and one curve for all three channels.
+  They are sRGB where the original names no space, is grey, CMYK or a RAW, or is in a linear or an HDR one, and in every save through an export preset.
+  Either way they are converted exactly through moxcms, while a wide space's curve is applied once its colours are clipped, since moxcms's gamma makes a bright value of the negative one a colour outside the space has.
+  An edited photo in a wide space shows on an sRGB screen as its edit did, at most 0.7 Delta E 2000 apart at the 99th percentile on real photos, and nothing is dithered, as one 8-bit step of a grey is under 0.5 in all of these spaces, ProPhoto among them (2026-12-26).
+  The sRGB profile is moxcms's as libpng accepts it, its PCS illuminant exactly D50 and each tag on a multiple of four bytes, and dated 2026-12-19 where moxcms stamps the time of the save, so two saves of one edit are equal byte for byte.
+  The original's EXIF and XMP go along, and a JPEG's or a TIFF's IPTC, wherever the format has a place for them, which a PNG has for no IPTC.
+  The EXIF says what the file holds, its `ImageWidth`, `ImageLength`, `PixelXDimension`, `PixelYDimension` and `ColorSpace` set where it has them, the last to uncalibrated in any space but sRGB.
   Its IFD1 thumbnail goes, its bytes zeroed, since it shows the photo before its edits, crop and watermark.
   A JPEG or a PNG takes that EXIF changed in place, so a maker note keeps the offsets it holds.
   A TIFF takes its fields into directories of its own, its image's only those that describe the photo, as its camera, time and copyright, and leaves the maker note behind, whose offsets would find nothing there.
@@ -358,7 +362,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A new file or sidecar never lands on one made during the render either.
   The photo and its sidecar are both written and synced, and the sidecar checked, before the photo lands (`fs::Staged`), so a sidecar another tool changed during the render, or one a full disk refuses, stops the save with both files as they were.
   Only a change between the two renames is left, and a new photo whose sidecar cannot follow then is taken away again.
-  A batch saves as many files at once as the available memory holds at the peak one takes, 37 bytes a pixel of its first photo, of a RAW its photosites, since its development holds the border its size leaves out and its save peaked at 32 bytes a pixel of them, the most a 24 MP save took as measured, one with transparency, every detail stage and a straighten, and one per core at most.
+  A batch starts each file once the memory left holds its peak, 37 bytes a pixel, of a RAW its photosites, since its development holds the border its size leaves out and its save peaked at 32 bytes a pixel of them, the most a 24 MP save took as measured, one with transparency, every detail stage and a straighten, and one per core at most.
+  That memory is the lower of what the host has available and what the limit of a cgroup around colibri leaves, a systemd scope's or a sandbox's, read as the batch starts (`export::available_memory`).
+  Files start in their order, so a large photo waits its turn and those after it wait for it, and one larger than all there is runs alone.
+  Eight photos of 1.6 MP and then four of 60 MP under a limit of 3 GB were all saved with a peak of 1.2 GB, where a cap by the first photo's size had the batch killed after the eight (2026-12-26).
   Stopping it lets the files in flight finish, and the ones it never started say so.
   The phone asks `export::fits_memory` before each save, which refuses a photo by the same peak, since Android ends an app that takes more memory than there is.
   Each is named by a name template with the format's extension, `{name}` by default, and a name two sources share goes to the first.
@@ -388,6 +395,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A PNG's colour space comes from its cICP, iCCP, sRGB or gAMA with cHRM, in the order the PNG specification ranks them, while a cICP of a transfer moxcms has no curve for, as PQ's or HLG's, is passed over.
   A grey photo converts through its grey profile, and a CMYK JPEG or TIFF through its CMYK profile into 16-bit Rec.2020, its ink read past `image`, which turns CMYK into RGB by a formula of its own.
   An sRGB profile whose curve is stored as samples, as older embedded ones are, converts as moxcms's parametric sRGB, since moxcms would take samples through tables over 1 % off in the shadows.
+  A curve that is one gamma alone converts as a formula, since moxcms's power for it takes 0 to −1.7e8 under ProPhoto's 1.8.
   A decoder may allocate up to 4 GiB, a 16-bit RGBA photo of 536 MP, where `image`'s default 512 MiB refused a 16-bit RGB TIFF from 90 MP up.
   The profile, the EXIF and the IPTC come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along, and a TIFF's EXIF and IPTC are read from its own directories, as `image` hands out neither.
   A screen preview is shrunk in the file's own colours before the conversion, as a thumbnail is, so a 24 MP JPEG's preview at 2048 px took 0.6 s and 113 MB at its peak where shrinking after the conversion took 1.2 s and 560 MB, on AMCOMP at a load of 11 (2026-12-19).
@@ -425,10 +433,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A linear DNG, as a phone's ProRAW or Lightroom's denoised one, and the small RAWs of Nikon and Sony hold all three colours of a pixel and need no demosaic, a lossy DNG's curve is undone first, and a monochrome sensor develops into greys.
   A 4-colour sensor, Fuji's 45° SuperCCD, Canon's sRAW, a Sigma's linear DNG and one whose lossless JPEG restarts, as a Galaxy S22 Ultra's, are not developed and keep their embedded picture.
   On AMCOMP at a load of 35 (2026-12-19) the first edit preview of a 24 MP ARW took 0.6 s and of a 33 MP a7C II's 0.7 s, a part at 100 % 1.1 and 1.3 s and a JPEG save 2.1 and 2.6 s, where the embedded picture had shown in 0.2 s at 1616 pixels and nothing sharper.
-- **Display output** goes back from linear Rec.2020 to sRGB, in 8 bits through moxcms's fast tables for the screen and exactly in 8 or 16 bits for a save.
+- **Display output** goes back from linear Rec.2020 to sRGB, in 8 bits through moxcms's fast tables for the screen and exactly in 8 or 16 bits for a save, which may keep a wider space.
+  A colour outside the space is first mixed with grey until its least channel reaches 0 (`color::into_gamut`), so it keeps the hue of its chromaticity, and its luminance rises half as far as white light filling that channel would raise it, as in darktable's filmic.
+  A channel up to a thousandth of the largest under 0 counts as inside, since other makers' sRGB profiles put its pure colours up to 0.0004 out, and a photo in one that nobody edited keeps its values.
+  A clip turned a saturated orange to red, and on 16 CC0 RAWs, as developed and at +50 Saturation, the mix lay nearer the colour by the median Delta E 2000 in 25 of the 26 renders with colours outside sRGB and turned their hue less in all, while hardly changing a photo nobody edited (2026-12-26).
+  OkLCh's chroma reduction speckled deep blues and costs several times as much, and a mix that kept the luminance turned them black.
+  On a 2048 px preview it takes 13 to 26 ms of processor time over all threads, and 50 where half the colours lie outside, which the conversion's rounding, a library call before, gave back, so the conversion took 12 to 15 ms where it had taken 14 to 15, on AMCOMP at a load of 11 (2026-12-26).
 - **Thumbnails** live in the freedesktop thumbnail cache (`~/.cache/thumbnails`) that GNOME Files and Loupe share, named by the MD5 of the photo's URI escaped as GLib escapes it.
   A thumbnail is valid while its `Thumb::URI` and `Thumb::MTime` match the photo, and its `Thumb::Size` too where it has one, so one another app made is used as it is.
-  A new one is written to a temp file renamed into place, at the spec's smallest size that holds the requested edge, in sRGB through moxcms's fast 8-bit path.
+  A new one is written to a temp file renamed into place, at the spec's smallest size that holds the requested edge, in sRGB through moxcms's fast 8-bit path, which clips a colour outside it.
   A batch makes one file per core on threads of its own, apart from the global pool the engine renders on, so a slider's render never waits behind a batch.
   Where a quarter of the available memory holds fewer whole photos of 100 MB than there are cores, it makes only that many at once, which a phone needs and a desktop rarely meets.
   A RAW's is made from its embedded picture or its development, and for a RAW or a video a larger one the cache holds stands in, the nearest first, while a smaller one stands in for a video alone.
@@ -1158,10 +1171,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The toast then says how many photos were saved before it stopped.
 - Save As and the batch dialog share their rows (`edit/export.rs`), an export preset to start from, the format and a JPEG's quality, the size, what metadata goes along and a watermark's text, corner, opacity and colour.
   The size is the original's, a long or a short edge in pixels or a box to fit inside.
+  A save with a preset picked is in sRGB, and one with None keeps the original's colour space.
 - Picking an export preset fills the rows, which stay editable, and None puts back what a save does without one.
   Each dialog starts at the export preset the library's last save picked, kept for that library in the state directory beside its recent photos and not in the config, or at None where that preset has been deleted since (user decision 2026-12-22).
   Save as Preset… keeps the rows in the config's `export_preset` tables in place of one of the same name, and Delete asks first, since a toast's Undo would lie out of reach behind the dialog.
 - The batch dialog adds the preset's name template, `{name}` without one, and under it the name the template gives the first photo, planned on a worker as it is typed, or in the error colour why it gives none.
+  What the names are made from is read out of the photos once while the dialog is open (`export::NameFields`), and each plan looks only for the files that are there.
 
 ### Import
 
