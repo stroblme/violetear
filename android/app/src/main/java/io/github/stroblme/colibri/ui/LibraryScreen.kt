@@ -189,7 +189,7 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
                         pictures = model.pictures,
                         selected = selected,
                         onOpen = { open = it },
-                        onSelect = { selected = if (it in selected) selected - it else selected + it },
+                        onSelect = { selected = it },
                     )
                 }
             }

@@ -165,13 +165,7 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
                             if (card.problem != null) Problem(card.problem) else if (card.end && !card.listing) Caption("No photos")
                         }
                     } else {
-                        CardGrid(card, grid, selected, onOpen = { open = it }) {
-                            if (it.jpeg == null) {
-                                Remote.said(ONLY_JPEG)
-                            } else {
-                                selected = if (it.number in selected) selected - it.number else selected + it.number
-                            }
-                        }
+                        CardGrid(card, grid, selected, onOpen = { open = it }, onSelect = { selected = it })
                     }
                     Waiting(state)
                 }
@@ -187,15 +181,19 @@ fun CardScreen(state: RemoteState, model: LibraryModel, snackbar: SnackbarHostSt
     }
 }
 
-/** [card]'s photos as the library's grid shows its own. A tap opens one, or picks it while any is [selected], which a long press starts. */
+/**
+ * [card]'s photos as the library's grid shows its own. A tap opens one, or picks it while any is
+ * [selected], which a long press starts, and a finger that goes on from there picks the JPEGs it passes.
+ */
 @Composable
-private fun CardGrid(card: Card, grid: LazyGridState, selected: Set<UInt>, onOpen: (UInt) -> Unit, onPick: (CardShot) -> Unit) {
+private fun CardGrid(card: Card, grid: LazyGridState, selected: Set<UInt>, onOpen: (UInt) -> Unit, onSelect: (Set<UInt>) -> Unit) {
     val (columns, pinch) = rememberColumns(KEY, COLUMNS)
+    val (sweep, follow) = rememberSweep(grid, card.cells, card.shots, selected, onSelect) { shot -> shot.number.takeIf { shot.jpeg != null } }
     // As large held sideways as upright.
     val across = LocalWindowInfo.current.containerSize.run { (columns * width.toFloat() / minOf(width, height)).roundToInt() }
     LazyVerticalGrid(
         columns = GridCells.Fixed(across),
-        modifier = pinch.fillMaxSize(),
+        modifier = pinch.fillMaxSize().then(follow),
         state = grid,
         contentPadding = PaddingValues(bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + FootRoom),
         cacheWindow = Ahead,
@@ -212,7 +210,19 @@ private fun CardGrid(card: Card, grid: LazyGridState, selected: Set<UInt>, onOpe
                 is Cell.Day -> Caption(title(cell.day), Modifier.padding(start = Gutter, end = Gutter, top = 24.dp, bottom = 8.dp), maxLines = 1)
                 is Cell.Photo -> {
                     val shot = card.shots[cell.at]
-                    CardTile(shot, shot.number in selected, onTap = { if (selected.isEmpty()) onOpen(shot.number) else onPick(shot) }, onHold = { onPick(shot) })
+                    CardTile(
+                        shot,
+                        shot.number in selected,
+                        onTap = {
+                            when {
+                                selected.isEmpty() -> onOpen(shot.number)
+                                shot.jpeg == null -> Remote.said(ONLY_JPEG)
+                                shot.number in selected -> onSelect(selected - shot.number)
+                                else -> onSelect(selected + shot.number)
+                            }
+                        },
+                        onHold = { if (shot.jpeg == null) Remote.said(ONLY_JPEG) else sweep.rest(shot.number) },
+                    )
                 }
             }
         }

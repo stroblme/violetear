@@ -94,7 +94,8 @@ internal val Gap = 2.dp
 
 /**
  * [state]'s photos as square tiles under their capture days, scrolled as [grid] says and [way]
- * learns. A tap opens one, or selects it while any is [selected], which a long press starts.
+ * learns. A tap opens one, or selects it while any is [selected], which a long press starts, and a
+ * finger that goes on from there selects the photos it passes.
  */
 @Composable
 fun Grid(
@@ -104,9 +105,10 @@ fun Grid(
     pictures: Pictures,
     selected: Set<String>,
     onOpen: (String) -> Unit,
-    onSelect: (String) -> Unit,
+    onSelect: (Set<String>) -> Unit,
 ) {
     val (columns, pinch) = rememberColumns(KEY, COLUMNS)
+    val (sweep, follow) = rememberSweep(grid, state.cells, state.photos, selected, onSelect) { it.rel }
     KeepPlace(state, grid)
     BoxWithConstraints(Modifier.fillMaxSize().then(pinch)) {
         val edge = constraints.maxWidth / columns
@@ -124,6 +126,7 @@ fun Grid(
         }
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
+            modifier = follow,
             state = grid,
             contentPadding = PaddingValues(bottom = foot),
             cacheWindow = Ahead,
@@ -148,8 +151,14 @@ fun Grid(
                             edge,
                             pictures,
                             photo.rel in selected,
-                            onTap = { if (selected.isEmpty()) onOpen(photo.rel) else onSelect(photo.rel) },
-                            onHold = { onSelect(photo.rel) },
+                            onTap = {
+                                when {
+                                    selected.isEmpty() -> onOpen(photo.rel)
+                                    photo.rel in selected -> onSelect(selected - photo.rel)
+                                    else -> onSelect(selected + photo.rel)
+                                }
+                            },
+                            onHold = { sweep.rest(photo.rel) },
                         )
                     }
                 }
