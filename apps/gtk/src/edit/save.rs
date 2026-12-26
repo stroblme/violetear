@@ -92,12 +92,15 @@ fn hidden_said(window: &Rc<Window>, hid: Option<String>, folder: &Path) -> &'sta
 }
 
 /// Write `meta` into a sidecar beside the saved file `dest`, without its place for `NoGps` and
-/// not at all for the copyright alone, which is the photo's own notice in the file.
+/// only its copyright for that alone, as the core's export carries the sidecar of a photo here.
 fn carry(dest: &Path, meta: Meta, what: Metadata) -> colibri_core::Result<()> {
     let meta = match what {
         Metadata::All => meta,
         Metadata::NoGps => Meta { gps: None, ..meta },
-        Metadata::CopyrightOnly => return Ok(()),
+        Metadata::CopyrightOnly => Meta {
+            copyright: meta.copyright,
+            ..Meta::default()
+        },
     };
     sidecar::write(dest, &meta)
 }
@@ -538,5 +541,45 @@ mod tests {
         assert_eq!(numbered(&saved, &folder, "png"), "");
         std::fs::write(folder.join("a-1.jpg"), "x").unwrap();
         assert_eq!(numbered(&saved, &folder, "jpg"), "-2");
+    }
+    /// A photo of a library elsewhere leaves the sidecar one here does, for each choice of
+    /// metadata, and none where it had nothing to say.
+    #[test]
+    fn a_save_from_elsewhere_carries_what_one_here_does() {
+        const PIXEL: &[u8] =
+            b"GIF89a\x01\0\x01\0\x80\0\0\xff\xff\xff\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
+        let gps = colibri_core::Gps {
+            lat: 47.5,
+            lon: 11.25,
+            ele: None,
+        };
+        let full = Meta {
+            title: "Ridge".into(),
+            copyright: "© A. Person".into(),
+            gps: Some(gps),
+            ..Meta::default()
+        };
+        for meta in [full, Meta::default()] {
+            for metadata in [Metadata::All, Metadata::NoGps, Metadata::CopyrightOnly] {
+                let root = tempfile::tempdir().unwrap();
+                let [here, copy, saved, carried] =
+                    ["here.gif", "copy.gif", "here.jpg", "copy.jpg"].map(|n| root.path().join(n));
+                std::fs::write(&here, PIXEL).unwrap();
+                std::fs::write(&copy, PIXEL).unwrap();
+                sidecar::write(&here, &meta).unwrap();
+                let opts = ExportOptions {
+                    metadata,
+                    ..ExportOptions::default()
+                };
+                export::export(&here, &Params::default(), &saved, &opts).unwrap();
+                export::export(&copy, &Params::default(), &carried, &opts).unwrap();
+                carry(&carried, meta.clone(), metadata).unwrap();
+                let left = [saved, carried].map(|photo| {
+                    let there = sidecar::path_for(&photo).exists();
+                    (there, sidecar::read(&photo).unwrap())
+                });
+                assert_eq!(left[0], left[1], "{metadata:?}");
+            }
+        }
     }
 }
