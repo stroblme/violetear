@@ -107,8 +107,9 @@ pub fn loupes(window: &Rc<Window>) {
         shows(&win, &window, &behind, &order[1].rel(), "the first loupe").await;
 
         // Renamed by colibri, as its history undoes a rename.
+        let old = order[1].rel();
         let name = format!("{FOLDER}/{}-x.JPG", stem(&order[1]));
-        rename(&window, &root, &order[1].rel());
+        rename(&window, &root, &old);
         let what = "a loupe behind another tab, whose photo was renamed,";
         shows(&win, &window, &behind, &name, what).await;
         println!("bench loupes renamed behind={}", of(&name));
@@ -129,9 +130,16 @@ pub fn loupes(window: &Rc<Window>) {
             (RELOADS.load(Ordering::Relaxed) > reloads).then_some(())
         })
         .await;
+        // The rename's own news looks for the photo too, and is over first.
+        let why = "the loupe never stopped looking for the photo renamed";
+        soon(&win, 10, "loupes", why, || {
+            (heard_gone(&old) && !window.is_leaving(&order[1])).then_some(())
+        })
+        .await;
         remove(&path);
         let why = "the library never heard of the photo removed";
         soon(&win, 10, "loupes", why, || heard_gone(&name).then_some(())).await;
+        let reloads = RELOADS.load(Ordering::Relaxed);
         write(&path, &bytes);
         glib::timeout_future(PAST).await;
         let kept = rel(&behind) == name;
@@ -139,6 +147,12 @@ pub fn loupes(window: &Rc<Window>) {
         if !kept {
             fail("loupes", "a loupe left a photo that was only saved over");
         }
+        // Listed again first, as the library tells of no other photo that it is removed.
+        let why = "a loupe never reloaded a photo that came back";
+        soon(&win, 10, "loupes", why, || {
+            (RELOADS.load(Ordering::Relaxed) > reloads).then_some(())
+        })
+        .await;
 
         // Removed by another tool, with the photos after them.
         beside.show(&order[3]);
@@ -308,7 +322,12 @@ fn stem(item: &Item) -> String {
 
 /// Have colibri add `-x` to the name of the photo at `rel`.
 pub(super) fn rename(window: &Rc<Window>, root: &Path, rel: &str) {
-    match colibri_core::rename::plan(root, &[rel.to_string()], "{name}-x") {
+    rename_to(window, root, rel, "{name}-x");
+}
+
+/// Have colibri name the photo at `rel` by `template`.
+pub(super) fn rename_to(window: &Rc<Window>, root: &Path, rel: &str, template: &str) {
+    match colibri_core::rename::plan(root, &[rel.to_string()], template) {
         Ok(plan) => crate::rename::undo(window, plan),
         Err(e) => fail("loupes", &format!("cannot plan the rename of {rel}: {e}")),
     }

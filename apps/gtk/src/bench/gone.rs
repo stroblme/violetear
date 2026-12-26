@@ -2,17 +2,19 @@
 //! tab and has colibri rename the photos they show and another tool remove them.
 
 use super::dialogs::heard_gone;
-use super::loupes::{FOLDER, OTHER, PAST, listed, of, read, remove, rename, write};
+use super::loupes::{FOLDER, OTHER, PAST, listed, of, read, remove, rename, rename_to, write};
 use super::{fail, quit, ready, soon, until};
 use crate::compare::{self, Compare};
 use crate::decodes::{Decodes, Shown};
 use crate::item::Item;
+use crate::loupe::HOLD;
 use crate::survey;
 use crate::views::Front;
 use crate::window::Window;
 use adw::prelude::*;
 use gtk::glib;
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 
 /// `COLIBRI_BENCH_GONE`, with a library inside `/tmp`: opens compare on two photos of a folder and
 /// survey on three more and turns the grid in front to another folder. It prints `bench gone
@@ -23,8 +25,9 @@ use std::rc::Rc;
 /// compare has yet to step to among them, and `removed` once compare stepped past the photos
 /// another tool removed and survey dropped its tile. With the grid on their folder a photo gone
 /// for a moment stays, `saved`, and so does one with edits not saved, `unsaved`, until they are
-/// dropped, `settled`. Last both lose what they show behind a loupe, which stays in front as their
-/// tabs close, `bench gone closed front=Loupe`. It exits 1 otherwise.
+/// dropped, `settled`. One renamed and put back stays in a loupe too, `undone`, though the answer
+/// that it is gone is from between the two. Last both lose what they show behind a loupe, which
+/// stays in front as their tabs close, `bench gone closed front=Loupe`. It exits 1 otherwise.
 pub fn gone(window: &Rc<Window>) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
@@ -234,6 +237,37 @@ pub fn gone(window: &Rc<Window>) {
             "settled",
         )
         .await;
+
+        // Renamed and put back while the answer that it is gone is on its way, which the loupe asks
+        // about the photo it steps to.
+        let (name, was) = (names(&order[12..13]), order[12].rel());
+        open(&order[12], &order[12..14]);
+        let Some(at) = grid.store.find(&order[11]) else {
+            fail("gone", "the grid lost a photo");
+        };
+        window.open_loupe(at);
+        remove(&root.join(order[11].rel()));
+        let on = || window.loupe().and_then(|l| l.item()).as_ref() == Some(&order[12]);
+        let why = "a loupe never stepped on from a photo that was removed";
+        soon(&win, 10, "gone", why, || on().then_some(())).await;
+        HOLD.store(1, Ordering::Relaxed);
+        rename(&window, &root, &was);
+        let why = "nobody asked about the photo a loupe stepped to";
+        let held = || (HOLD.load(Ordering::Relaxed) == 2 && renamed(&order[12])).then_some(());
+        soon(&win, 10, "gone", why, held).await;
+        rename_to(&window, &root, &order[12].rel(), &name);
+        let why = "a rename was never undone";
+        soon(&win, 10, "gone", why, || {
+            (order[12].rel() == was).then_some(())
+        })
+        .await;
+        HOLD.store(0, Ordering::Relaxed);
+        glib::timeout_future(PAST).await;
+        if !on() {
+            fail("gone", "a loupe left a photo renamed and put back");
+        }
+        let both = [&order[12], &order[13]];
+        show([&both, &both], "undone").await;
 
         // Their last photos, behind a loupe.
         grid.select_items(&order[7..9]);

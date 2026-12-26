@@ -19,9 +19,9 @@ mod split;
 mod stage;
 mod video;
 
-#[cfg(feature = "bench")]
-pub use disk::RELOADS;
 pub use disk::keeping;
+#[cfg(feature = "bench")]
+pub use disk::{HOLD, RELOADS};
 pub use overlay::Tool;
 
 use crate::decodes::{Decodes, Shown};

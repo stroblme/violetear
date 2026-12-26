@@ -31,6 +31,11 @@ const BACK: Duration = Duration::from_secs(1);
 #[cfg(feature = "bench")]
 pub static RELOADS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+/// What the gone drill does to the answer that a photo is gone, 1 to hold the next one back, 2
+/// while one is held and 0 to let it go.
+#[cfg(feature = "bench")]
+pub static HOLD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 pub(super) struct Disk {
     /// The banner, its text and its two buttons.
     pub(super) banner: gtk::Revealer,
@@ -214,7 +219,8 @@ impl Window {
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             glib::timeout_future(BACK).await;
-            let Some(writes) = weak.upgrade().map(|w| w.writes.clone()) else {
+            let now = |w: Rc<Self>| (w.writes.clone(), w.renames.asked.get());
+            let Some((writes, renames)) = weak.upgrade().map(now) else {
                 return;
             };
             writes.run(|| ()).await;
@@ -222,11 +228,21 @@ impl Window {
             if let Some(window) = weak.upgrade() {
                 window.ask_library(
                     "photo",
-                    move |l| l.is_gone(&asked),
-                    move |window, gone| match gone {
-                        true => window.photo_gone(rel),
-                        false => {
-                            window.leaving.borrow_mut().remove(&rel);
+                    move |l| {
+                        let gone = l.is_gone(&asked);
+                        #[cfg(feature = "bench")]
+                        bench_hold(gone);
+                        gone
+                    },
+                    move |window, gone| {
+                        // A rename asked for meanwhile may have moved the photo or put it back.
+                        let stale = window.renames.asked.get() != renames;
+                        if gone && !stale {
+                            return window.photo_gone(rel);
+                        }
+                        window.leaving.borrow_mut().remove(&rel);
+                        if gone {
+                            window.photo_removed(rel);
                         }
                     },
                 );
@@ -284,6 +300,17 @@ impl Window {
     /// take to come back or for its edits not saved.
     pub(crate) fn is_leaving(&self, item: &Item) -> bool {
         self.leaving.borrow().contains(&item.rel())
+    }
+}
+
+/// Hold back the answer of a photo that is `gone` while the gone drill asks for it.
+#[cfg(feature = "bench")]
+fn bench_hold(gone: bool) {
+    use std::sync::atomic::Ordering::Relaxed;
+    if gone && HOLD.compare_exchange(1, 2, Relaxed, Relaxed).is_ok() {
+        while HOLD.load(Relaxed) == 2 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 }
 

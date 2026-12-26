@@ -449,7 +449,7 @@ drill_loupes() {
 }
 
 drill_gone() {
-	expect 'bench gone closed front=Loupe' "compare or survey behind another tab never reloaded a photo saved over or showed its new stars, compare stepped to one with its old stars, either kept the old name of a photo renamed or a photo another tool removed, left one that was gone for a moment or holds edits not saved, or took the front as it closed" \
+	expect 'bench gone closed front=Loupe' "compare or survey behind another tab never reloaded a photo saved over or showed its new stars, compare stepped to one with its old stars, either kept the old name of a photo renamed or a photo another tool removed, left one that was gone for a moment, holds edits not saved or was renamed and put back, or took the front as it closed" \
 		on_copy COLIBRI_BENCH_GONE=1
 }
 

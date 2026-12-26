@@ -372,7 +372,7 @@ enum Run {
 #[derive(Default)]
 pub struct Ledger {
     /// The number of the last rename asked for.
-    asked: Cell<u64>,
+    pub asked: Cell<u64>,
     /// The number of the last rename the views followed, or that failed.
     followed: Cell<u64>,
     made: Made,
