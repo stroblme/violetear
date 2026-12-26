@@ -3,8 +3,9 @@
 //!
 //! rawler maps a file with `MAP_POPULATE`, which reads all of it, so a read of the preview or the
 //! EXIF takes the file's first [`HEAD`] bytes and the whole file only where those are not enough,
-//! as for a CR3's metadata, part of which lies at its end. A head that ends inside what is read
-//! fails, since rawler checks every offset against the bytes it has, and never reads as zeros.
+//! as for a CR3's metadata, part of which lies at its end, though [`exif`] mostly does without
+//! that part. A head that ends inside what is read fails, since rawler checks every offset against
+//! the bytes it has, and never reads as zeros.
 //! A development reads the whole file, as its photosites fill most of it.
 
 mod rcd;
@@ -23,6 +24,7 @@ use rawler::formats::tiff::Rational;
 use rawler::imgop::sensor::xtrans::markesteijn::XTransMarkesteijnDemosaic;
 use rawler::imgop::sensor::{Demosaic, SensorType};
 use rawler::imgop::{Dim2, Point, Rect};
+use rawler::lens::LensDescription;
 use rawler::pixarray::PixF32;
 use rawler::rawimage::RawPhotometricInterpretation;
 use rawler::rawsource::RawSource;
@@ -37,6 +39,9 @@ use crate::{Error, Result, develop};
 /// RAF, ORF and RW2 samples tried lie in it, all but the CR3's metadata, which takes the whole
 /// file.
 const HEAD: u64 = 8 << 20;
+
+/// The box a CR3 starts with, after its length.
+const CR3: &[u8] = b"ftypcrx ";
 
 /// `path`'s largest embedded picture as it is stored, the full-size one where rawler finds one,
 /// else its preview, else its thumbnail, with the orientation the RAW's metadata gives it.
@@ -349,11 +354,32 @@ pub(crate) fn size(path: &Path) -> Result<(u32, u32)> {
     Ok(((raw.width / raw.cpp.max(1)) as u32, raw.height as u32))
 }
 
-/// What the RAW at `path` says of itself as rawler reads it.
-// ponytail: a walk reads a CR3 whole and a RAF, ORF or RW2's first 8 MiB, once a file. A head and
-// a tail of 1 MiB each, zeros between, read the six samples' metadata alike, but would read a
-// field past them as missing; rawler reading a CR3's metadata without its CTMD is the upgrade.
+/// What the RAW at `path` says of itself as rawler reads it, a CR3 from its first 64 KiB where
+/// those settle its lens.
+///
+/// rawler tells lenses that share a number apart by the focal length and the aperture that a
+/// record at the file's end repeats, so the head's answer holds where it named one lens and the
+/// EXIF's focal length and aperture are that lens's.
+// ponytail: another lens has a walk read the CR3 whole, and a RAF, ORF or RW2 is read for 8 MiB,
+// each once a file. rawler reading a CR3's metadata without its CTMD is the upgrade.
 pub(crate) fn exif(path: &Path) -> Result<Exif> {
+    let mut start = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(64 << 10).read_to_end(&mut start))
+        .map_err(|e| Error::io(path.display(), e))?;
+    let settled = |meta: &RawMetadata| {
+        let within = |lens: &LensDescription| {
+            let focal = meta.exif.focal_length?;
+            let [from, to] = lens.focal_range;
+            Some(focal >= from && focal <= to && meta.exif.fnumber? >= lens.aperture_range[0])
+        };
+        meta.lens.as_ref().and_then(within) == Some(true)
+    };
+    if start.get(4..12) == Some(CR3)
+        && let Some(meta) = cr3_head(&start).and_then(said).filter(settled)
+    {
+        return Ok(fill(&meta));
+    }
     let params = RawDecodeParams::default();
     Ok(fill(&read(path, |file, decoder, _| {
         decoder.raw_metadata(file, &params)
@@ -377,7 +403,7 @@ pub(crate) fn boxed(kind: &[u8; 4], body: &[&[u8]]) -> Vec<u8> {
 pub(crate) fn head(head: &[u8]) -> Option<(Exif, bool)> {
     const PADDED: usize = 4 << 20;
     let others = [&b"FUJIFILM"[..], b"IIU\0", b"IIRO", b"IIRS", b"MMOR"];
-    let file = if head.get(4..12) == Some(b"ftypcrx ") {
+    let file = if head.get(4..12) == Some(CR3) {
         cr3_head(head)
     } else if others.iter().any(|start| head.starts_with(start)) {
         let mut padded = head.to_vec();
@@ -389,11 +415,16 @@ pub(crate) fn head(head: &[u8]) -> Option<(Exif, bool)> {
     let Some(file) = file else {
         return Some((Exif::default(), true));
     };
+    Some((said(file).map_or_else(Exif::default, |m| fill(&m)), false))
+}
+
+/// What rawler reads of `file`, a RAW's first bytes made whole.
+fn said(file: Vec<u8>) -> Option<RawMetadata> {
     let params = RawDecodeParams::default();
     let file = RawSource::new_from_shared_vec(Arc::new(file));
-    let read = attempt(&file, |file, decoder| decoder.raw_metadata(file, &params))
-        .inspect_err(|e| tracing::debug!("no EXIF read from a RAW's head: {e}"));
-    Some((read.map_or_else(|_| Exif::default(), |m| fill(&m)), false))
+    attempt(&file, |file, decoder| decoder.raw_metadata(file, &params))
+        .inspect_err(|e| tracing::debug!("no EXIF read from a RAW's head: {e}"))
+        .ok()
 }
 
 /// A CR3 of what the first bytes of one say of it alone, `None` where they end before Canon's box
@@ -661,5 +692,28 @@ mod tests {
         let exposure = (exif.focal_mm, exif.aperture, exif.exposure_s, exif.iso);
         assert_eq!(exposure, (Some(105.0), Some(4.0), Some(0.004), Some(400)));
         assert_eq!(crate::exif::read(&raw).unwrap().camera(), exif.camera());
+    }
+
+    /// A CR3 cut short at its end reads from its head, which shows that no more of it is read,
+    /// while one whose lens rawler does not settle from there asks for the whole file.
+    #[test]
+    fn a_cr3s_exif_reads_from_its_head_where_that_settles_the_lens() {
+        let dir = tempfile::tempdir().unwrap();
+        let raw = dir.path().join("IMG_1.CR3");
+        let whole = crate::testing::cr3("2025:08:03 06:43:56");
+        let cut = &whole[..64 << 10];
+        std::fs::write(&raw, cut).unwrap();
+        assert_eq!(super::exif(&raw).unwrap(), head(&whole).unwrap().0);
+        // An unknown lens, and one zoomed past its range as by an extender.
+        for (known, other) in [
+            (&b"RF24-105"[..], &b"RF24-10?"[..]),
+            (b"\x69\0\0\0\x01", b"\xd2\0\0\0\x01"),
+        ] {
+            let at = whole.windows(known.len()).position(|w| w == known).unwrap();
+            let mut unsettled = cut.to_vec();
+            unsettled[at..at + other.len()].copy_from_slice(other);
+            std::fs::write(&raw, unsettled).unwrap();
+            assert!(super::exif(&raw).is_err());
+        }
     }
 }
