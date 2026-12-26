@@ -9,6 +9,7 @@
 //! say so.
 //! A development reads the whole file, as its photosites fill most of it.
 
+mod highlights;
 mod rcd;
 
 use std::fs::File;
@@ -101,11 +102,11 @@ const LIFT: f64 = 2.0;
 /// its EXIF for a save to carry.
 ///
 /// Its photosites are scaled from the black to the white level and multiplied by the camera's
-/// white balance, each clipped to white where it passed the sensor's, before a demosaic fills in
-/// the colours each one lacks, RCD whole and a 2 × 2 superpixel at half size, or for X-Trans
-/// Markesteijn's whole and a 3 × 3 superpixel at a third. The camera's colour matrix then takes
-/// them through XYZ into Rec.2020, one EV up ([`LIFT`]). Nothing else is clipped or toned, so the
-/// pipeline gets the scene's light as the sensor saw it.
+/// white balance, and those blown past the sensor's white are rebuilt from the colours about them
+/// ([`highlights`]), before a demosaic fills in the colours each one lacks, RCD whole and a 2 × 2
+/// superpixel at half size, or for X-Trans Markesteijn's whole and a 3 × 3 superpixel at a third.
+/// The camera's colour matrix then takes them through XYZ into Rec.2020, one EV up ([`LIFT`]).
+/// Nothing is clipped or toned, so the pipeline gets the scene's light as the sensor saw it.
 pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
     let failed = |why: String| Error::Decode(format!("{}: {why}", path.display()));
     let io = |e| Error::io(path.display(), e);
@@ -163,61 +164,45 @@ fn developed(mut raw: RawImage, half: bool) -> std::result::Result<(Rgba32F, (u3
     let (matrix, daylight) = camera_to_rec2020(&raw)?;
     let m = develop::to_f32(&matrix.map(|row| row.map(|v| v * LIFT)));
     let wb = white_balance(raw.wb_coeffs, daylight);
-    raw.apply_scaling().map_err(|e| e.to_string())?;
-    let (width, height) = (raw.width, raw.height);
-    let mut data = match std::mem::replace(&mut raw.data, RawImageData::Float(Vec::new())) {
-        RawImageData::Float(data) => data,
-        RawImageData::Integer(data) => data.into_iter().map(f32::from).collect(),
-    };
-    let whole = Rect::new(Point::zero(), Dim2::new(width, height));
+    let whole = Rect::new(Point::zero(), Dim2::new(raw.width, raw.height));
     let active = raw.active_area.unwrap_or(whole);
     let crop = crop(&raw, active);
     let size = (crop.d.w as u32, crop.d.h as u32);
-    // The colours, `stride` pixels a row, and the part of them that is the photo.
-    let (rgb, stride, crop) = match &raw.photometric {
-        RawPhotometricInterpretation::Cfa(config) if config.cfa.is_rgb() => {
-            let cfa = &config.cfa;
-            let pattern =
-                [0, 1].map(|r| [0, 1].map(|c| cfa.color_at(active.p.y + r, active.p.x + c)));
-            match (config.sensor, half) {
-                (sensor, true) => {
-                    // A Bayer block of 2 × 2 and an X-Trans block of 3 × 3 each hold all three.
-                    let n = if sensor == SensorType::Bayer { 2 } else { 3 };
-                    let mut small = crop;
-                    small.scale(1.0 / n as f32);
-                    let color = |row, col| cfa.color_at(row, col);
-                    let rgb = superpixel(&data, width, (active.p, n), small, color, wb);
-                    (rgb, small.d.w, Rect::new(Point::zero(), small.d))
-                }
-                (SensorType::Bayer, false) => {
-                    balance(&mut data, width, wb, |row, col| cfa.color_at(row, col));
-                    let cut = match active == whole {
-                        true => data,
-                        false => PixF32::new_with(data, width, height).crop(active).data,
-                    };
-                    (
-                        rcd::demosaic(&cut, active.d.w, active.d.h, pattern),
-                        active.d.w,
-                        crop,
-                    )
-                }
-                (SensorType::Xtrans, false) => {
-                    balance(&mut data, width, wb, |row, col| cfa.color_at(row, col));
-                    let pixels = PixF32::new_with(data, width, height);
-                    let rgb = (XTransMarkesteijnDemosaic::new_pass_1()).demosaic(
-                        &pixels,
-                        cfa,
-                        &config.colors,
-                        active,
-                    );
-                    (rgb.data, active.d.w, crop)
-                }
-            }
-        }
+    let config = match &raw.photometric {
+        RawPhotometricInterpretation::Cfa(config) if config.cfa.is_rgb() => config,
         // ponytail: a linear DNG, a 4-colour or a monochrome sensor keeps its embedded preview.
         _ => return Err("its sensor's colours are not developed yet".to_string()),
     };
-    Ok((rgba(&rgb, stride, crop, &m), size))
+    // From here on the active area alone, whose corner may start within the mosaic's pattern.
+    let cfa = config.cfa.shift(active.p.x, active.p.y);
+    let color = |row, col| cfa.color_at(row, col);
+    let mut data = balanced(&raw, active, wb, color);
+    raw.data = RawImageData::Float(Vec::new());
+    let (width, height) = (active.d.w, active.d.h);
+    highlights::rebuild(&mut data, width, wb, color);
+    let rgb = match (config.sensor, half) {
+        (sensor, true) => {
+            // A Bayer block of 2 × 2 and an X-Trans block of 3 × 3 each hold all three colours.
+            let n = if sensor == SensorType::Bayer { 2 } else { 3 };
+            let mut small = crop;
+            small.scale(1.0 / n as f32);
+            let rgb = superpixel(&data, width, n, small, color);
+            let all = Rect::new(Point::zero(), small.d);
+            return Ok((rgba(&rgb, small.d.w, all, &m), size));
+        }
+        (SensorType::Bayer, false) => {
+            let pattern = [0, 1].map(|r| [0, 1].map(|c| color(r, c)));
+            rcd::demosaic(&std::mem::take(&mut data), width, height, pattern)
+        }
+        (SensorType::Xtrans, false) => {
+            let pixels = PixF32::new_with(data, width, height);
+            let area = Rect::new(Point::zero(), active.d);
+            XTransMarkesteijnDemosaic::new_pass_1()
+                .demosaic(&pixels, &cfa, &config.colors, area)
+                .data
+        }
+    };
+    Ok((rgba(&rgb, width, crop, &m), size))
 }
 
 /// The camera's crop of `raw` within its `active` area.
@@ -229,28 +214,62 @@ fn crop(raw: &RawImage, active: Rect) -> Rect {
     }
 }
 
-/// The photosites `cfa`, `width` a row, shrunk by `n` over `crop`, which counts blocks of `n` × `n`
-/// from `origin`, each block one pixel of the mean of each colour in it, which `color` tells by
-/// row and column, multiplied by `wb` and clipped to white as [`balance`] does.
+/// The photosites of `raw` in `area` on a scale from its black at 0 to its white at 1, each
+/// multiplied by the gain in `wb` of its colour, which `color` tells by row and column in `area`.
+fn balanced(
+    raw: &RawImage,
+    area: Rect,
+    wb: [f32; 3],
+    color: impl Fn(usize, usize) -> usize + Sync,
+) -> Vec<f32> {
+    // rawler's own scaling leaves out the last row of an odd height.
+    let (black, white) = (&raw.blacklevel, &raw.whitelevel.0);
+    let levels: Vec<(f32, f32)> = (black.levels.iter().enumerate())
+        .map(|(i, level)| {
+            let (black, white) = (level.as_f32(), white.get(i).unwrap_or(&white[0]));
+            (black, *white as f32 - black)
+        })
+        .collect();
+    let mut out = vec![0.0; area.d.w * area.d.h];
+    out.par_chunks_mut(area.d.w)
+        .enumerate()
+        .for_each(|(y, line)| {
+            let row = area.p.y + y;
+            let levels = &levels[row % black.height * black.width..][..black.width];
+            for (x, out) in line.iter_mut().enumerate() {
+                let col = area.p.x + x;
+                let at = row * raw.width + col;
+                let v = match &raw.data {
+                    RawImageData::Integer(data) => f32::from(data[at]),
+                    RawImageData::Float(data) => data[at],
+                };
+                let (black, range) = levels[col % black.width];
+                *out = (v - black).max(0.0) / range * wb[color(y, x)];
+            }
+        });
+    out
+}
+
+/// The photosites `cfa`, `width` a row, shrunk by `n` over `crop`, which counts blocks of `n` × `n`,
+/// each block one pixel of the mean of each colour in it, which `color` tells by row and column.
 fn superpixel(
     cfa: &[f32],
     width: usize,
-    (origin, n): (Point, usize),
+    n: usize,
     crop: Rect,
     color: impl Fn(usize, usize) -> usize + Sync,
-    wb: [f32; 3],
 ) -> Vec<[f32; 3]> {
     let mut out = vec![[0.0; 3]; crop.d.w * crop.d.h];
     out.par_chunks_mut(crop.d.w)
         .enumerate()
         .for_each(|(y, line)| {
-            let row = origin.y + n * (crop.p.y + y);
+            let row = n * (crop.p.y + y);
             for (x, px) in line.iter_mut().enumerate() {
-                let col = origin.x + n * (crop.p.x + x);
+                let col = n * (crop.p.x + x);
                 let (mut sum, mut count) = ([0.0f32; 3], [0u8; 3]);
                 for (dy, dx) in (0..n).flat_map(|dy| (0..n).map(move |dx| (dy, dx))) {
                     let c = color(row + dy, col + dx);
-                    sum[c] += (cfa[(row + dy) * width + col + dx] * wb[c]).min(1.0);
+                    sum[c] += cfa[(row + dy) * width + col + dx];
                     count[c] += 1;
                 }
                 *px = [0, 1, 2].map(|c| sum[c] / f32::from(count[c].max(1)));
@@ -306,25 +325,6 @@ fn kodak_balance(file: &RawSource) -> Option<[f32; 4]> {
     let levels = notes.get_entry(LEVELS.checked_add(preset)?)?;
     let [r, g, b] = [0, 1, 2].map(|c| 2048.0 / levels.force_f32(c));
     Some([r, g, b, f32::NAN])
-}
-
-/// Multiply each photosite of `cfa`, `width` a row, by the gain of its colour, which `color`
-/// tells by row and column, and clip it to white at 1, where the least amplified colour
-/// saturates, so a highlight past the sensor's white comes out white and not magenta.
-// ponytail: clipped, darktable's highlight reconstruction (inpaint opposed) is the upgrade.
-fn balance(
-    cfa: &mut [f32],
-    width: usize,
-    wb: [f32; 3],
-    color: impl Fn(usize, usize) -> usize + Sync,
-) {
-    cfa.par_chunks_mut(width)
-        .enumerate()
-        .for_each(|(row, line)| {
-            for (col, v) in line.iter_mut().enumerate() {
-                *v = (*v * wb[color(row, col)]).min(1.0);
-            }
-        });
 }
 
 /// The matrix from the camera's white-balanced colours to linear Rec.2020, from its D65 colour
@@ -778,26 +778,13 @@ mod tests {
         assert_eq!(upright.value.get_uint(0), Some(1));
     }
 
-    /// A photosite past the sensor's white, as red and blue are once their gains have lifted
-    /// them over green's clip, stops at white, so a blown highlight comes out white, also where
-    /// a gain is below green's.
+    /// The least gain is 1, so no colour's white lies below the sensor's.
     #[test]
-    fn highlights_past_white_clip_to_white() {
-        let mut cfa = [0.25, 1.0, 1.0, 0.9];
-        balance(
-            &mut cfa,
-            2,
-            white_balance([2.0, 1.0, 1.5, f32::NAN], [1.0; 3]),
-            |r, c| r + c,
-        );
-        assert_eq!(cfa, [0.5, 1.0, 1.0, 1.0]);
+    fn a_white_balance_only_ever_raises() {
         let wb = white_balance([1.6, 2.0, 2.4, f32::NAN], [1.0; 3]);
         assert_eq!(wb, [1.0, 1.25, 1.5]);
         let unnamed = white_balance([f32::NAN; 4], [3.0, 1.5, 2.25]);
         assert_eq!(unnamed, [2.0, 1.0, 1.5], "daylight's");
-        let mut blown = [1.0; 4];
-        balance(&mut blown, 2, wb, |r, c| r + c);
-        assert_eq!(blown, [1.0; 4]);
     }
 
     /// A Kodak's directory of notes as its DCRs hold it, set to its second preset.
