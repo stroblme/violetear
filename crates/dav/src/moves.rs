@@ -185,7 +185,7 @@ impl Files for Moves<'_> {
         }
         self.linked()?;
         let gate = lock(&self.gate).clone();
-        match self.server.rename(&rel(from), &rel(to), &gate) {
+        match self.server.rename(&rel(from), &rel(to), Some(&gate)) {
             Ok(()) => {
                 let ((dir, name), (new, called)) = (split(from), split(to));
                 if let Some(entry) = self.folder(dir, |held| held.remove(&name))? {

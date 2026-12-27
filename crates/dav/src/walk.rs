@@ -27,6 +27,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::http::{Entry, Server};
 use crate::lock;
 use crate::moves::Moves;
+use crate::upload;
 
 /// The walk's own tables: the etag of each folder whose rows are in, and of each photo with the
 /// stamp of its sidecars and Nextcloud's id of it. An index of an older schema goes with them, so
@@ -81,15 +82,17 @@ struct Found<'a> {
 /// Walk the library on `server` into `index`, answering `false` where the root's etag has not
 /// moved since the last walk, which then cost one request. Once the folders are listed, `coming`
 /// holds the photos to read, and `tell` hears [`Event::Folders`], then each photo's
-/// [`Event::Changed`] or [`Event::Removed`] once its row is in or gone. What a batch rename cut
-/// short left is put back first, which `tell` hears as [`Event::PutBack`], and a listing that a
-/// rename here crossed is let go of as [`colibri_core::Error::Cancelled`].
+/// [`Event::Changed`] or [`Event::Removed`] once its row is in or gone. What an upload that broke
+/// off left is taken back first, and what a batch rename cut short left is put back, which `tell`
+/// hears as [`Event::PutBack`], and a listing that a rename here crossed is let go of as
+/// [`colibri_core::Error::Cancelled`].
 pub(crate) fn walk(
     server: &Server,
     index: &mut Index,
     tell: &dyn Fn(Event),
     coming: &Mutex<Coming>,
 ) -> Result<bool> {
+    server.take_back();
     let mut renames = lock(&server.renames);
     let mut root = server.list("", 1)?;
     if (root.iter()).any(|e| rename::is_journal::<Moves>(&e.rel)) {
@@ -138,6 +141,13 @@ pub(crate) fn walk(
 
     if *lock(&server.renames) != before {
         return Err(colibri_core::Error::Cancelled.into());
+    }
+
+    // What an upload left whose window ended before it could take it back.
+    for entry in listed.iter().flat_map(|(_, entries)| entries) {
+        if !entry.folder && upload::left_behind(entry.name()) {
+            let _ = server.forget(&entry.rel);
+        }
     }
 
     // What the listings hold, each folder's files with their names for the sidecars of its photos.
@@ -692,7 +702,7 @@ fn below(rel: &str, dir: &str) -> bool {
 
 /// `f` of each of `items` on [`SESSIONS`] threads, so a walk keeps that many requests in flight,
 /// the answers in the order of `items`.
-fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
+pub(crate) fn parallel<T: Sync, R: Send>(items: &[T], f: impl Fn(&T) -> R + Sync) -> Vec<R> {
     let next = AtomicUsize::new(0);
     let mut answers: Vec<Option<R>> = items.iter().map(|_| None).collect();
     std::thread::scope(|s| {

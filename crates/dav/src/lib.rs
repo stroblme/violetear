@@ -2,9 +2,9 @@
 //!
 //! [`DavLibrary`] offers the reads and writes of `colibri_core::Library` and of colibri-api's
 //! `RemoteLibrary`, so a window can hold any of them behind one type. The server's files and
-//! sidecars stay the truth, and nothing but the sidecars `set_meta` writes and the journal of a
-//! batch rename is ever written there, while `delete` deletes photos with their sidecars and
-//! `rename` gives both new names (`moves`).
+//! sidecars stay the truth, and nothing but the sidecars `set_meta` writes, the journal of a batch
+//! rename and the photos an import sends (`upload`) is ever written there, while `delete` deletes
+//! photos with their sidecars and `rename` gives both new names (`moves`).
 //! The index is the core's own SQLite file in `~/.cache/colibri/index/`, one per address, written
 //! through the core's rows by a worker that walks the server (`walk`) and asks it again every
 //! [`POLL`]. A photo's or a thumbnail's bytes go into colibri-api's etag cache, so the loupe and
@@ -14,6 +14,7 @@ pub mod download;
 mod http;
 pub mod login;
 mod moves;
+mod upload;
 mod walk;
 
 #[cfg(any(test, feature = "test-server"))]
@@ -295,7 +296,7 @@ impl DavLibrary {
     }
 
     /// Have the worker walk at once.
-    fn walk_soon(&self) {
+    pub fn walk_soon(&self) {
         if let Some(stop) = &self.stop {
             let _ = stop.send(());
         }

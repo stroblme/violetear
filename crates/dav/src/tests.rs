@@ -5,7 +5,8 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use colibri_api::Error;
+use colibri_api::{Error, to_core};
+use colibri_core::import;
 use colibri_core::rename::Files as _;
 use colibri_core::testing::{generate, wait};
 use colibri_core::{Coming, Event, Flag, Label, Library, Meta, Query, sidecar};
@@ -1053,4 +1054,187 @@ fn a_move_that_comes_in_after_its_journal_is_taken_over_is_refused() {
     assert!(run.stayed() && files().contains_key("c.jpg"));
     next.rename(from, to).unwrap();
     assert!(files().contains_key("d.jpg"));
+}
+
+/// A card with a photo of a camera beside its sidecar and a picture without EXIF, both last changed
+/// in 2025, and the empty library they go into.
+fn card(scratch: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
+    let (card, root) = (scratch.join("card"), scratch.join("library"));
+    std::fs::create_dir(&card).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    // EXIF from a Canon EOS R6 that says 2025-08-03 06:43:56.
+    let fixture = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../core/tests/fixtures/IMG_0104.JPG"
+    );
+    std::fs::copy(fixture, card.join("a.jpg")).unwrap();
+    std::fs::write(card.join("a.jpg.xmp"), "a's sidecar").unwrap();
+    std::fs::write(card.join("b.png"), "b").unwrap();
+    for name in ["a.jpg", "b.png"] {
+        let file = std::fs::File::options().write(true).open(card.join(name));
+        let taken = SystemTime::UNIX_EPOCH + Duration::from_millis(1_754_200_000_250);
+        file.unwrap().set_modified(taken).unwrap();
+    }
+    (card, root)
+}
+
+const TEMPLATE: &str = "{year}/{year}-{month}/{name}";
+
+/// What importing `card` by [`TEMPLATE`] into `library` does, and which it copies.
+fn imported(card: &Path, library: &DavLibrary) -> (import::Plan, import::Report) {
+    let scan = import::Scan::read(card).unwrap();
+    let there = (library.import_list(&scan.folders(TEMPLATE).unwrap())).unwrap();
+    let plan = scan.plan_elsewhere(TEMPLATE, there).unwrap();
+    let send = |item: &import::Item, copied: &mut dyn FnMut(u64) -> bool| {
+        library.import(item, copied).map_err(to_core)
+    };
+    let ran = import::run_by(&plan, send, |_, _| {}, &false.into());
+    (plan, ran)
+}
+
+/// An import makes its folders and lands each photo whole beside its sidecar, sent by its length.
+/// A second skips what Nextcloud keeps the mtime of, and on a plain server the photo whose EXIF
+/// the walk has read.
+#[test]
+fn an_import_lands_on_the_server_and_a_second_skips_what_is_there() {
+    for nextcloud in [true, false] {
+        let scratch = tempfile::tempdir_in("/tmp").unwrap();
+        let (card, root) = card(scratch.path());
+        let dav = Dav::start(&root, nextcloud);
+        dav.slow(Duration::from_millis(5));
+        let cache = scratch.path().join("cache");
+        let (library, events) =
+            DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+        wait(&events, |e| *e == Event::Walked);
+        dav.forget();
+        let (plan, ran) = imported(&card, &library);
+        assert_eq!((plan.copies, ran.copied, ran.failed), (2, 2, Vec::new()));
+        let day = root.join("2025/2025-08");
+        assert_eq!(names(&day), ["a.jpg", "a.jpg.xmp", "b.png"]);
+        for name in names(&day) {
+            let sent = std::fs::read(card.join(&name)).unwrap();
+            assert_eq!(std::fs::read(day.join(&name)).unwrap(), sent, "{name}");
+        }
+        let made = dav
+            .requests()
+            .iter()
+            .filter(|r| r.method == "MKCOL")
+            .count();
+        assert_eq!(made, 2, "each folder is made once");
+        for put in dav.requests().iter().filter(|r| r.method == "PUT") {
+            assert!(
+                put.header("content-length").is_some() && put.header("transfer-encoding").is_none()
+            );
+        }
+
+        library.walk_soon();
+        wait(&events, |e| *e == Event::Walked);
+        assert_eq!(
+            library
+                .photos("2025/2025-08", &Query::default())
+                .unwrap()
+                .len(),
+            2
+        );
+        let (plan, _) = imported(&card, &library);
+        let duplicates = if nextcloud { 2 } else { 1 };
+        assert_eq!((plan.duplicates, plan.copies), (duplicates, 0));
+    }
+}
+
+/// An import whose link breaks off at any of its writes, carried out or not, or midway through the
+/// photo, leaves the photo whole beside its sidecar or nothing once the next walk finds the server
+/// again, and the import after it goes by its own name.
+#[test]
+fn an_import_cut_short_at_any_write_leaves_a_whole_photo_or_none() {
+    for nextcloud in [true, false] {
+        // The two folders, the photo, its sidecar and its name.
+        let writes = 5;
+        let cuts = (1..=writes).flat_map(|n| [Some((n, false)), Some((n, true))]);
+        for cut in cuts.chain([None]) {
+            let scratch = tempfile::tempdir_in("/tmp").unwrap();
+            let (card, root) = card(scratch.path());
+            std::fs::remove_file(card.join("b.png")).unwrap();
+            let dav = Dav::start(&root, nextcloud);
+            let cache = scratch.path().join("cache");
+            let (library, events) =
+                DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+            wait(&events, |e| *e == Event::Walked);
+            match cut {
+                Some(_) => dav.sever(cut),
+                None => dav.cut_upload(1000),
+            }
+            let (_, ran) = imported(&card, &library);
+            assert_eq!((ran.copied, ran.failed.len()), (0, 1), "cut at {cut:?}");
+            dav.sever(None);
+            library.walk().unwrap();
+            let day = root.join("2025/2025-08");
+            let whole = ["a.jpg", "a.jpg.xmp"];
+            let held = if day.exists() {
+                names(&day)
+            } else {
+                Vec::new()
+            };
+            match cut == Some((writes, true)) {
+                true => assert_eq!(held, whole),
+                false => assert!(held.is_empty(), "cut at {cut:?}, {nextcloud}: {held:?}"),
+            }
+            library.walk().unwrap();
+            imported(&card, &library);
+            assert_eq!(names(&day), whole, "cut at {cut:?}, {nextcloud}");
+        }
+    }
+}
+
+/// A name taken since the plan is refused and what holds it stays, a stopped upload leaves nothing,
+/// and a walk removes what one of a window long gone left.
+#[test]
+fn an_import_never_replaces_and_takes_back_what_it_sent() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let (card, root) = card(scratch.path());
+    let dav = Dav::start(&root, true);
+    let cache = scratch.path().join("cache");
+    let (library, events) =
+        DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+    wait(&events, |e| *e == Event::Walked);
+    let scan = import::Scan::read(&card).unwrap();
+    let plan = scan.plan_elsewhere(TEMPLATE, Vec::new()).unwrap();
+    let photo = plan
+        .files
+        .iter()
+        .find(|item| item.sidecar.is_some())
+        .unwrap();
+    let day = root.join("2025/2025-08");
+    std::fs::create_dir_all(&day).unwrap();
+    for taken in ["a.jpg", "a.jpg.xmp"] {
+        std::fs::write(day.join(taken), "another's").unwrap();
+        let refused = library.import(photo, &mut |_| true).unwrap_err();
+        let name = format!("2025/2025-08/{taken}");
+        assert_eq!(refused, colibri_core::Error::Exists(name).into());
+        assert_eq!(names(&day), [taken]);
+        assert_eq!(std::fs::read(day.join(taken)).unwrap(), b"another's");
+        std::fs::remove_file(day.join(taken)).unwrap();
+    }
+    let stopped = library.import(photo, &mut |_| false).unwrap_err();
+    assert_eq!(stopped, colibri_core::Error::Cancelled.into());
+    assert_eq!(names(&day), [""; 0]);
+
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let now = now.unwrap().as_secs();
+    let [old, new] = [now - 90_000, now - 60].map(|s| format!(".colibri-import-{s}-0.jpg"));
+    std::fs::write(day.join(&old), "half").unwrap();
+    std::fs::write(day.join(&new), "half").unwrap();
+    library.walk().unwrap();
+    assert_eq!(names(&day), [new]);
+    let listed = library.photos("2025/2025-08", &Query::default()).unwrap();
+    assert_eq!(listed.len(), 0, "one on its way is no photo yet");
+}
+
+/// The names in `dir`, hidden ones too, in order.
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = (std::fs::read_dir(dir).unwrap())
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
 }

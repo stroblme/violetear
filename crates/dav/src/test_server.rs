@@ -1,14 +1,14 @@
 //! A WebDAV server on a thread, over a folder, for the protocol's paths: `PROPFIND` with
 //! Nextcloud's fileids and folder etags that move with anything below them, ranged and conditional
-//! `GET`s, conditional `PUT`s, `DELETE`s, Nextcloud's preview endpoint, its capabilities as a
+//! `GET`s, conditional `PUT`s, `MKCOL`s, `DELETE`s, Nextcloud's preview endpoint, its capabilities as a
 //! server with a trash bin and its Login Flow v2, one request a connection. The tests and the
 //! window's drills (the `test-server` feature) run it, so neither reaches the network.
 //!
 //! Beside the library it serves the folder's files to anyone under `/release/`, each by way of a
 //! redirect to `/served/`, as GitHub serves a release's.
 //!
-//! A plain one sends no fileids, makes no previews, offers no login flow and gives a folder an
-//! etag that moves with its own entries alone, as Apache's mod_dav does.
+//! A plain one sends no fileids, makes no previews, offers no login flow, dates a file by its upload
+//! and gives a folder an etag that moves with its own entries alone, as Apache's mod_dav does.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -83,6 +83,8 @@ struct Shared {
     polls: Mutex<u32>,
     /// How long each answer waits, as a distant server's would.
     slow: Mutex<Duration>,
+    /// How much of the next body sent to it is read.
+    cut_upload: Mutex<Option<usize>>,
     /// How much of each body is sent, and how long the connection then stays open.
     cut: Mutex<Option<(usize, Duration)>>,
     etags: Mutex<Etags>,
@@ -117,6 +119,7 @@ impl Dav {
             failing: Mutex::default(),
             polls: Mutex::default(),
             slow: Mutex::default(),
+            cut_upload: Mutex::default(),
             cut: Mutex::default(),
             etags: Mutex::new(Etags::Strong),
             severed: Mutex::default(),
@@ -173,12 +176,19 @@ impl Dav {
         *self.shared.cut.lock().unwrap() = after;
     }
 
+    /// Close the connection once the first bytes of the next longer body sent to it are read, as a
+    /// link that breaks off does, which leaves them under the file's name on a plain server, where
+    /// Nextcloud lets go of them.
+    pub fn cut_upload(&self, after: usize) {
+        *self.shared.cut_upload.lock().unwrap() = Some(after);
+    }
+
     /// Tell the files' versions apart by `etags` from now on.
     pub fn etags(&self, etags: Etags) {
         *self.shared.etags.lock().unwrap() = etags;
     }
 
-    /// Have the link break off at the `n`th write from now, `PUT`, `MOVE` or `DELETE`, which gets no
+    /// Have the link break off at the `n`th write from now, `PUT`, `MOVE`, `MKCOL` or `DELETE`, which gets no
     /// answer and is carried out where it `lands`, and take nothing after it, or with `None` have
     /// the link back.
     pub fn sever(&self, at: Option<(usize, bool)>) {
@@ -240,11 +250,19 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
         .header("content-length")
         .and_then(|l| l.parse().ok());
     let mut body = vec![0; length.unwrap_or(0)];
+    let cut = (shared.cut_upload.lock().unwrap()).take_if(|after| *after < body.len());
+    body.truncate(cut.unwrap_or(body.len()));
     reader.read_exact(&mut body)?;
+    if cut.is_some() {
+        if !shared.nextcloud {
+            put(shared, &local(shared, path), &request, &body);
+        }
+        return Ok(());
+    }
     shared.requests.lock().unwrap().push(request.clone());
     let slow = *shared.slow.lock().unwrap();
     std::thread::sleep(slow);
-    let writes = matches!(method, "PUT" | "MOVE" | "DELETE");
+    let writes = matches!(method, "PUT" | "MOVE" | "DELETE" | "MKCOL");
     if let Some((left, lands)) = shared.severed.lock().unwrap().as_mut() {
         *left -= usize::from(writes && *left > 0);
         if *left == 0 {
@@ -354,6 +372,11 @@ fn respond(shared: &Shared, request: &Request, body: &[u8]) -> Answer {
         }
         "DELETE" => (404, Vec::new(), Vec::new()),
         "MOVE" => rename(shared, &file, request),
+        "MKCOL" if file.exists() => (405, Vec::new(), Vec::new()),
+        "MKCOL" => match std::fs::create_dir(&file) {
+            Ok(()) => (201, Vec::new(), Vec::new()),
+            Err(_) => (409, Vec::new(), Vec::new()),
+        },
         _ => (405, Vec::new(), Vec::new()),
     }
 }
@@ -518,6 +541,13 @@ fn put(shared: &Shared, file: &Path, request: &Request, body: &[u8]) -> Answer {
     }
     // In place, so the file keeps its inode and its fileid, as Nextcloud keeps a file's id.
     std::fs::write(file, body).unwrap();
+    // A plain server knows nothing of ownCloud's header.
+    let mtime = request.header("x-oc-mtime").filter(|_| shared.nextcloud);
+    if let Some(mtime) = mtime.and_then(|mtime| mtime.parse().ok()) {
+        let file = std::fs::File::options().write(true).open(file).unwrap();
+        let mtime = std::time::UNIX_EPOCH + Duration::from_secs(mtime);
+        file.set_modified(mtime).unwrap();
+    }
     let status = if there { 204 } else { 201 };
     let tag = sent(shared, etag(file)).map(|tag| ("ETag", tag));
     (status, tag.into_iter().collect(), Vec::new())

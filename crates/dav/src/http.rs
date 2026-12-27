@@ -1,11 +1,12 @@
 //! A WebDAV server over HTTP/1.1, through ureq and rustls: listings (`PROPFIND`), ranged and whole
-//! `GET`s, `PUT`s gated on the server's etags, `MOVE`s that never overwrite, `DELETE`s, and
-//! Nextcloud's previews.
+//! `GET`s, `PUT`s gated on the server's etags, `MOVE`s that never overwrite, `MKCOL`s, `DELETE`s,
+//! and Nextcloud's previews.
 //!
 //! The login goes as HTTP Basic authentication on every request, so an `http://` address is
 //! refused unless it names this machine. TLS trusts the system's root certificates, as GNOME's own
 //! apps do, so a server with a certificate of the user's own CA is trusted once the system is.
 
+use std::collections::HashSet;
 use std::io::{Read, Write};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,13 +20,15 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_perc
 use roxmltree::{Document, Node};
 use ureq::http::{self, Method, Response};
 use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
-use ureq::{AsSendBody, Body};
+use ureq::{AsSendBody, Body, SendBody};
+
+use crate::lock;
 
 /// How long a connection may take to open.
 const CONNECT: Duration = Duration::from_secs(10);
 
-/// How long a request waits for its next byte, as the ssh remote's calls wait from the last byte
-/// read, so a large photo crossing a slow link is a busy link and not a lost one.
+/// How long a request waits for its next byte either way, as the ssh remote's calls wait from the
+/// last byte read, so a large photo crossing a slow link is a busy link and not a lost one.
 const QUIET: Duration = Duration::from_secs(30);
 
 /// The largest listing read, a folder of some 400,000 files.
@@ -121,6 +124,17 @@ pub(crate) struct Server {
     /// How many batch renames ran, held by the one under way, so no walk lists a library whose
     /// files are on the move.
     pub renames: Mutex<u64>,
+    /// The folders an import need not make, as its plan listed them and it made more since.
+    pub folders: Mutex<HashSet<String>>,
+    /// What uploads that broke off may have left, for [`take_back`](Self::take_back).
+    pub left: Mutex<Vec<Left>>,
+}
+
+/// An upload that broke off: the hidden file the photo went into and the sidecars that may be in
+/// place, each with what was sent.
+pub(crate) struct Left {
+    pub hidden: String,
+    pub sidecars: Vec<(String, Vec<u8>)>,
 }
 
 impl Server {
@@ -176,6 +190,8 @@ impl Server {
             host: host.to_string(),
             stopped: AtomicBool::new(false),
             renames: Mutex::default(),
+            folders: Mutex::default(),
+            left: Mutex::default(),
         })
     }
 
@@ -330,6 +346,65 @@ impl Server {
         Ok(etag_of(&response, "etag").or_else(|| etag_of(&response, "oc-etag")))
     }
 
+    /// Send the `size` bytes `from` reads as a new file at `rel`, last changed at `mtime_ns`, which
+    /// Nextcloud keeps in whole seconds and another server may not.
+    pub fn upload(&self, rel: &str, from: &mut dyn Read, size: u64, mtime_ns: i64) -> Result<()> {
+        let request = (self.request("PUT", &self.url(rel)))
+            .header("Content-Length", size)
+            .header("If-None-Match", "*")
+            .header("X-OC-Mtime", mtime_ns.div_euclid(1_000_000_000))
+            .body(SendBody::from_reader(from));
+        self.send(rel, request).map(drop)
+    }
+
+    /// Make the folder `dir` and those above it where they are missing, one at a time for all the
+    /// uploads under way, each asked for once until [`folders`](Self::folders) is listed again.
+    pub fn make_folder(&self, dir: &str) -> Result<()> {
+        let mut there = lock(&self.folders);
+        let ends = dir.match_indices('/').map(|(at, _)| at);
+        for end in ends.chain([dir.len()]) {
+            let part = &dir[..end];
+            if part.is_empty() || there.contains(part) {
+                continue;
+            }
+            let url = format!("{}/", self.url(part));
+            let made = self.send(part, self.request("MKCOL", &url).body(()));
+            if let Err(e) = made {
+                // A server answers for a folder that is there with a 405, or as it likes.
+                let folder = |entry: &Entry| entry.rel == part && entry.folder;
+                let there = matches!(e, Error::Core(_))
+                    && (self.list(part, 0)).is_ok_and(|listed| listed.iter().any(folder));
+                if !there {
+                    return Err(e);
+                }
+            }
+            there.insert(part.to_string());
+        }
+        Ok(())
+    }
+
+    /// Take back what uploads that broke off left ([`left`](Self::left)). One whose hidden file is
+    /// there never landed, so its sidecars go too where they read as they were sent, while one whose
+    /// hidden file is gone landed, or never came. What a link still down keeps stays for the next walk.
+    pub fn take_back(&self) {
+        let left = std::mem::take(&mut *lock(&self.left));
+        for upload in left {
+            match self.forget(&upload.hidden) {
+                Ok(()) => {
+                    for (sidecar, sent) in &upload.sidecars {
+                        if let Ok(Some((held, etag))) = self.load(sidecar)
+                            && held == *sent
+                        {
+                            let _ = self.forget_at(sidecar, &etag);
+                        }
+                    }
+                }
+                Err(Error::Core(colibri_core::Error::NotFound(_))) => {}
+                Err(_) => lock(&self.left).push(upload),
+            }
+        }
+    }
+
     /// Delete the file at `rel`, into the trash bin where the server keeps one
     /// ([`keeps_deleted`](Self::keeps_deleted)).
     pub fn delete(&self, rel: &str) -> Result<()> {
@@ -338,9 +413,13 @@ impl Server {
     }
 
     /// Rename the file at `from` to `to`, refused as [`colibri_core::Error::Exists`] where something
-    /// holds `to`, or where the file the `gate` names is not at its etag any more.
-    pub fn rename(&self, from: &str, to: &str, gate: &(String, String)) -> Result<()> {
-        let request = (self.gated("MOVE", from, gate))
+    /// holds `to`, or where the file a `gate` names is not at its etag any more.
+    pub fn rename(&self, from: &str, to: &str, gate: Option<&(String, String)>) -> Result<()> {
+        let request = match gate {
+            Some(gate) => self.gated("MOVE", from, gate),
+            None => self.request("MOVE", &self.url(from)),
+        };
+        let request = request
             .header("Destination", self.url(to))
             .header("Overwrite", "F")
             .body(());
@@ -369,7 +448,16 @@ impl Server {
     /// Delete the file at `rel`, one of colibri's own, for good, which Nextcloud's trash bin would
     /// keep otherwise.
     pub fn forget(&self, rel: &str) -> Result<()> {
-        let request = (self.request("DELETE", &self.url(rel))).header("X-NC-Skip-Trashbin", "true");
+        self.forget_at(rel, "")
+    }
+
+    /// [`forget`](Self::forget) of a file only while it is at `etag`, where a request can go by it.
+    fn forget_at(&self, rel: &str, etag: &str) -> Result<()> {
+        let mut request =
+            (self.request("DELETE", &self.url(rel))).header("X-NC-Skip-Trashbin", "true");
+        if strong(etag) {
+            request = request.header("If-Match", etag);
+        }
         self.send(rel, request.body(())).map(drop)
     }
 
@@ -534,6 +622,7 @@ pub(crate) fn agent() -> ureq::Agent {
         .allow_non_standard_methods(true)
         .timeout_connect(Some(CONNECT))
         .timeout_per_read(Some(QUIET))
+        .timeout_per_write(Some(QUIET))
         // The walk's four requests and the window's thumbnails at once.
         .max_idle_connections_per_host(8)
         .build()
