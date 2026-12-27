@@ -34,6 +34,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 - The photos show as square tiles cropped to fill, three in a row and 2 dp apart from edge to edge, under their capture days in the muted caption, newest first.
   Their corners are rounded by 8 dp, the smallest step of the theme's scale, in the card's grid too, and a selected one rounds both the accent and the photo on it (user decision 2026-12-25).
+  The accent is 6 dp wide around the photo, in the card's grid too (user request 2026-12-27).
   Photos without a capture time come last under "No capture date".
 - A pinch goes from two to five tiles in a row, and the choice is kept.
   The tiles grow and shrink with the fingers, a row takes one more or one fewer on the way, and what lies under the fingers stays there.
@@ -49,7 +50,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - While a walk runs, the first or a rescan's, an indeterminate bar runs under the title without words, and its room stays when it goes, so the grid never moves.
 - The photos the worker read before it ended are listed, and where nothing is listed, because the worker ended or the listing failed, the reason stands in place of the grid, while with photos listed the worker's end is said in the `Snackbar`.
 - Back undoes what was done last, a selection and then what Browse narrowed, and with neither it closes the library for the Libraries screen, where Back leaves the app.
-- An open photo, an open panel and the grid's place come back after Android ended the app in the background, while a selection does not.
+- An open photo, the map, an open panel and the grid's place come back after Android ended the app in the background, while a selection does not.
 
 ### Libraries and settings
 
@@ -96,6 +97,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - Rate is one star, filled and in the accent where the photo or every photo selected has a rating or a flag, and a tap opens the stars and the flags above the row, where the ones every photo has are lit.
   They stay open after a choice, so a wrong star is put right at once, and another tap on Rate closes them.
 - While photos are selected, each day's header bears a check on 48 dp that selects all of its photos, or lets go of them where all are selected.
+  The check sits on the day's line at the foot of these 48 dp, and what a touch lights is round about the check itself (user request 2026-12-27).
 
 ### Photo
 
@@ -107,7 +109,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - The stars and the flags are folded away as a photo opens and stay as they were left from photo to photo, and the line under the name ends with what is set, as the photo's tile shows it.
 - The bars take the dark theme's accent in both themes, since the light one would hardly show on the black.
 - Delete asks as the grid does and shows the next photo, the one before where it was the last, and the grid where none is left.
-- Details lists the capture time, the camera and lens, the exposure, the size, the folder and the place, only what is known.
+- Details lists the capture time, the camera and lens, the exposure, the size, the folder and the place, only what is known, and a tap on the place opens the map close on it.
 - A video shows its first frame until Play starts it in its place, with its sound, and none plays by itself.
   A tap pauses it with the bars shown and the next goes on without them, while Play leaves them as they are.
   Headphones that are unplugged pause it with the bars shown too, so it never goes on out of the phone's speaker, and a muted one plays on.
@@ -122,6 +124,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ### Movement
 
 - A photo grows out of its tile as it opens and shrinks into the tile of the photo shown by then on Back, which the grid scrolls into sight first (user request 2026-12-24).
+  On the map it grows out of its marker and shrinks into the one that holds it then.
   The square tile opens up to the whole photo on the way, so its crop never jumps, and the sharper picture lands in the very place of the tile's.
   The back gesture moves the photo a part of the way, and it goes back up where the finger takes the gesture back.
   A photo without a tile in sight fades, as the newest one beside the shutter does.
@@ -167,6 +170,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - It opens a panel from the foot of the screen with the folders, the tags and a search in the desktop's query language, no taller than its list so that a short one lies near the thumb.
 - A choice narrows the grid from its top and stands in the bar in place of the library's name, and the button beside it or Back undoes it in one step, back at the place the whole library was left.
 - A folder shows the photos of the folders below it too, as the query does on the desktop.
+- A tag counts a RAW+JPEG pair once, as the grid shows it.
 - While the search field has the focus, searches to tap stand in place of the list, by rating, flag, kind and date and by the eight tags used most, as AvesLibre offers them (user request 2026-12-25).
   Each is one qualifier of the query language, which narrows the grid under the pill's own words.
   With words typed already it joins them, and the whole text is the title then, so it can be changed again.
@@ -177,6 +181,26 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - Such a search has its closest match first under the one heading "Closest matches", since days say nothing of its order, so the scroller names no day and the photo steps in the same order.
   Until its words are worked out, the bar of a walk runs and "Searching…" stands in place of the grid.
   Where it finds nothing it says how many photos are not indexed yet, and while the switch is off it offers Settings.
+
+### Map
+
+- A round button beside the pill opens the desktop's map on a screen of its own (user request 2026-12-27).
+  It hides and comes back with the pill and is there only where a photo of the grid has a place.
+- The map shows the photos of the grid that have a place, so a folder, a tag or a search narrows it too, and a RAW+JPEG pair stands where either of its files was taken.
+- It is the world the desktop bundles, in the theme's colours, so it never reaches the network and asks for no permission, and it does not show where the phone is.
+- Photos close together gather into one marker by the desktop's own grid, with the best-rated photo's picture and their number.
+  A marker is 52 dp wide with its frame, which is white and never the accent, since nothing is selected there.
+  It covers the names below it, where the desktop's steps off them.
+- A tap on one photo's marker opens it full screen, and one on a marker of several opens a panel with their tiles, from which a photo opens and is swiped through the marker's others.
+- One finger moves the map and flings it, two zoom about the point between them, and a double tap goes one level in.
+  A second tap that stays down and moves zooms as in Photo, and the map is never turned.
+- It opens on every place, no closer than zoom 12, and zooms on to 18.
+  It never goes out past where the world fills the height of the screen, so where the places lie wider apart than an upright phone then shows, it opens on the marker with the most photos.
+- The name of a country or a city shows from the zoom the tiles give it, and where two would overlap the one of the lower rank shows.
+  Which ones show is settled for a whole zoom level at once, so no name comes or goes as the map is moved.
+- Back returns to the grid as it was, and a photo opened from the map goes back to the map as it was.
+  A map opened from Details goes back to its photo, while a photo opened on that map takes the place of the one before, so Back then goes to the map and after that to the grid.
+- The view stays through a turn of the phone, and a screen reader hears how many photos each marker holds.
 
 ### Camera
 
@@ -277,7 +301,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
   The app leaves itself out of backups and of the transfer to a new phone (`android:allowBackup` and the data extraction rules), so nothing leaves the phone but what is shared and what goes to the camera, which is the position, its own login and what controls it.
 - **The network** is there for reaching the camera (user decision 2026-12-24) and for one download, the model of Search by Content once it is turned on, so no other part of the app opens a connection.
 - **The FFI** is one crate, `android/ffi`, a `cdylib` alone, since adding `rlib` makes cargo skip LTO without a word, and it wraps the core directly, as only Android needs it.
-  Its records hold what a screen shows and no more, so a photo crosses as its path, its partners', its capture day, its rating and its marks, and Details reads the rest of the one photo it shows.
+  Its records hold what a screen shows and no more, so a photo crosses as its path, its partners', its capture day, its rating, its marks and its place, and Details reads the rest of the one photo it shows.
 - **Pictures** are made by Android's own decoder (`ImageDecoder`), which took 240 ms and 10 MB for a tile of a 33 MP JPEG on the emulator where the core took 620 ms and 105 MB, and 340 ms where the core took 560 ms for a full screen, both turning the photo upright and reading its colour profile.
   A TIFF or a RAW it cannot read comes from the core's thumbnail, and a video's first frame from Android.
   The part of a zoomed photo comes from Android's `BitmapRegionDecoder`, no larger than the screen shows it, so a 33 MP photo holds 7.6 MB more while zoomed and nothing more once it is fitted again (2026-12-26).
@@ -288,6 +312,16 @@ Around that sit a gallery over a library folder, a remote control for the camera
   A 33 MP JPEG's tile was back from there in 36 to 64 ms where the whole photo took 340 to 520 ms, medians on the emulator with the host at a load of 20 to 50 (2026-12-26).
   Those of videos and of photos smaller than a tile are made again each time.
   The rows half a screen ahead are made while a frame has time left, and a picture that lands is only drawn, with nothing composed or laid out again.
+- **The map** is drawn by the app itself (`ui/World.kt`, `ui/Names.kt`), from the same `world.tiles` the desktop has and in the same style, while the markers, the fit and the farthest zoom out are the desktop's own code in the core (`cluster`).
+  The core reads a tile's shapes out of it (`android/ffi/src/map.rs`), and Android's canvas paints them once into a bitmap of 256 dp off the main thread, so a frame draws a few pictures and the names.
+  As a zoom needs tiles that are not painted yet, the parts of those around it stand in, and no more bitmaps are kept than one and a half times what the screen takes.
+  On the emulator a frame of a pan, a fling or a pinch over Europe took medians of 1.4 to 2.6 ms on the UI thread and 1.2 to 3.3 ms on the render thread at zoom 4 to 8 (host load 4 to 8, 2026-12-27).
+  The emulator's graphics in software took 22 to 31 ms more for each, so it drew 21 to 30 frames a second there and no more of the grid's own scroll.
+  Over Europe the app held 31 to 56 MB more with the map open and 26 MB more once it was closed again, which further openings did not raise (emulator, 2026-12-27).
+  Beside that come the bitmaps, 1.8 MB of graphics memory each on that screen and 37 of them at most as counted there, which go once the map is closed.
+  The places come with the grid's own listing, so the map of 20,000 photos asks the core for its markers alone, which took 33 to 77 ms for a zoom level (host load 21, 2026-12-27).
+  MapLibre Native, which would draw the same tiles on the GPU, adds a library of 13 MB for each ABI, asks for five permissions, the network and the position among them, and brings an HTTP client the map has no use for, while the drawing here is about 440 lines and the names are 100 more.
+  The world adds 9 MB to the APK, as the library lies in it uncompressed.
 - **The model of Search by Content** is fetched by Android's `DownloadManager` (`content/Content.kt`), which goes on without the app, takes up what broke off, shows the download and brings no HTTP client into the app.
   It waits for a Wi-Fi that is not metered, and its request names neither the phone nor the app.
   Each file comes under a name of its own and gets its real one from the core, which checks its hash, so what lies there under its name is whole.

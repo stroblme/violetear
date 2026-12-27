@@ -418,7 +418,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A plan comes first and writes nothing, and `Library::geotag` then writes each place through `edit_meta`, leaving a photo that has a place already unless asked, and goes on past a photo it cannot write, answering what it wrote and what failed.
   `Library::located` lists the photos with a place for a map, the sidecar's place before the EXIF's.
 - **A print** (`print`) decodes the whole photo again, edits it as a save does and shrinks it in linear light to fit the page's printable area at the printer's resolution, or to cover it for a page it fills, never growing it, before it is converted exactly to 8-bit sRGB.
-- **The map's world** is Natural Earth's land, water, country borders, urban areas, rivers and names of countries and cities, bundled as vector tiles in `map/world.tiles` and drawn by libshumate's vector renderer in a style colibri writes for the theme in force, so a map never reaches the network (user decision 2026-12-15).
+- **The map's world** is Natural Earth's land, water, country borders, urban areas, rivers and names of countries and cities, bundled as vector tiles in the core's `world.tiles` and drawn by libshumate's vector renderer in a style colibri writes for the theme in force, so a map never reaches the network (user decision 2026-12-15).
+  The core holds them (`world`) for the phone's map too, which draws them itself, and the linker leaves them out of `colibri-cli` and the server, which show no map.
   OpenFreeMap's online vector tiles would have drawn coasts, lakes and towns down to the streets, at the cost of the network, a tile cache and OpenStreetMap's attribution.
   `make world` cuts the tiles for zoom 0 to 6 from Natural Earth's 50m and 10m data with `build-aux/world-tiles.py`, about 9 MB in the binary, and a closer zoom draws the zoom-6 tiles larger, so past a city's scale the map shows little but its markers and the towns' outlines.
   The urban areas and rivers come from the 10m data from zoom 4 (user decision 2026-12-17), about 4 of the 9 MB, while its roads and railroads would add 11 MB more and a deeper zoom only the same lines quantised finer, at about one and a half times the size for zoom 7 and two and a half for zoom 8.
@@ -1128,7 +1129,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Map
 
 - `M` in the grid or the loupe, or Map in the primary menu, shows the located photos of the grid's folder and search (`Library::located`) on the bundled world map in a tab of its own, which follows the folder and the search as they change.
-- Photos close together gather into one cluster by the 64-pixel squares of a grid laid on the world at each whole zoom level, so panning never moves a photo from one cluster to another.
+- Photos close together gather into one cluster by the 64-pixel squares of a grid laid on the world at each whole zoom level, so panning never moves a photo from one cluster to another (the core's `cluster`, which the phone's map shares).
   The grid sits a third of a square in from the world's corner and wraps around it, as the antimeridian, the prime meridian and the equator would otherwise part the photos on either side at every zoom.
   Each cluster is a marker with its best-rated photo's thumbnail, the first in capture order among equals, and a count of its photos on a dark pill.
 - A marker steps off the cities' names its zoom shows by the least move that clears them all, so it covers none, going up before down where two moves are as short (user decision 2026-12-16).
