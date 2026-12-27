@@ -32,7 +32,8 @@ type Win = glib::WeakRef<adw::ApplicationWindow>;
 /// and its tab follow a rename with the decode kept, `bench loupes saved kept=true` where it
 /// stays on a photo another tool saved by a rename over it, which reloads, and on one gone for a
 /// moment, `bench loupes removed behind=<name> beside=<name>` once both step on past three photos
-/// removed at once, and `bench loupes end beside=<name>` once one steps back from the last photo.
+/// removed at once, and `bench loupes end beside=<name>` once one steps back from the last photo,
+/// which went, came back and went again before the library listed it.
 /// A photo removed with edits not saved prints `bench loupes unsaved kept=true then=<name>` once
 /// both stayed until its edits were undone. With the grid on another folder a photo saved over
 /// and renamed prints `bench loupes unlisted reloads=2 renamed=<name> one-item=true`. With the grid
@@ -168,9 +169,23 @@ pub fn loupes(window: &Rc<Window>) {
             shows(&win, &window, loupe, &next, what).await;
         }
         println!("bench loupes removed behind={0} beside={0}", of(&next));
+        // The last, back for a while as a folder, which the library lists as no photo, so it tells
+        // of its going once.
         beside.show(&order[13]);
-        remove(&root.join(order[13].rel()));
-        let what = "a loupe whose photo, the last, another tool removed";
+        let (last, path) = (order[13].rel(), root.join(order[13].rel()));
+        remove(&path);
+        let why = "the library never heard of the last photo removed";
+        soon(&win, 10, "loupes", why, || heard_gone(&last).then_some(())).await;
+        let folder = |made: std::io::Result<()>| {
+            made.unwrap_or_else(|e| fail("loupes", &format!("no folder at {last}: {e}")))
+        };
+        folder(std::fs::create_dir(&path));
+        glib::timeout_future(PAST).await;
+        if rel(&beside) != last {
+            fail("loupes", "a loupe left a photo that came back");
+        }
+        folder(std::fs::remove_dir(&path));
+        let what = "a loupe whose photo, the last, came back and went before it was listed";
         shows(&win, &window, &beside, &order[12].rel(), what).await;
         println!("bench loupes end beside={}", of(&order[12].rel()));
 

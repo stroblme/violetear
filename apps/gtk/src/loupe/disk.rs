@@ -232,16 +232,17 @@ impl Window {
                         let gone = l.is_gone(&asked);
                         #[cfg(feature = "bench")]
                         bench_hold(gone);
-                        gone
+                        // Back before the library lists it, which tells of no removal until then.
+                        (gone, matches!(l.photo(&asked), Ok(None)))
                     },
-                    move |window, gone| {
+                    move |window, (gone, unlisted)| {
                         // A rename asked for meanwhile may have moved the photo or put it back.
                         let stale = window.renames.asked.get() != renames;
                         if gone && !stale {
                             return window.photo_gone(rel);
                         }
                         window.leaving.borrow_mut().remove(&rel);
-                        if gone {
+                        if gone || unlisted {
                             window.photo_removed(rel);
                         }
                     },
