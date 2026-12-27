@@ -10,6 +10,7 @@ use crate::loupe::Loupe;
 use crate::window::Window;
 use gtk::glib;
 use gtk::prelude::*;
+use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
@@ -23,8 +24,9 @@ use std::time::Duration;
 /// left=<before>-><after> right=<before>-><after> header=<toggle>`, each side's mean level at a
 /// quarter and three quarters across, once the left shows the original, darker, and the right the
 /// edit as it was. It drags the divider a quarter of the photo to the right, `bench split dragged
-/// at=<fraction>`, with a picture at `shot` unless it is `1`, taps `\` twice and holds it, `bench split backslash tap=on,off
-/// hold=on,off`, what each showed during and after, and last clicks the header's Before and
+/// at=<fraction>`, with a picture at `shot` unless it is `1`, taps `\` twice and holds it, `bench
+/// split held frames=<n>`, how many frames the window drew in a second of that, 5 at most, and
+/// `bench split backslash tap=on,off hold=on,off`, what each showed during and after, and last clicks the header's Before and
 /// After twice and goes back to the grid, `bench split header clicks=off,on grid=hidden`, and
 /// opens another photo ([`slow_step`]). It exits 1 otherwise.
 pub fn split(window: &Rc<Window>, shot: Option<PathBuf>) {
@@ -120,6 +122,23 @@ pub fn split(window: &Rc<Window>, shot: Option<PathBuf>) {
         ] {
             xtest(steps).await;
             seen.push(loupe.before());
+        }
+        // Held on, its repeats change nothing, so they draw nothing.
+        let frames = Rc::new(Cell::new(0));
+        let painted = frames.clone();
+        let clock = window.window.frame_clock();
+        let counts = (clock.as_ref())
+            .map(|c| c.connect_after_paint(move |_| painted.set(painted.get() + 1)));
+        glib::timeout_future(Duration::from_secs(1)).await;
+        if let Some((clock, counts)) = clock.zip(counts) {
+            clock.disconnect(counts);
+        }
+        println!("bench split held frames={}", frames.get());
+        if frames.get() > 5 {
+            fail(
+                "split",
+                "the repeats of a held \\ each drew the loupe again",
+            );
         }
         xtest("keyup backslash").await;
         glib::timeout_future(Duration::from_millis(100)).await;

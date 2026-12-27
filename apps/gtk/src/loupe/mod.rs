@@ -330,7 +330,11 @@ impl Loupe {
             Key::Right | Key::KP_Right => self.step(1),
             Key::Escape => window.back_to_grid(),
             _ if self.playing() && cull::alone(state) && self.video.key(key) => {}
-            Key::backslash if !ctrl => self.press_backslash(),
+            // Which draws what it changes, so the repeats of a held key draw nothing.
+            Key::backslash if !ctrl => {
+                self.press_backslash();
+                return true;
+            }
             Key::y | Key::Y if !ctrl => self.toggle_split(),
             Key::plus | Key::equal | Key::KP_Add => self.step_zoom(false),
             Key::minus | Key::KP_Subtract => self.step_zoom(true),

@@ -542,9 +542,9 @@
 //!   while `Y` before it turned nothing on. Then it presses `Y` again and prints `bench split on
 //!   left=<a>-><b> right=<a>-><b> header=true` once the left of the divider shows the original
 //!   and the right the edit, `bench split dragged at=0.75` once a drag moved the divider a quarter
-//!   of the photo,
-//!   `bench split backslash tap=on,off hold=on,off` once two taps of `\` turned the original on
-//!   and off and a hold showed it only while held, `bench split header clicks=off,on
+//!   of the photo, `bench split held frames=<n>`, the frames drawn in a second of holding `\`, 5
+//!   at most, `bench split backslash tap=on,off hold=on,off` once two taps of `\` turned the
+//!   original on and off and a hold showed it only while held, `bench split header clicks=off,on
 //!   grid=hidden` once two clicks on the header's Before and After turned the split view off and
 //!   on and the grid in front hid it, and `bench split slow pair=shown` where Undo and Redo stayed
 //!   in the header while the next photo was decoded (`split.rs`).
