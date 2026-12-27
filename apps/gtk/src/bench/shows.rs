@@ -322,7 +322,10 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
     located("the map never found them again", expected).await;
     expect("the map raised a toast", !window.toasts.up());
     window.back_to_grid();
-    xtest("key ctrl+f; type red; sleep 0.6; key Down; key Escape; sleep 0.4").await;
+    // Each key once the one before it has shown what it is for.
+    for steps in ["key ctrl+f; type red; sleep 0.6", "key Down", "key Escape"] {
+        xtest(steps).await;
+    }
     expect("Escape on the offer never hid the bar", !grid.searching());
 
     // Nothing found, which leaves the keyboard in the entry, while the pass says it has photos left
