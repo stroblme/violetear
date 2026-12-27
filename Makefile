@@ -70,7 +70,9 @@ READELF ?= $(ANDROID_NDK_HOME)/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-re
 
 .DEFAULT_GOAL := all
 .PHONY: all core gtk gtk-bench cli dist server requirements install-requirements install uninstall pkgroot deb rpm icons world \
-        run test fmt fmt-check clippy check validate xvfb smoke drills shot library help android-tools android bindings apk apk-release android-test android-check
+        run test fmt fmt-check clippy check check-core check-gtk install-check-requirements doc clean distclean \
+        validate xvfb smoke drills shot screenshots library release help server-tools \
+        android-tools android bindings apk apk-release android-test android-cross android-check
 
 ## all: build everything, core plus the desktop app and colibri-cli
 all: core gtk cli
@@ -236,10 +238,12 @@ ifndef DESTDIR
 endif
 	@echo "Uninstalled from $(DESTDIR)$(PREFIX)"
 
-# What a .deb or .rpm packs: the files `install` puts under /usr, with both servers required, the
-# sums of each being the last file `make server` writes. `build-aux/native-package.sh` builds
-# either one in a container of the distribution it is for.
 PKGROOT = $(abspath $(DIST_DIR))/pkgroot
+## pkgroot: stage what a .deb or .rpm packs in target/dist, for deb and rpm (needs make server first)
+#
+# The files `install` puts under /usr, with both servers required, the sums of each being the last
+# file `make server` writes. `build-aux/native-package.sh` builds either package in a container of
+# the distribution it is for.
 pkgroot: dist
 	@for arch in $(SERVER_ARCHES); do test -f $(call SERVER_BIN,$$arch).xz.sha256 || \
 		{ echo "missing $(call SERVER_BIN,$$arch).xz.sha256: run make server first"; exit 1; }; done
@@ -433,7 +437,30 @@ android-check: $(LIBRARY)/.gen-library
 		done; \
 	done
 
+## release: set the version to TAG=vX.Y.Z, commit it, tag it (NOTES="summary" optional) and push both, which starts the Release workflow
+release: VER = $(TAG:v%=%)
+release:
+	@echo '$(TAG)' | grep -Eqx 'v[0-9]+\.[0-9]+\.[0-9]+' || { echo 'usage: make release TAG=vX.Y.Z'; exit 1; }
+	sed -i 's/^version = ".*"/version = "$(VER)"/' Cargo.toml
+	$(CARGO) update -w
+	sed -i 's|^\( *\)<releases>$$|&\n\1  <release version="$(VER)" date="'$$(date +%F)'"/>|' data/$(APP_ID).metainfo.xml
+	git commit -m "release: version $(VER)" Cargo.toml Cargo.lock data/$(APP_ID).metainfo.xml
+	git tag -a $(TAG) -m "colibri $(VER)" $(if $(NOTES),-m "$(NOTES)")
+	git push origin HEAD $(TAG)
+
+## clean: remove what was built, for the desktop and for Android
+clean:
+	$(CARGO) clean
+	rm -rf $(JNI_LIBS) android/app/build android/build android/.gradle android/.kotlin
+
+## distclean: also remove the test library that make library generated in testlibrary/
+#
+# By its own name, whatever LIBRARY says, and only with the generator's mark in it, as LIBRARY can
+# name anybody's photos.
+distclean: clean
+	test ! -f testlibrary/.gen-library || rm -rf testlibrary
+
 ## help: list the targets
 help:
 	@echo "colibri targets (override PREFIX, DESTDIR, PROFILE, LIBRARY, SHOT, DISPLAY_NUM as needed):"
-	@sed -n 's/^## //p' $(MAKEFILE_LIST) | awk -F': ' '{printf "  \033[1m%-14s\033[0m %s\n", $$1, $$2}'
+	@sed -n 's/^## //p' $(MAKEFILE_LIST) | awk -F': ' '{printf "  \033[1m%-26s\033[0m %s\n", $$1, $$2}'
