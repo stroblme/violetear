@@ -11,7 +11,9 @@
 //! A photo whose file is gone has each view that shows it step on, as Move to Trash does, but one
 //! with edits not saved, which stays until they are saved or dropped. A tool that saves by a rename
 //! over the file never leaves it missing by the time the library looks, and one that takes the
-//! file away first brings it back within [`BACK`], after which the window looks again.
+//! file away first brings it back within [`BACK`], after which the window looks again. One there
+//! still that the library lists no more, as a link hidden behind its own file, stays shown until
+//! the library tells that it went too.
 
 use super::Loupe;
 use crate::item::Item;
@@ -232,17 +234,16 @@ impl Window {
                         let gone = l.is_gone(&asked);
                         #[cfg(feature = "bench")]
                         bench_hold(gone);
-                        // Back before the library lists it, which tells of no removal until then.
-                        (gone, matches!(l.photo(&asked), Ok(None)))
+                        gone
                     },
-                    move |window, (gone, unlisted)| {
+                    move |window, gone| {
                         // A rename asked for meanwhile may have moved the photo or put it back.
                         let stale = window.renames.asked.get() != renames;
                         if gone && !stale {
                             return window.photo_gone(rel);
                         }
                         window.leaving.borrow_mut().remove(&rel);
-                        if gone || unlisted {
+                        if gone {
                             window.photo_removed(rel);
                         }
                     },

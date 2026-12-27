@@ -874,6 +874,13 @@ impl Worker<'_> {
                 }
             }
         }
+        // One gone without a row, as it went before it was listed or was a link not shown, is told
+        // of too, since a view may show it still.
+        for rel in &photos {
+            if self.index.stat(rel)?.is_none() && !self.root.join(rel).exists() {
+                let _ = self.events.send(Event::Removed(rel.clone()));
+            }
+        }
         // News of a file link may hide or show another, which takes the whole library to tell.
         // ponytail: a walk of all for each, a link's target kept if a library of links feels it.
         let linked = |rel: &String| self.links.contains(rel) || self.root.join(rel).is_symlink();
@@ -1337,6 +1344,10 @@ mod tests {
         fs::write(path("2025/2025-08 Alps/IMG_0102.xmp"), "x").unwrap();
         until(&events, &changed("2025/2025-08 Alps/IMG_0102.CR3"));
         fs::remove_file(path("Scans/new.jpg")).unwrap();
+        until(&events, &removed("Scans/new.jpg"));
+        // One that came back and went again before it was listed is told of too.
+        let news = News::Paths(vec![path("Scans/new.jpg")]);
+        library.inbox.send(Msg::News(news)).unwrap();
         until(&events, &removed("Scans/new.jpg"));
 
         fs::create_dir(path("Trip")).unwrap();

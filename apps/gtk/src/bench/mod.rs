@@ -557,7 +557,8 @@
 //!   follows a rename, `bench loupes saved kept=true` where it stays on a photo another tool saved
 //!   by a rename over it and on one gone for a moment, `bench loupes removed behind=<name>
 //!   beside=<name>` once both step on past three photos removed at once, and `bench loupes end
-//!   beside=<name>` once one steps back from the last photo. A photo removed with edits not saved
+//!   beside=<name>` once one steps back from the last photo, on which it stayed as it became a link
+//!   the library hides, until that link went. A photo removed with edits not saved
 //!   prints `bench loupes unsaved kept=true then=<name>` once both stayed until its edits were
 //!   undone, one saved over and renamed while the grid lists another folder `bench loupes unlisted
 //!   reloads=2 renamed=<name> one-item=true`, `bench loupes elsewhere behind=<name>

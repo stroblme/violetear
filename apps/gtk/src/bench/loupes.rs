@@ -33,7 +33,7 @@ type Win = glib::WeakRef<adw::ApplicationWindow>;
 /// stays on a photo another tool saved by a rename over it, which reloads, and on one gone for a
 /// moment, `bench loupes removed behind=<name> beside=<name>` once both step on past three photos
 /// removed at once, and `bench loupes end beside=<name>` once one steps back from the last photo,
-/// which went, came back and went again before the library listed it.
+/// on which it stayed as another tool made it a link the library hides, until that link went.
 /// A photo removed with edits not saved prints `bench loupes unsaved kept=true then=<name>` once
 /// both stayed until its edits were undone. With the grid on another folder a photo saved over
 /// and renamed prints `bench loupes unlisted reloads=2 renamed=<name> one-item=true`. With the grid
@@ -169,23 +169,26 @@ pub fn loupes(window: &Rc<Window>) {
             shows(&win, &window, loupe, &next, what).await;
         }
         println!("bench loupes removed behind={0} beside={0}", of(&next));
-        // The last, back for a while as a folder, which the library lists as no photo, so it tells
-        // of its going once.
+        // The last, made a link to the one before it, which the library shows in its place.
         beside.show(&order[13]);
         let (last, path) = (order[13].rel(), root.join(order[13].rel()));
-        remove(&path);
-        let why = "the library never heard of the last photo removed";
-        soon(&win, 10, "loupes", why, || heard_gone(&last).then_some(())).await;
-        let folder = |made: std::io::Result<()>| {
-            made.unwrap_or_else(|e| fail("loupes", &format!("no folder at {last}: {e}")))
-        };
-        folder(std::fs::create_dir(&path));
-        glib::timeout_future(PAST).await;
-        if rel(&beside) != last {
-            fail("loupes", "a loupe left a photo that came back");
+        let link = path.with_file_name(".linking");
+        let made = std::os::unix::fs::symlink(root.join(order[12].rel()), &link);
+        if let Err(e) = made.and_then(|()| std::fs::rename(&link, &path)) {
+            fail("loupes", &format!("cannot make {last} a link: {e}"));
         }
-        folder(std::fs::remove_dir(&path));
-        let what = "a loupe whose photo, the last, came back and went before it was listed";
+        let why = "the library never hid the last photo as a link";
+        soon(&win, 10, "loupes", why, || heard_gone(&last).then_some(())).await;
+        let why = "the window never stopped looking for a photo whose file is there";
+        soon(&win, 10, "loupes", why, || {
+            (!window.is_leaving(&order[13])).then_some(())
+        })
+        .await;
+        if rel(&beside) != last {
+            fail("loupes", "a loupe left a photo whose file is a link now");
+        }
+        remove(&path);
+        let what = "a loupe whose photo, the last, went as a link the library hid";
         shows(&win, &window, &beside, &order[12].rel(), what).await;
         println!("bench loupes end beside={}", of(&order[12].rel()));
 
