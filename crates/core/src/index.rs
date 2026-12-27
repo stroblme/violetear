@@ -313,15 +313,16 @@ impl Index {
     /// The photos of the whole library that `q` matches, each once with all its partners, whether
     /// `q` matches those too or not, its rendered file on top. They come by the capture time of their
     /// tops, the undated first, or with a `shows:` where [`photos`](Self::photos) has the closest file
-    /// of each. A file holds its path, kind, size, times, stars and flag alone, all a tile shows, since
-    /// whole rows of the files a search did not match took longer than the search.
+    /// of each. A file holds its path, kind, size, times, stars, flag and place alone, all a tile and the
+    /// phone's map show, since whole rows of the files a search did not match took longer than the search.
     pub fn pairs(&self, q: &Query) -> Result<Vec<Stack>> {
         // One transaction, as each statement outside of one locks the file anew, which takes twice
         // as long as looking up a pair.
         let _read = self.conn.unchecked_transaction()?;
         let found = self.rels(q)?;
         let mut stmt = self.conn.prepare_cached(&format!(
-            "SELECT rel, kind, size, mtime_ns, taken, rating, flag FROM photos WHERE {OF_STEM}"
+            "SELECT rel, kind, size, mtime_ns, taken, rating, flag, IFNULL(xmp_lat, lat),
+                 IFNULL(xmp_lon, lon) FROM photos WHERE {OF_STEM}"
         ))?;
         let mut seen = HashSet::new();
         let mut pairs = Vec::new();
@@ -331,6 +332,7 @@ impl Index {
             }
             let files = stmt.query_map([stem(rel)], |r| {
                 let rating: u8 = r.get(5)?;
+                let (lat, lon): (Option<f64>, Option<f64>) = (r.get(7)?, r.get(8)?);
                 Ok(Photo {
                     rel: r.get(0)?,
                     kind: kind_of(r.get(1)?),
@@ -338,6 +340,7 @@ impl Index {
                     mtime_ns: r.get(3)?,
                     exif: Exif {
                         taken: r.get::<_, Option<i64>>(4)?.and_then(taken),
+                        gps: lat.zip(lon),
                         ..Default::default()
                     },
                     meta: Meta {

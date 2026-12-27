@@ -9,6 +9,7 @@
 mod camera;
 mod content;
 mod edit;
+mod map;
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -138,7 +139,7 @@ pub enum Mark {
 }
 
 /// A photo as the phone lists it, a RAW+JPEG pair as its JPEG, as the desktop's closed stack.
-#[derive(Debug, PartialEq, Eq, uniffi::Record)]
+#[derive(Debug, PartialEq, uniffi::Record)]
 pub struct PhotoRow {
     /// The path relative to the library's root, with `/` between folders, which names the file
     /// and its folder.
@@ -153,6 +154,8 @@ pub struct PhotoRow {
     pub stars: u8,
     pub flag: Flag,
     pub mark: Option<Mark>,
+    /// Where it was taken, a partner's place where the file holds none.
+    pub place: Option<Place>,
     /// The file's mtime, which tells a picture of it kept in memory from one of the file since
     /// changed.
     pub stamp: i64,
@@ -168,6 +171,7 @@ impl PhotoRow {
         };
         let first = pair.photos.iter().filter_map(|p| p.exif.taken).min();
         let taken = pair.top().exif.taken.or(first);
+        let gps = pair.photos.iter().find_map(|p| p.exif.gps);
         let mut files = pair.photos.into_iter();
         let top = files.next().expect("a stack has a top");
         PhotoRow {
@@ -175,6 +179,7 @@ impl PhotoRow {
             stars: top.meta.rating.unwrap_or(0),
             flag: top.meta.flag,
             mark,
+            place: gps.map(|(lat, lon)| Place { lat, lon }),
             stamp: top.mtime_ns,
             rel: top.rel,
             partners: files.map(|p| p.rel).collect(),
@@ -552,6 +557,36 @@ mod tests {
             let listed: Vec<_> = all.iter().filter(|row| found.contains(row)).collect();
             assert_eq!(found.iter().collect::<Vec<_>>(), listed, "{query}");
         }
+    }
+
+    /// The map shows a pair where either of its files was taken, whichever of them a search finds.
+    #[test]
+    fn a_pair_has_the_place_of_either_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir(&root).unwrap();
+        for name in ["a.CR3", "a.JPG", "b.JPG"] {
+            std::fs::write(root.join(name), b"").unwrap();
+        }
+        let library = PhotoLibrary::open(text(&root), text(&dir.path().join("cache"))).unwrap();
+        walked(&library);
+        let meta = Meta {
+            gps: Some(colibri_core::photo::Gps {
+                lat: -16.5,
+                lon: 179.5,
+                ele: None,
+            }),
+            ..Default::default()
+        };
+        library.inner.set_meta("a.CR3", &meta).unwrap();
+        let (lat, lon) = (-16.5, 179.5);
+        for query in ["path:a", "path:a kind:image", "path:a kind:raw"] {
+            let rows = library.photos(query.to_string()).unwrap();
+            assert_eq!((rows.len(), rows[0].rel.as_str()), (1, "a.JPG"), "{query}");
+            assert_eq!(rows[0].place, Some(Place { lat, lon }), "{query}");
+        }
+        let rows = library.photos("path:b".to_string()).unwrap();
+        assert_eq!(rows[0].place, None);
     }
 
     /// The grid has one header a day, so a RAW without a time of its own stands under its partner's

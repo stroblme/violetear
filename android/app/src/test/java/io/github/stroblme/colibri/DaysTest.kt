@@ -15,7 +15,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 private fun row(rel: String, day: String? = null, stars: Int = 0, flag: Flag = Flag.NONE) =
-    PhotoRow(rel, emptyList(), day, stars.toUByte(), flag, null, 0)
+    PhotoRow(rel, emptyList(), day, stars.toUByte(), flag, null, null, 0)
 
 private fun listed(vararg photos: PhotoRow) = photos.toList().let { LibraryState(photos = it, cells = cells(it)) }
 
