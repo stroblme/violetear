@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use super::{Disk, Files, Move, Plan};
@@ -29,8 +29,9 @@ use crate::sidecar;
 const PREFIX: &str = ".colibri-rename-";
 
 /// What the journals say that a run or a playing back of this process left to be played back, which
-/// are not going any more though the process is.
-static LEFT: Mutex<Vec<String>> = Mutex::new(Vec::new());
+/// are not going any more though the process is, each with the walks it lies for between two tries
+/// and those of them still to come.
+static LEFT: LazyLock<Mutex<HashMap<String, (u32, u32)>>> = LazyLock::new(Mutex::default);
 
 /// How long a journal from a run this process cannot see lies untouched before it is played back,
 /// as a walk waits for a save's temp file.
@@ -60,9 +61,14 @@ impl Kept {
 
     /// Leave the journal to the next open or walk, this process's own too.
     pub fn leave(self) {
-        let mut left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
-        left.push(self.text);
+        leave(self.text, 0);
     }
+}
+
+/// Leave the journal that says `text` to the open or walk that comes after `walks` others.
+fn leave(text: String, walks: u32) {
+    let mut left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+    left.insert(text, (walks, walks));
 }
 
 /// Write the journal of `plan`, run as `tag`.
@@ -152,10 +158,17 @@ pub fn recover_in<F: Files>(root: &Path, files: &F) -> usize {
             tracing::warn!("Cannot read the rename journal {}", path.display());
             continue;
         };
-        let left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
-        if live(&journal, &here, age) && !left.contains(&said) {
-            continue;
-        }
+        let mut left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+        // A server may hold a file locked for long, so each try in vain doubles the wait.
+        let walks = match left.get_mut(&said) {
+            Some((_, wait @ 1..)) => {
+                *wait -= 1;
+                continue;
+            }
+            Some((walks, _)) => walks.saturating_mul(2).saturating_add(1),
+            None if live(&journal, &here, age) => continue,
+            None => 1,
+        };
         drop(left);
         let kept = Kept {
             text: text(&journal.moves),
@@ -164,7 +177,9 @@ pub fn recover_in<F: Files>(root: &Path, files: &F) -> usize {
         if let Err(e) = files.take_over(&kept.path, &kept.text) {
             let path = kept.path.display();
             tracing::warn!("Cannot play back the rename journal {path} yet: {e}");
-            kept.leave();
+            // Whether it was written the server may not have said.
+            leave(said, walks);
+            leave(kept.text, walks);
             continue;
         }
         let (back, home) = put_back(root, tag, &journal.moves, files);
@@ -172,8 +187,8 @@ pub fn recover_in<F: Files>(root: &Path, files: &F) -> usize {
         // One that waits for a taken name is this process's own from here on, so a server's next
         // walks let it lie until colibri starts anew. On the disk it still says what its run wrote,
         // and the next open plays it back.
-        if !(home && kept.forget(files)) && !files.stayed() {
-            kept.leave();
+        if !(home && kept.forget(files)) && files.again() {
+            leave(kept.text, walks);
         }
     }
     photos
@@ -341,6 +356,49 @@ fn found(root: &Path, tag: &str, moves: &[(Move, Etag)], files: &impl Files) -> 
     groups
 }
 
+/// Which of its names each of `groups` goes to, where those in `stuck` stay at theirs.
+fn goals(groups: &[Vec<Found>], stuck: &HashMap<usize, usize>, files: &impl Files) -> Vec<usize> {
+    let mut goals = vec![HOME; groups.len()];
+    let (mut held, mut ours, mut by_old) = (HashSet::new(), HashSet::new(), HashMap::new());
+    for (g, group) in groups.iter().enumerate() {
+        if let Some(&at) = stuck.get(&g) {
+            goals[g] = at;
+            held.extend(group.iter().map(|f| &f.names[at]));
+        } else {
+            ours.extend(group.iter().map(|f| &f.names[f.at]));
+            by_old.extend(group.iter().map(|f| (&f.names[HOME], g)));
+        }
+    }
+    let taken = |name: &PathBuf| held.contains(name) || files.holds(name) && !ours.contains(name);
+    for (g, group) in groups.iter().enumerate() {
+        let stays = group[0].at == HOME || stuck.contains_key(&g);
+        if stays || !group.iter().any(|f| taken(&f.names[HOME])) {
+            continue;
+        }
+        // The photos that make room for one another, from this one on up to names that are free.
+        let (mut row, mut free, mut last) = (vec![g], true, 0);
+        while let Some(&at) = row.get(last) {
+            free &= !taken(&groups[at][0].names[NEW]);
+            for next in groups[at].iter().filter_map(|f| by_old.get(&f.names[NEW])) {
+                if !row.contains(next) {
+                    row.push(*next);
+                }
+            }
+            last += 1;
+        }
+        // Up to a taken name they have a name less than they are, so one that is parked stays so.
+        let parked = row.iter().position(|&at| groups[at][0].at == PARKED);
+        let moving = if free { row.len() } else { parked.unwrap_or(0) };
+        for &at in &row[..moving] {
+            goals[at] = NEW;
+        }
+        if let Some(&at) = row.get(moving) {
+            goals[at] = groups[at][0].at;
+        }
+    }
+    goals
+}
+
 /// Bring each of `moves`' files back to its old name: each one found under its new name first onto
 /// the hidden name the run `tag` parks it under, then those and the parked ones home, so a swap the
 /// run landed half or whole goes back too. A photo waits under its new name where its old one or
@@ -370,51 +428,26 @@ fn put_back(root: &Path, tag: &str, moves: &[(Move, Etag)], files: &impl Files) 
         }
     }
 
-    let mut goals = vec![HOME; groups.len()];
-    let ours: HashSet<&PathBuf> = groups.iter().flatten().map(|f| &f.names[f.at]).collect();
-    let taken = |name: &PathBuf| files.holds(name) && !ours.contains(name);
-    let by_old: HashMap<&PathBuf, usize> = (groups.iter().enumerate())
-        .flat_map(|(g, group)| group.iter().map(move |f| (&f.names[HOME], g)))
-        .collect();
-    for (g, group) in groups.iter().enumerate() {
-        if group[0].at == HOME || !group.iter().any(|f| taken(&f.names[HOME])) {
-            continue;
-        }
-        // The photos that make room for one another, from this one on up to names that are free.
-        let (mut row, mut free, mut last) = (vec![g], true, 0);
-        while let Some(&at) = row.get(last) {
-            free &= !taken(&groups[at][0].names[NEW]);
-            for next in groups[at].iter().filter_map(|f| by_old.get(&f.names[NEW])) {
-                if !row.contains(next) {
-                    row.push(*next);
-                }
-            }
-            last += 1;
-        }
-        // Up to a taken name they have a name less than they are, so one that is parked stays so.
-        let parked = row.iter().position(|&at| groups[at][0].at == PARKED);
-        let moving = if free { row.len() } else { parked.unwrap_or(0) };
-        for &at in &row[..moving] {
-            goals[at] = NEW;
-        }
-        if let Some(&at) = row.get(moving) {
-            goals[at] = groups[at][0].at;
-        }
-    }
-
-    for (group, goal) in groups.iter_mut().zip(&mut goals) {
-        for at in 0..group.len() {
-            let file = &mut group[at];
-            // One that does not move keeps the rest of its photo's files beside it.
-            if file.at != *goal && file.at != PARKED && !file.go(PARKED, files) {
-                *goal = file.at;
+    let were: Vec<usize> = groups.iter().map(|group| group[0].at).collect();
+    // A photo of which one file does not move, as a locked one, keeps the others beside it, so
+    // the rest are planned again around it.
+    let mut stuck = HashMap::new();
+    let goals = loop {
+        let goals = goals(&groups, &stuck, files);
+        let before = stuck.len();
+        for (g, group) in groups.iter_mut().enumerate() {
+            let mut moving = (group.iter_mut()).filter(|f| f.at != goals[g] && f.at != PARKED);
+            if let Some(at) = moving.find_map(|f| (!f.go(PARKED, files)).then_some(f.at)) {
+                stuck.entry(g).or_insert(at);
             }
         }
-    }
+        if stuck.len() == before {
+            break goals;
+        }
+    };
     let mut photos = 0;
-    for (group, goal) in groups.iter_mut().zip(goals) {
+    for ((group, goal), was) in groups.iter_mut().zip(goals).zip(were) {
         let photo = &mut group[0];
-        let was = photo.at;
         // A name taken this moment leaves it the other one.
         if goal != PARKED && !photo.go(goal, files) {
             photo.go(HOME + NEW - goal, files);

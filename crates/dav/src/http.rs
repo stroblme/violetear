@@ -474,10 +474,14 @@ impl Server {
             412 => Err(Error::Core(colibri_core::Error::ChangedOnDisk {
                 current: UNKNOWN,
             })),
-            status => Err(Error::Remote(format!(
-                "{} answered {status} for {what}",
-                self.host
-            ))),
+            status => {
+                let said = format!("{} answered {status} for {what}", self.host);
+                Err(match status {
+                    // Refused as asked, as a locked file's 423, so nothing was done.
+                    400..=499 => Error::Core(colibri_core::Error::Io(said)),
+                    _ => Error::Remote(said),
+                })
+            }
         }
     }
 

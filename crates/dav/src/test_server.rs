@@ -90,6 +90,8 @@ struct Shared {
     severed: Mutex<Option<(usize, bool)>>,
     /// Names another tool takes once so many more writes are carried out.
     planted: Mutex<Option<(usize, Vec<String>)>>,
+    /// The path of a file that is locked, whose writes fail with a 423.
+    locked: Mutex<Option<String>>,
     /// Whether it goes by a request's `If`.
     heeds_if: Mutex<bool>,
     /// The kind its previews say they are.
@@ -119,6 +121,7 @@ impl Dav {
             etags: Mutex::new(Etags::Strong),
             severed: Mutex::default(),
             planted: Mutex::default(),
+            locked: Mutex::default(),
             heeds_if: Mutex::new(true),
             previews: Mutex::new("image/jpeg"),
         });
@@ -187,6 +190,12 @@ impl Dav {
     pub fn plant(&self, n: usize, rels: &[&str]) {
         let rels = rels.iter().map(|rel| rel.to_string()).collect();
         *self.shared.planted.lock().unwrap() = Some((n, rels));
+    }
+
+    /// Refuse each write to the file at `rel` with a 423, as Nextcloud does while another holds it
+    /// locked, or with `None` none.
+    pub fn lock(&self, rel: Option<&str>) {
+        *self.shared.locked.lock().unwrap() = rel.map(String::from);
     }
 
     /// Go by the `If` of a request from now on, as RFC 4918 has it, or by none.
@@ -326,6 +335,10 @@ fn respond(shared: &Shared, request: &Request, body: &[u8]) -> Answer {
         if !matches(shared, &file, asked.trim_end_matches("])")) {
             return (412, Vec::new(), Vec::new());
         }
+    }
+    let writes = matches!(request.method.as_str(), "PUT" | "DELETE" | "MOVE");
+    if writes && shared.locked.lock().unwrap().as_deref() == Some(rel) {
+        return (423, Vec::new(), Vec::new());
     }
     match request.method.as_str() {
         "PROPFIND" => propfind(shared, rel, request.header("depth") == Some("1")),
@@ -621,6 +634,7 @@ fn reason(status: u16) -> &'static str {
         404 => "Not Found",
         409 => "Conflict",
         412 => "Precondition Failed",
+        423 => "Locked",
         500 => "Internal Server Error",
         _ => "Other",
     }

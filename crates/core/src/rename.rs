@@ -87,6 +87,11 @@ pub trait Files: Sync {
     fn stayed(&self) -> bool {
         true
     }
+    /// Whether a rename or a removal failed on what may pass, as a link that broke off or a file
+    /// the server holds locked, so a later walk plays the journal back once more.
+    fn again(&self) -> bool {
+        false
+    }
 
     /// The names in the library's root that may be journals, with how long each has lain untouched.
     fn journals(&self, root: &Path) -> Vec<(String, Duration)>;

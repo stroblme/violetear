@@ -36,6 +36,8 @@ pub(crate) struct Moves<'a> {
     /// Set by an answer that never came or says too little, after which nothing more is asked, so
     /// no file is taken for gone that the server did not say is.
     lost: AtomicBool,
+    /// Set by a rename or the journal's end that the server refused, as of a locked file.
+    refused: AtomicBool,
 }
 
 impl<'a> Moves<'a> {
@@ -46,6 +48,7 @@ impl<'a> Moves<'a> {
             folders: Mutex::default(),
             gate: Mutex::default(),
             lost: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
         }
     }
 
@@ -86,6 +89,19 @@ impl<'a> Moves<'a> {
     fn lose(&self, e: Error) -> colibri_core::Error {
         self.lost.store(true, Ordering::Relaxed);
         to_core(e)
+    }
+
+    /// The core's error where `e` is an answer that refused what was asked, which leaves the files
+    /// as they were, and else as [`lose`](Self::lose) has it, as whether it was done the server did
+    /// not say.
+    fn refuse(&self, e: Error) -> colibri_core::Error {
+        match e {
+            Error::Core(e) => {
+                self.refused.store(true, Ordering::Relaxed);
+                e
+            }
+            e => self.lose(e),
+        }
     }
 
     /// Have the renames go by the journal at `path` as it was written, at `etag` where the server
@@ -183,13 +199,16 @@ impl Files for Moves<'_> {
                 lock(&self.folders).clear();
                 Err(e)
             }
-            // Whether it moved the server did not say.
-            Err(e) => Err(self.lose(e)),
+            Err(e) => Err(self.refuse(e)),
         }
     }
 
     fn stayed(&self) -> bool {
         self.linked().is_ok()
+    }
+
+    fn again(&self) -> bool {
+        !self.stayed() || self.refused.load(Ordering::Relaxed)
     }
 
     fn journals(&self, root: &Path) -> Vec<(String, Duration)> {
@@ -247,10 +266,6 @@ impl Files for Moves<'_> {
 
     fn remove(&self, journal: &Path) -> Result<()> {
         self.linked()?;
-        self.server.forget(&rel(journal)).map_err(|e| match e {
-            Error::Lost(_) => self.lose(e),
-            // Refused, which the next walk would be too.
-            e => to_core(e),
-        })
+        (self.server.forget(&rel(journal))).map_err(|e| self.refuse(e))
     }
 }

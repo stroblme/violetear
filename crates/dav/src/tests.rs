@@ -720,6 +720,20 @@ fn swapped(root: &Path) -> impl Fn() -> BTreeMap<String, String> {
     }
 }
 
+/// The plan that makes `moves`.
+fn planned(moves: &[(&str, &str)]) -> colibri_core::rename::Plan {
+    colibri_core::rename::Plan {
+        root: "".into(),
+        moves: (moves.iter())
+            .map(|(from, to)| colibri_core::rename::Move {
+                from: from.to_string(),
+                to: to.to_string(),
+            })
+            .collect(),
+        conflicts: Vec::new(),
+    }
+}
+
 /// A batch rename whose link breaks off at any of its writes, that one carried out or not, loses no
 /// file and overwrites none, and the next walk puts every file back or finds the run finished, on a
 /// Nextcloud and on a plain server.
@@ -813,16 +827,7 @@ fn a_rename_that_waits_for_a_taken_name_comes_to_rest_until_the_next_start() {
             ("p1.jpg", "q.jpg"),
             ("c.jpg", "d.jpg"),
         ];
-        let plan = colibri_core::rename::Plan {
-            root: "".into(),
-            moves: (moves.iter())
-                .map(|(from, to)| colibri_core::rename::Move {
-                    from: from.to_string(),
-                    to: to.to_string(),
-                })
-                .collect(),
-            conflicts: Vec::new(),
-        };
+        let plan = planned(&moves);
         // The journal, the write that asks for the `If`, p2 parked and the three straight on, after
         // which only p2 has yet to land.
         let taken: &[&str] = if cut {
@@ -866,6 +871,82 @@ fn a_rename_that_waits_for_a_taken_name_comes_to_rest_until_the_next_start() {
         library.walk().unwrap();
         assert_eq!(files(), before, "{nextcloud} {cut}");
     }
+}
+
+/// A run that meets a locked file puts the others back at once. Where one it had renamed is locked as
+/// the journal is played back, the others go home, that one waits in sight, and it is tried again
+/// ever more rarely until it goes home too.
+#[test]
+fn a_locked_file_waits_in_sight_and_is_tried_ever_more_rarely() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().join("library");
+    let files = swapped(&root);
+    let dav = Dav::start(&root, true);
+    let cache = scratch.path().join("cache");
+    let (library, events) =
+        DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+    wait(&events, |e| *e == Event::Walked);
+    let before = files();
+    let plan = library.rename_plan(&["p1.jpg", "p2.jpg", "c.jpg"].map(String::from), "p{seq}");
+    let plan = plan.unwrap();
+
+    dav.lock(Some("c.jpg"));
+    let refused = library.rename(&plan).unwrap_err().to_string();
+    assert!(refused.contains("423"), "{refused}");
+    assert_eq!(files(), before, "every file is back and no journal left");
+
+    // Cut before the last landing, with c.jpg renamed.
+    dav.lock(Some("p3.jpg"));
+    dav.sever(Some((8, false)));
+    library.rename(&plan).unwrap_err();
+    dav.sever(None);
+    library.walk().unwrap();
+    let mut now = files();
+    now.retain(|name, _| !colibri_core::rename::is_journal::<Moves>(name));
+    let mut waiting = before.clone();
+    let c = waiting.remove("c.jpg").unwrap();
+    waiting.insert("p3.jpg".to_string(), c);
+    assert_eq!(now, waiting);
+    dav.forget();
+    for _ in 0..20 {
+        library.walk().unwrap();
+    }
+    let mut tries = dav.requests();
+    tries.retain(|r| r.method == "MOVE");
+    assert!((2..=4).contains(&tries.len()), "{tries:?}");
+    dav.lock(None);
+    for _ in 0..20 {
+        library.walk().unwrap();
+    }
+    assert_eq!(files(), before);
+}
+
+/// Three photos that pass their names round, where the locked one holds the name that the next has
+/// to go home to, all come to lie in sight.
+#[test]
+fn a_locked_file_in_a_ring_of_names_hides_no_other() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().join("library");
+    let files = swapped(&root);
+    let dav = Dav::start(&root, true);
+    let cache = scratch.path().join("cache");
+    let (library, events) =
+        DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+    wait(&events, |e| *e == Event::Walked);
+    let plan = planned(&[
+        ("c.jpg", "p1.jpg"),
+        ("p1.jpg", "p2.jpg"),
+        ("p2.jpg", "c.jpg"),
+        ("p2.jpg.xmp", "c.jpg.xmp"),
+    ]);
+    // Before p2, the last of the three, lands.
+    dav.sever(Some((9, false)));
+    library.rename(&plan).unwrap_err();
+    dav.lock(Some("p2.jpg"));
+    dav.sever(None);
+    library.walk().unwrap();
+    let now: Vec<String> = files().into_keys().collect();
+    assert_eq!(now, ["c.jpg", "c.jpg.xmp", "p1.jpg", "p2.jpg"]);
 }
 
 /// A rename that ran shows in the index at once, where a rating finds the photo under its new name,
