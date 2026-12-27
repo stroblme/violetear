@@ -54,10 +54,12 @@ pub fn loupes(window: &Rc<Window>) {
         let order = listed(&win, &window, FOLDER, 14).await;
         window.open_loupe(1);
         let _ = WidgetExt::activate_action(&window.window, "win.split-right", None);
-        let why = "the loupe never split into a second one";
+        // With the keyboard, which comes on idle and makes its loupe the one the Edit pane edits.
+        let why = "the loupe never split into a second one with the keyboard";
         let (behind, beside) = soon(&win, 10, "loupes", why, || {
             let loupes = window.loupes.borrow();
-            Some((loupes.first()?.clone(), loupes.get(1)?.clone()))
+            let beside = loupes.get(1).filter(|l| l.page.has_focus())?;
+            Some((loupes.first()?.clone(), beside.clone()))
         })
         .await;
         beside.show(&order[2]);
