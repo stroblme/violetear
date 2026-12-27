@@ -322,8 +322,7 @@ fn valid(thumb: &Path, keys: &[(&str, String)]) -> bool {
     )
 }
 
-/// A PNG of `path` in sRGB no longer than `edge` either way, holding `keys` as tEXt chunks. A RAW
-/// whose embedded picture is too small for it is developed in its place where that gives no less.
+/// A PNG of `path` in sRGB no longer than `edge` either way, holding `keys` as tEXt chunks.
 fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
     if Kind::of(path) == Some(Kind::Video) {
         let why = format!(
@@ -332,17 +331,7 @@ fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
         );
         return Err(Error::Thumb(why));
     }
-    let shown = pixels(path, edge)?;
-    let longest = |(width, height): (u32, u32)| width.max(height);
-    // Too small is an embedded picture that would be filed at a smaller size than the one asked
-    // for, as each edge that asks for this one is larger than it, or that fits the smallest, as the
-    // 128 × 96 CHDK draws without a white balance. A larger one spares the development.
-    let embedded = Kind::of(path) == Some(Kind::Raw) && shown.developed.is_none();
-    let small = embedded && at(longest(shown.whole)) < at(edge).max(1);
-    let own = small.then(|| developed(path, edge).ok()).flatten();
-    let made = |picture: &Picture| longest(picture.rgba.dimensions());
-    let own = own.filter(|own| made(own) >= made(&shown));
-    encode(path, &own.unwrap_or(shown).rgba, keys)
+    encode(path, &pixels(path, edge)?.rgba, keys)
 }
 
 /// A PNG of `path`'s `rgba`, holding `keys` as tEXt chunks.
@@ -377,19 +366,28 @@ pub struct Picture {
 /// the file's own colours before they are converted.
 ///
 /// A RAW is its largest embedded picture, which stands in for its development in the loupe too.
-/// One that holds none rawler reads, as an ORF, is developed at half its size in its place, or
-/// whole for an `edge` of `u32::MAX`, and rendered as the loupe renders an untouched RAW.
+/// One that holds none rawler reads, as an ORF, or one too small for `edge` is developed at half
+/// its size in its place, or whole for an `edge` of `u32::MAX`, and rendered as the loupe renders
+/// an untouched RAW.
 pub fn pixels(path: &Path, edge: u32) -> Result<Picture> {
-    let source = match Kind::of(path) {
-        Some(Kind::Raw) => match raw::preview(path) {
-            Ok(Some(source)) => source,
-            // Damaged or of no kind rawler reads, which its development says best.
-            Ok(None) | Err(Error::Decode(_)) => return developed(path, edge),
-            Err(e) => return Err(e),
-        },
-        _ => decode::read(path)?,
+    if Kind::of(path) != Some(Kind::Raw) {
+        return of(decode::read(path)?, edge);
+    }
+    let shown = match raw::preview(path) {
+        Ok(Some(source)) => of(source, edge)?,
+        // Damaged or of no kind rawler reads, which its development says best.
+        Ok(None) | Err(Error::Decode(_)) => return developed(path, edge),
+        Err(e) => return Err(e),
     };
-    of(source, edge)
+    // Too small is a picture that would be filed at a smaller size than a thumbnail for `edge`, as
+    // each edge that asks for that one is larger than it, or that fits the smallest, as the
+    // 128 × 96 CHDK draws without a white balance. A larger one spares the development.
+    let longest = |(width, height): (u32, u32)| width.max(height);
+    let small = at(longest(shown.whole)) < at(edge).max(1);
+    let own = small.then(|| developed(path, edge).ok()).flatten();
+    // Unless that fails or comes out smaller still.
+    let made = |picture: &Picture| longest(picture.rgba.dimensions());
+    Ok(own.filter(|own| made(own) >= made(&shown)).unwrap_or(shown))
 }
 
 /// The preview a camera filed after the JPEG at `path`, upright in sRGB at its own size, which
@@ -722,6 +720,9 @@ mod tests {
         assert_eq!(chdk, [(128, false), (256, false), (300, false)]);
         let usable = held((160, 120), "IMG_0108.DNG");
         assert_eq!(usable, [(128, true), (160, true), (300, false)]);
+        // For every view, not only for a thumbnail.
+        let seen = pixels(&dir.path().join("IMG_0107.DNG"), 1616).unwrap();
+        assert_eq!((seen.whole, seen.developed.is_some()), ((600, 400), true));
 
         // One whose DNG says its picture is in Adobe RGB, in the place of its light's tag, shows it
         // as a JPEG of that profile.
