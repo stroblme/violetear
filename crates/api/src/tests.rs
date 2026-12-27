@@ -1,6 +1,7 @@
 //! A remote library in one process: the server's handler on pipes, as ssh carries it, and the
 //! bytes fetched by a local `sh` in place of ssh, on a generated library in a temp dir.
 
+use colibri_core::import::{self, Item, Scan};
 use colibri_core::testing::{generate, wait};
 use colibri_core::{Coming, Event, Flag, Gps, Label, Meta, Query, sidecar};
 
@@ -293,6 +294,121 @@ fn a_rename_stopped_on_the_host_is_put_back_as_its_server_opens() {
     assert_eq!(std::fs::read_to_string(root.join("a.jpg")).unwrap(), "a");
     drop(library);
     server.join().unwrap().unwrap();
+}
+
+/// An import lands each photo with its sidecars on the host under its name, in the mtime it had,
+/// and a second skips it. One stopped, cut short on its way or whose name or a sidecar's is taken
+/// leaves nothing there and what was there as it was, nor does a server that ends meanwhile.
+#[test]
+fn an_import_lands_whole_on_the_host_or_not_at_all() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let at = |rel: &str| scratch.path().join(rel);
+    let (root, card) = (at("library"), at("card"));
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&card).unwrap();
+    // Of a few chunks, so one can be stopped between them.
+    let bytes: Vec<u8> = (0..600_000u32).map(|i| (i / 7) as u8).collect();
+    std::fs::write(card.join("a.jpg"), &bytes).unwrap();
+    std::fs::write(card.join("a.jpg.xmp"), b"<x/>").unwrap();
+    std::fs::write(card.join("b.png"), b"b").unwrap();
+    let taken = std::time::SystemTime::UNIX_EPOCH
+        + std::time::Duration::from_nanos(1_750_000_000_123_456_789);
+    for name in ["a.jpg", "b.png"] {
+        let file = std::fs::File::options().write(true).open(card.join(name));
+        file.unwrap().set_modified(taken).unwrap();
+    }
+
+    let serve = || {
+        let (server_in, client_out) = std::io::pipe().unwrap();
+        let (client_in, server_out) = std::io::pipe().unwrap();
+        let (served, cache) = (root.clone(), at("cache"));
+        let server = std::thread::spawn(move || {
+            rpc::serve_with(&served, &cache, &cache, server_in, server_out, rpc::SILENCE)
+        });
+        (Box::new(client_out), Box::new(client_in), server)
+    };
+    let (client, input, server) = serve();
+    // While `cut` is there, a thousand bytes alone get through.
+    let cut = at("cut");
+    let through = format!(
+        "if [ -e {} ]; then {{ head -c 1000; cat > /dev/null; }} | eval \"$0\"; else eval \"$0\"; fi",
+        ssh::quote(&cut.to_string_lossy())
+    );
+    let shell = ["sh", "-c", &through].map(String::from).to_vec();
+    let copies = Cache::open(at("remote"), transfer::LIMIT).unwrap();
+    let (library, _events) =
+        RemoteLibrary::over(client, input, None, shell, copies, "lost".to_string()).unwrap();
+
+    let template = "{year}/{name}";
+    let scan = Scan::read(&card).unwrap();
+    let plan = || {
+        let there = library
+            .import_list(&scan.folders(template).unwrap())
+            .unwrap();
+        scan.plan_elsewhere(template, there).unwrap()
+    };
+    let first = plan();
+    let send = |item: &Item, copied: &mut dyn FnMut(u64) -> bool| {
+        library.import(item, copied).map_err(crate::to_core)
+    };
+    let told = std::sync::atomic::AtomicU64::new(0);
+    let told_of = |done, _| _ = told.fetch_max(done, std::sync::atomic::Ordering::Relaxed);
+    let report = import::run_by(&first, send, told_of, &false.into());
+    assert_eq!((report.copied, report.failed.len()), (2, 0));
+    assert_eq!(told.into_inner(), first.bytes, "the sidecar is left out");
+    let year = root.join("2025");
+    let held = || {
+        let mut names: Vec<String> = (std::fs::read_dir(&year).unwrap())
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    };
+    assert_eq!(held(), ["a.jpg", "a.jpg.xmp", "b.png"]);
+    assert_eq!(std::fs::read(year.join("a.jpg")).unwrap(), bytes);
+    assert_eq!(std::fs::read(year.join("a.jpg.xmp")).unwrap(), b"<x/>");
+    let mtime = std::fs::metadata(year.join("a.jpg")).unwrap().modified();
+    assert_eq!(mtime.unwrap(), taken);
+    let second = plan();
+    assert_eq!((second.copies + second.suffixed, second.duplicates), (0, 2));
+
+    // A name taken since the plan.
+    let photo = first.files.iter().find(|i| i.sidecar.is_some()).unwrap();
+    std::fs::write(year.join("a.jpg"), b"another").unwrap();
+    let refused = |copied: &mut dyn FnMut(u64) -> bool| library.import(photo, copied).unwrap_err();
+    let exists =
+        |why: crate::Error| matches!(why, crate::Error::Core(colibri_core::Error::Exists(_)));
+    std::fs::remove_file(year.join("a.jpg.xmp")).unwrap();
+    assert!(exists(refused(&mut |_| true)));
+    assert_eq!(std::fs::read(year.join("a.jpg")).unwrap(), b"another");
+    assert_eq!(held(), ["a.jpg", "b.png"], "its sidecar went again");
+    std::fs::remove_file(year.join("a.jpg")).unwrap();
+    std::fs::write(year.join("a.jpg.xmp"), b"kept").unwrap();
+    assert!(exists(refused(&mut |_| true)));
+    assert_eq!(held(), ["a.jpg.xmp", "b.png"]);
+    assert_eq!(std::fs::read(year.join("a.jpg.xmp")).unwrap(), b"kept");
+    std::fs::remove_file(year.join("a.jpg.xmp")).unwrap();
+
+    let stopped = refused(&mut |_| false);
+    assert_eq!(stopped, colibri_core::Error::Cancelled.into());
+    std::fs::write(&cut, b"").unwrap();
+    let short = refused(&mut |_| true).to_string();
+    assert!(short.ends_with("1000 of 600004 bytes arrived"), "{short}");
+    assert_eq!(held(), ["b.png"]);
+    drop(library);
+    server.join().unwrap().unwrap();
+
+    let (client, input, server) = serve();
+    let (events, _heard) = std::sync::mpsc::channel();
+    let client = rpc::Client::new(client, input, events, String::new());
+    let call =
+        |rel: &str| client.call::<std::path::PathBuf>("import_open", serde_json::json!([rel]));
+    let arriving = call("2025/a.jpg").unwrap();
+    assert!(arriving.exists() && held().len() == 2);
+    assert!(call("../a.jpg").is_err());
+    client.close();
+    server.join().unwrap().unwrap();
+    assert_eq!(held(), ["b.png"]);
 }
 
 /// A server that cannot open its library says why in the answer to the window's `hello`.

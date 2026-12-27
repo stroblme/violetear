@@ -184,6 +184,14 @@ pub fn check(path: &Path, expected: Etag) -> Result<()> {
     unchanged(&canonical, path, expected)
 }
 
+/// An empty temp file of a save's in the folder `parent`, made where it is missing, for another
+/// process to fill. It goes as it drops, or as a day-old leftover where this process is killed.
+pub fn empty_in(parent: &Path) -> Result<tempfile::TempPath> {
+    std::fs::create_dir_all(parent).map_err(|e| Error::io(parent.display(), e))?;
+    let temp = temp_file(parent, None).map_err(|e| Error::io(parent.display(), e))?;
+    Ok(temp.into_temp_path())
+}
+
 /// Remove the file at `path`, refusing with [`Error::ChangedOnDisk`] if it changed since
 /// `expected`, so a file another tool wrote meanwhile stays.
 pub fn remove(path: &Path, expected: Etag) -> Result<()> {
@@ -258,7 +266,7 @@ pub fn copy_new(from: &Path, to: &Path, mut copied: impl FnMut(u64) -> bool) -> 
 /// Rename the temp file `temp` to `to` unless something holds `to`, refusing a taken name as
 /// [`Error::Exists`] and naming `to` in any other error, since the temp file's name means nothing
 /// to whoever reads it. A temp file that does not land is removed as it drops.
-fn land(temp: tempfile::TempPath, to: &Path) -> Result<()> {
+pub(crate) fn land(temp: tempfile::TempPath, to: &Path) -> Result<()> {
     rename_noreplace(&temp, to).map_err(|e| match e.kind() {
         io::ErrorKind::AlreadyExists => Error::Exists(to.display().to_string()),
         _ => Error::io(to.display(), e),

@@ -407,6 +407,14 @@ impl Default for Listings<'_> {
     }
 }
 
+impl Listings<'_> {
+    /// Folders of another machine as they were `listed`, which holds each one asked for, as any
+    /// other would be looked for here.
+    pub(crate) fn of(listed: HashMap<PathBuf, HashMap<String, u64>>) -> Self {
+        Listings(&Disk, listed)
+    }
+}
+
 impl<F: Files> Listings<'_, F> {
     pub(crate) fn listing(&mut self, dir: &Path) -> Result<&HashMap<String, u64>> {
         if !self.1.contains_key(dir) {

@@ -280,7 +280,7 @@ impl Cache {
     }
 
     /// Wait for a turn among the [`SESSIONS`], which the guard gives back as it drops.
-    fn session(&self) -> Turn<'_> {
+    pub(crate) fn session(&self) -> Turn<'_> {
         let mut running = locked(&self.sessions);
         while *running >= SESSIONS {
             running = self
@@ -293,7 +293,7 @@ impl Cache {
     }
 }
 
-struct Turn<'a>(&'a Cache);
+pub(crate) struct Turn<'a>(&'a Cache);
 
 impl Drop for Turn<'_> {
     fn drop(&mut self) {

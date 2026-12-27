@@ -19,8 +19,8 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use colibri_core::fs::Etag;
-use colibri_core::{Coming, Event, Gps, Library, paths, rename, thumb, trash};
+use colibri_core::fs::{self, Etag};
+use colibri_core::{Coming, Event, Gps, Library, import, paths, rename, thumb, trash};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -400,6 +400,8 @@ struct Host {
     library: Library,
     /// The freedesktop thumbnail cache the thumbnails go into.
     thumbs: PathBuf,
+    /// The hidden files an import's photos are on their way into, which go with the server.
+    arriving: Mutex<HashMap<PathBuf, tempfile::TempPath>>,
 }
 
 impl Host {
@@ -419,7 +421,7 @@ impl Host {
 /// (`colibri-cli serve`), with its index in colibri's cache and its thumbnails in the freedesktop
 /// cache, as a library opened on the host itself keeps them. It writes nothing into the library
 /// but the sidecars `set_meta` and `edit_meta` ask for, the photos `delete` deletes with their
-/// sidecars and the names a rename gives them, and logs to stderr only.
+/// sidecars, the names a rename gives them and the photos an import sends, and logs to stderr only.
 pub fn serve(
     root: &Path,
     input: impl Read + Send + 'static,
@@ -469,6 +471,7 @@ pub(crate) fn serve_with(
         root,
         library,
         thumbs: thumbs.to_path_buf(),
+        arriving: Mutex::default(),
     });
 
     // One writer takes every line out, so answers and events never interleave.
@@ -535,6 +538,7 @@ pub(crate) fn serve_with(
             // write, so the process ends around them and never waits on a full pipe.
             Err(RecvTimeoutError::Timeout) => {
                 tracing::info!("nothing from the window in {silence:?}, so the server ends");
+                locked(&host.arriving).clear();
                 return Ok(());
             }
         };
@@ -755,6 +759,43 @@ fn dispatch(
                 .map(|(rel, gone)| (rel, gone.map_err(Error::from)))
                 .collect();
             ok(Ok(done))
+        }
+        "import_list" => {
+            let mut there = Vec::new();
+            for folder in &arg::<Vec<String>>(p, 0)? {
+                if !folder.is_empty() {
+                    host.inside(folder)?;
+                }
+                there.extend(import::listed(library, folder)?);
+            }
+            ok(Ok(there))
+        }
+        // The photo's bytes come by a `cat` into the file answered, which `import_land` then lands,
+        // or lets go of where they never came whole.
+        "import_open" => {
+            let photo = host.inside(&arg::<String>(p, 0)?)?;
+            // Its folders would else be made afresh under the mount point of a drive since gone.
+            if !host.root.is_dir() {
+                return Err(colibri_core::Error::NotFound(host.root.display().to_string()).into());
+            }
+            let temp = fs::empty_in(photo.parent().unwrap_or(&host.root))?;
+            let path = temp.to_path_buf();
+            locked(&host.arriving).insert(path.clone(), temp);
+            ok(Ok(path))
+        }
+        "import_land" => {
+            let path: PathBuf = arg(p, 0)?;
+            let temp = locked(&host.arriving).remove(&path);
+            let temp = temp.ok_or_else(|| {
+                Error::Protocol(format!("{} is no photo on its way", path.display()))
+            })?;
+            let Some(sent) = arg::<Option<import::Sent>>(p, 1)? else {
+                return ok(Ok(()));
+            };
+            for rel in std::iter::once(&sent.rel).chain(sent.sidecars.iter().map(|(rel, _)| rel)) {
+                host.inside(rel)?;
+            }
+            ok(busy(part, || import::land_sent(&host.root, temp, &sent)))
         }
         "read" => {
             let path = host.inside(&arg::<String>(p, 0)?)?;

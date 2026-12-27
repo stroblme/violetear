@@ -4,8 +4,8 @@
 //! The host indexes the library, watches it and makes its thumbnails, and its sidecars and files
 //! stay the truth there. A thumbnail or a photo's bytes come by `cat` over the master into the
 //! local cache (`transfer`), keyed by the etag the host answered, so the second time costs one
-//! round trip. Import, which copies photos onto this machine, and export, which writes them here,
-//! are not offered.
+//! round trip. An import's photos go the other way by `cat` into a hidden file the host makes in
+//! each one's folder and lands once it is there whole.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -14,6 +14,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
 use colibri_core::fs::Etag;
+use colibri_core::import::{Item, Sent, There};
 use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
 use colibri_core::rename::{Plan, Report};
@@ -279,6 +280,59 @@ impl RemoteLibrary {
     /// the library. Answers the report whose plan runs them back.
     pub fn rename(&self, plan: &Plan) -> Result<Report> {
         self.client.call("rename_run", json!([plan.moves]))
+    }
+
+    /// The files in `folders` on the host, as an import's plan looks at them
+    /// (`import::Scan::plan_elsewhere`).
+    pub fn import_list(&self, folders: &[String]) -> Result<Vec<There>> {
+        self.client.call("import_list", json!([folders]))
+    }
+
+    /// Send the photo `item` copies and its sidecars to the host, which lands them where nothing
+    /// holds their names once they are there whole, telling `copied` the photo's bytes as they go,
+    /// which stops it by answering `false`.
+    pub fn import(&self, item: &Item, copied: &mut dyn FnMut(u64) -> bool) -> Result<()> {
+        let failed = |e| Error::from(colibri_core::Error::io(item.source.display(), e));
+        let rel = |path: &Path| path.to_string_lossy().into_owned();
+        let photo = std::fs::File::open(&item.source).map_err(failed)?;
+        let etag = Etag::from_meta(&photo.metadata().map_err(failed)?);
+        let (mut sidecars, mut behind) = (Vec::new(), Vec::new());
+        for (from, to) in item.sidecars() {
+            let bytes = std::fs::read(from).map_err(failed)?;
+            sidecars.push((rel(&to), bytes.len() as u64));
+            behind.extend(bytes);
+        }
+        let sent = Sent {
+            rel: rel(&item.dest),
+            size: etag.size,
+            mtime_ns: etag.mtime_ns,
+            sidecars,
+        };
+        let _turn = self.cache.session();
+        let arriving: PathBuf = self.client.call("import_open", json!([sent.rel]))?;
+        let mut argv = self.shell.clone();
+        // Appended to, since a shell may refuse to write over the file the host made.
+        argv.push(format!(
+            "cat >> {}",
+            ssh::quote(&arriving.to_string_lossy())
+        ));
+        let mut left = etag.size;
+        let crossed = ssh::send(
+            &argv,
+            &mut photo.take(etag.size).chain(&behind[..]),
+            &mut |n| {
+                let n = n.min(left);
+                left -= n;
+                copied(n)
+            },
+        );
+        let whole = crossed.is_ok().then_some(sent);
+        let landed = self.client.call("import_land", json!([arriving, whole]));
+        match (crossed, landed) {
+            // A link that broke off fails the `cat` first, with less to say.
+            (Err(_), Err(lost @ Error::Lost(_))) => Err(lost),
+            (crossed, landed) => crossed.and(landed),
+        }
     }
 
     /// Delete the photos at `rels` on the host for good, each with its sidecars, since the host's

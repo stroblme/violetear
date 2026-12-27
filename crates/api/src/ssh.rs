@@ -6,7 +6,7 @@
 //! machine uploaded to its cache by content hash where it is missing. Every one-shot command then
 //! runs in BatchMode over that master, so none of them waits on a prompt nobody sees.
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -554,19 +554,27 @@ fn upload(
     let total = bytes.len();
     let size = build.bytes.len() as u64;
     let argv = run(url, ctl, &install_server_cmd(hash, size, archive.is_some()));
-    send(&argv, bytes, &|done| {
+    let mut done = 0;
+    send(&argv, &mut &bytes[..], &mut |n| {
+        done += n as usize;
         say(
             &format!("Uploading the server ({} / {} MB)", mb(done), mb(total)),
             Some(done as f64 / total as f64),
-        )
+        );
+        true
     })
     .map_err(|e| Error::Remote(format!("cannot install the server: {e}")))
 }
 
-/// Run `argv` with `bytes` on its stdin a chunk at a time, telling `progress` how many went, and
-/// fail with what it said on stderr, since a refusal leaves only a broken pipe to write into.
-fn send(argv: &[String], bytes: &[u8], progress: &dyn Fn(usize)) -> Result<()> {
-    const CHUNK: usize = 256 * 1024;
+/// Run `argv` with what `from` reads on its stdin, telling `sent` the bytes of each chunk, which
+/// ends it as cancelled by answering `false`, and fail with what it said on stderr, since a refusal
+/// leaves only a broken pipe to write into.
+pub(crate) fn send(
+    argv: &[String],
+    from: &mut dyn Read,
+    sent: &mut dyn FnMut(u64) -> bool,
+) -> Result<()> {
+    const CHUNK: u64 = 256 * 1024;
     let mut child = command(argv)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
@@ -576,16 +584,27 @@ fn send(argv: &[String], bytes: &[u8], progress: &dyn Fn(usize)) -> Result<()> {
     // Dropped at the end of the block, which closes the pipe, so the host's `cat` ends there.
     let written = (|| {
         let mut stdin = child.stdin.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
-        for (n, chunk) in bytes.chunks(CHUNK).enumerate() {
-            stdin.write_all(chunk)?;
-            progress((n * CHUNK + chunk.len()).min(bytes.len()));
+        let mut chunk = Vec::new();
+        loop {
+            chunk.clear();
+            let n = (&mut *from).take(CHUNK).read_to_end(&mut chunk)?;
+            if n == 0 {
+                return std::io::Result::Ok(true);
+            }
+            stdin.write_all(&chunk)?;
+            if !sent(n as u64) {
+                return Ok(false);
+            }
         }
-        std::io::Result::Ok(())
     })();
+    if matches!(written, Ok(false)) {
+        let _ = child.kill();
+    }
     let out = child.wait_with_output().map_err(no_ssh)?;
     let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
     match (written, out.status.success()) {
-        (Ok(()), true) => Ok(()),
+        (Ok(false), _) => Err(colibri_core::Error::Cancelled.into()),
+        (Ok(true), true) => Ok(()),
         (Err(e), _) if said.is_empty() => Err(Error::Remote(e.to_string())),
         _ => Err(Error::Remote(said)),
     }
@@ -711,14 +730,23 @@ mod tests {
             .map(String::from)
         };
         let binary = vec![7u8; 600_000];
-        send(&sh("0123456789abcdef", 600_000, false), &binary, &|_| ()).unwrap();
+        send(
+            &sh("0123456789abcdef", 600_000, false),
+            &mut &binary[..],
+            &mut |_| true,
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read(dir.join(server_name("0123456789abcdef"))).unwrap(),
             binary
         );
         assert!(!dir.join(server_name("0000000000000000")).exists());
 
-        let short = send(&sh("fedcba9876543210", 600_001, false), &binary, &|_| ());
+        let short = send(
+            &sh("fedcba9876543210", 600_001, false),
+            &mut &binary[..],
+            &mut |_| true,
+        );
         assert_eq!(short, Err(Error::Remote("the upload was cut short".into())));
         assert!(!dir.join(server_name("fedcba9876543210")).exists());
 
@@ -730,15 +758,20 @@ mod tests {
             .output()
             .unwrap()
             .stdout;
-        send(&sh("1111111111111111", 600_000, true), &packed, &|_| ()).unwrap();
+        send(
+            &sh("1111111111111111", 600_000, true),
+            &mut &packed[..],
+            &mut |_| true,
+        )
+        .unwrap();
         assert_eq!(
             std::fs::read(dir.join(server_name("1111111111111111"))).unwrap(),
             binary
         );
         let cut = send(
             &sh("2222222222222222", 600_000, true),
-            &packed[..packed.len() - 8],
-            &|_| (),
+            &mut &packed[..packed.len() - 8],
+            &mut |_| true,
         );
         assert!(cut.is_err());
         assert!(!dir.join(server_name("2222222222222222")).exists());

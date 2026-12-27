@@ -4,16 +4,20 @@
 //! On a card the source is the mount's `DCIM`, and a camera is the folder gvfs mounts it at through
 //! gphoto2. The library's watcher sees the copies land, so nothing here tells the index.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::Cursor;
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use chrono::NaiveDateTime;
+use serde::{Deserialize, Serialize};
 
 use crate::fs::Etag;
-use crate::photo::{Exif, Kind};
+use crate::photo::{Exif, Kind, Photo};
 use crate::rename::{Fields, Group, Listings, Template, ext, groups, move_back, stem};
-use crate::{Error, Result, exif, sidecar};
+use crate::{Error, Library, Query, Result, exif, sidecar};
 
 /// How many photos a run copies at once. Cameras and cards are bound by their I/O, so a few copies
 /// in flight overlap one file's transfer with another's fsync and rename, while more would only
@@ -60,7 +64,7 @@ pub struct Item {
 
 impl Item {
     /// Each sidecar the photo carries with where it goes.
-    fn sidecars(&self) -> Vec<(&Path, PathBuf)> {
+    pub fn sidecars(&self) -> Vec<(&Path, PathBuf)> {
         let ours = (self.sidecar.iter()).map(|xmp| (xmp.as_path(), sidecar::path_for(&self.dest)));
         let lightroom = (self.lightroom.iter()).map(|xmp| {
             let ext = xmp.extension().unwrap_or_default();
@@ -101,6 +105,59 @@ pub struct Report {
 /// as [`Scan::plan`] does.
 pub fn plan(source: &Path, library: &Path, template: &str) -> Result<Plan> {
     Scan::read(source)?.plan(library, template)
+}
+
+/// A file in a folder of a library elsewhere, as [`Scan::plan_elsewhere`] looks at it.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct There {
+    /// Its path from the library's root.
+    pub rel: String,
+    pub size: u64,
+    pub mtime_ns: i64,
+    /// A photo's capture time and camera, where the index there has read them of the file as it
+    /// is.
+    shot: Option<(NaiveDateTime, String)>,
+}
+
+impl There {
+    /// The file at `rel` as a listing has it, `row` being the index's of the photo there.
+    pub fn new(rel: String, size: u64, mtime_ns: i64, row: Option<&Photo>) -> There {
+        let row = row.filter(|row| (row.size, row.mtime_ns) == (size, mtime_ns));
+        let shot = row.and_then(|row| Some((row.exif.taken?, row.exif.model.clone())));
+        There {
+            rel,
+            size,
+            mtime_ns,
+            shot,
+        }
+    }
+}
+
+/// The files in the folder `folder` of `library`, as the plan of an import from another machine
+/// looks at them, none for one not made yet.
+pub fn listed(library: &Library, folder: &str) -> Result<Vec<There>> {
+    let rows = library.photos(folder, &Query::default())?;
+    let rows: HashMap<&str, &Photo> = rows.iter().map(|row| (row.rel.as_str(), row)).collect();
+    let dir = library.root().join(folder);
+    let failed = |e| Error::io(dir.display(), e);
+    let entries = match std::fs::read_dir(&dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.map_err(failed)?,
+    };
+    let mut there = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(failed)?;
+        // One gone since the listing is not there to collide with.
+        let Ok(meta) = entry.metadata() else { continue };
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let rel = match folder {
+            "" => name,
+            folder => format!("{folder}/{name}"),
+        };
+        let (etag, row) = (Etag::from_meta(&meta), rows.get(rel.as_str()).copied());
+        there.push(There::new(rel, etag.size, etag.mtime_ns, row));
+    }
+    Ok(there)
 }
 
 /// The photos of a source, grouped with their partners in capture order with what a template
@@ -148,9 +205,54 @@ impl Scan {
     /// destination held by another file, by its name or its sidecars', or whose stem another photo
     /// holds or the plan gives another, takes the first suffix that frees every partner's.
     pub fn plan(&self, library: &Path, template: &str) -> Result<Plan> {
+        let folders = Folders::new(&self.hashes);
+        self.plan_in(library, &Template::parse(template)?, folders)
+    }
+
+    /// The folders `template` files the photos in, for the library elsewhere that
+    /// [`plan_elsewhere`](Self::plan_elsewhere) plans into to list.
+    pub fn folders(&self, template: &str) -> Result<Vec<String>> {
         let template = Template::parse(template)?;
+        let mut folders = BTreeSet::new();
+        for group in &self.groups {
+            for file in &group.files {
+                let rel = template.render(&group.fields, &ext(file), 0)?;
+                folders.insert(rel.rsplit_once('/').map_or("", |(dir, _)| dir).to_string());
+            }
+        }
+        Ok(folders.into_iter().collect())
+    }
+
+    /// [`plan`](Self::plan) into a library elsewhere, whose [`folders`](Self::folders) for
+    /// `template` hold `there`, each destination a path from its root.
+    ///
+    /// No photo there is read, so one is a duplicate only where the file under its own name has
+    /// its size and its capture time and camera, or its mtime, which an import keeps. Any other is
+    /// copied, since a double is better than a lost photo.
+    pub fn plan_elsewhere(&self, template: &str, there: Vec<There>) -> Result<Plan> {
+        let mut listed: HashMap<PathBuf, HashMap<String, u64>> = (self.folders(template)?)
+            .into_iter()
+            .map(|dir| (dir.into(), HashMap::new()))
+            .collect();
+        let mut held = HashMap::new();
+        for file in there {
+            let path = PathBuf::from(&file.rel);
+            if let (Some(dir), Some(name)) = (path.parent(), path.file_name()) {
+                let names = listed.entry(dir.to_path_buf()).or_default();
+                names.insert(name.to_string_lossy().into_owned(), file.size);
+            }
+            held.insert(path, file);
+        }
+        let folders = Folders {
+            listed: Listings::of(listed),
+            there: Some(held),
+            ..Folders::new(&self.hashes)
+        };
+        self.plan_in(Path::new(""), &Template::parse(template)?, folders)
+    }
+
+    fn plan_in(&self, library: &Path, template: &Template, mut folders: Folders) -> Result<Plan> {
         let sizes = &self.sizes;
-        let mut folders = Folders::new(&self.hashes);
         let mut plan = Plan {
             library: library.to_path_buf(),
             ..Plan::default()
@@ -164,7 +266,7 @@ impl Scan {
                 let dests = (group.files.iter())
                     .map(|f| Ok(library.join(template.render(&group.fields, &ext(f), suffix)?)))
                     .collect::<Result<Vec<_>>>()?;
-                if folders.fit(&group.files, &dests, sizes)? {
+                if folders.fit(group, &dests, sizes)? {
                     break dests;
                 }
                 suffix += 1;
@@ -173,7 +275,9 @@ impl Scan {
             // elsewhere in the source, as from two of a card's folders.
             let mut held = Vec::new();
             for (i, (file, dest)) in group.files.iter().zip(&dests).enumerate() {
-                let same = |folders: &Folders, there: &Path| folders.same(file, there);
+                let same = |folders: &Folders, there: &Path| {
+                    folders.holds(file, there, dest, &group.fields)
+                };
                 let found = match folders.copy_of(sizes[file], dest, same)? {
                     Some(found) => Some(found),
                     None => (copies.get(&key(i)).into_iter().flatten())
@@ -192,6 +296,7 @@ impl Scan {
                 let (action, dest) = match held {
                     Some(held) => {
                         plan.duplicates += 1;
+                        (folders.stands.entry(held.clone())).or_insert_with(|| file.clone());
                         (Action::Duplicate, held)
                     }
                     None if suffix > 0 => {
@@ -246,6 +351,18 @@ pub fn run(
     if !plan.library.is_dir() {
         return Err(Error::NotFound(plan.library.display().to_string()));
     }
+    let copy = |item: &Item, copied: &mut dyn FnMut(u64) -> bool| copy(item, opts, copied);
+    Ok(run_by(plan, copy, progress, cancel))
+}
+
+/// [`run`] of a plan whose photos `copy` copies, as one that sends them to a library elsewhere
+/// does, telling the bytes of each chunk as [`crate::fs::copy_new`] tells them.
+pub fn run_by(
+    plan: &Plan,
+    copy: impl Fn(&Item, &mut dyn FnMut(u64) -> bool) -> Result<()> + Sync,
+    progress: impl Fn(u64, u64) + Sync,
+    cancel: &AtomicBool,
+) -> Report {
     let work: Vec<&Item> = (plan.files.iter())
         .filter(|item| item.action != Action::Duplicate)
         .collect();
@@ -262,7 +379,7 @@ pub fn run(
                         break;
                     };
                     let mut done = 0;
-                    let landed = copy(item, opts, |n| {
+                    let landed = copy(item, &mut |n| {
                         done += n;
                         add(n);
                         !cancel.load(Ordering::Relaxed)
@@ -284,11 +401,65 @@ pub fn run(
     let failed = failed.into_inner().unwrap_or_else(PoisonError::into_inner);
     let failed: Vec<_> = failed.into_values().collect();
     let copied = copied.into_inner();
-    Ok(Report {
+    Report {
         cancelled: copied + failed.len() < work.len(),
         copied,
         failed,
-    })
+    }
+}
+
+/// A photo sent into a library from another machine, in one file with its sidecars' bytes behind
+/// its own.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Sent {
+    /// Where the photo goes, from the library's root.
+    pub rel: String,
+    pub size: u64,
+    pub mtime_ns: i64,
+    /// Where each sidecar goes, and its size.
+    pub sidecars: Vec<(String, u64)>,
+}
+
+/// Land in `library` what `temp`, a temp file in the photo's folder ([`crate::fs::empty_in`]),
+/// holds of `sent`, each file under its name where nothing holds it, the photo last, so one that
+/// is there has its sidecars. One that arrived short or finds a name taken leaves nothing.
+pub fn land_sent(library: &Path, temp: tempfile::TempPath, sent: &Sent) -> Result<()> {
+    let to = library.join(&sent.rel);
+    let failed = |e| Error::io(to.display(), e);
+    let mut file = (std::fs::File::options().read(true).write(true))
+        .open(&temp)
+        .map_err(failed)?;
+    let whole = sent.size + sent.sidecars.iter().map(|(_, size)| size).sum::<u64>();
+    let arrived = file.metadata().map_err(failed)?.len();
+    if arrived != whole {
+        let why = format!("{}: {arrived} of {whole} bytes arrived", to.display());
+        return Err(Error::Io(why));
+    }
+    file.seek(SeekFrom::Start(sent.size)).map_err(failed)?;
+    let mut sidecars = Vec::new();
+    for (rel, size) in &sent.sidecars {
+        let mut bytes = Vec::new();
+        (Read::by_ref(&mut file).take(*size).read_to_end(&mut bytes)).map_err(failed)?;
+        let path = library.join(rel);
+        sidecars.push((crate::fs::stage_new(&path, &bytes)?, path));
+    }
+    file.set_len(sent.size).map_err(failed)?;
+    let mtime = SystemTime::UNIX_EPOCH + Duration::from_nanos(sent.mtime_ns.max(0) as u64);
+    file.set_modified(mtime).map_err(failed)?;
+    file.sync_all().map_err(failed)?;
+    let mut landed = Vec::new();
+    let done = (sidecars.into_iter())
+        .try_for_each(|(staged, path)| {
+            landed.push((staged.land()?, path));
+            Ok(())
+        })
+        .and_then(|()| crate::fs::land(temp, &to));
+    if done.is_err() {
+        for (etag, path) in landed {
+            let _ = crate::fs::remove(&path, etag);
+        }
+    }
+    done
 }
 
 /// Moves the file at a path to the Trash and answers whether it went, which the desktop's GIO does
@@ -870,6 +1041,10 @@ struct Folders<'a> {
     stems: HashSet<PathBuf>,
     /// The scan's hashes, which outlive the plan.
     hashes: &'a Mutex<Hashes>,
+    /// The files of a library elsewhere by their paths, `None` for one here, whose files are read.
+    there: Option<HashMap<PathBuf, There>>,
+    /// The photo of the source each of the plan's duplicates stands for, by where it lies.
+    stands: HashMap<PathBuf, PathBuf>,
 }
 
 impl<'a> Folders<'a> {
@@ -879,22 +1054,24 @@ impl<'a> Folders<'a> {
             claimed: HashSet::new(),
             stems: HashSet::new(),
             hashes,
+            there: None,
+            stands: HashMap::new(),
         }
     }
 
-    /// Whether each of `files` can go to its destination in `dests`, which it can where nothing
+    /// Whether each file of `group` can go to its destination in `dests`, which it can where nothing
     /// holds the name or its sidecars', a RAW's Lightroom one included, and no photo but those at
     /// `dests` or of another copy holds its stem, or where the name holds a file of the same
     /// content.
     fn fit(
         &mut self,
-        files: &[PathBuf],
+        group: &Group,
         dests: &[PathBuf],
         sizes: &HashMap<PathBuf, u64>,
     ) -> Result<bool> {
-        for (file, dest) in files.iter().zip(dests) {
+        for (file, dest) in group.files.iter().zip(dests) {
             let fits = match self.listed.size_at(dest)? {
-                Some(size) => size == sizes[file] && self.same(file, dest)?,
+                Some(size) => size == sizes[file] && self.holds(file, dest, dest, &group.fields)?,
                 None => {
                     !self.stems.contains(&dest.with_extension(""))
                         && name_free(&mut self.listed, dest, dests, &self.claimed)?
@@ -930,6 +1107,31 @@ impl<'a> Folders<'a> {
         Ok(None)
     }
 
+    /// Whether `held`, a file of the size of `file` in the folder of its destination `dest`, is the
+    /// same photo: by its content here, and elsewhere by what is known of the one at `dest`, which
+    /// stands for one photo of the source and its twins, never for the next shot of a burst.
+    // ponytail: under a template without {name} a shot of the same second and size still passes for
+    // one that arrived and has left the card since. The fraction of the second would tell them
+    // apart once an index keeps it.
+    fn holds(&self, file: &Path, held: &Path, dest: &Path, fields: &Fields) -> Result<bool> {
+        let Some(there) = &self.there else {
+            return self.same(file, held);
+        };
+        let Some(there) = there.get(held).filter(|_| held == dest) else {
+            return Ok(false);
+        };
+        if let Some(twin) = self.stands.get(held) {
+            return self.same(file, twin);
+        }
+        // A server may keep whole seconds alone.
+        let second = |mtime_ns: i64| mtime_ns.div_euclid(1_000_000_000);
+        let shot = |(taken, camera): &(NaiveDateTime, String)| {
+            (*taken, camera) == (fields.taken, &fields.camera)
+        };
+        Ok(there.shot.as_ref().is_some_and(shot)
+            || second(there.mtime_ns) == second(Etag::of(file)?.mtime_ns))
+    }
+
     /// Whether `held` has the content of `file`, which a folder or a file that does not read has
     /// not. Their heads are compared first, so the shots of a burst of uncompressed RAWs, of one
     /// size and second, are told apart without being read whole.
@@ -958,7 +1160,6 @@ impl<'a> Folders<'a> {
         let hash = match whole {
             true => crate::similar::content(path)?,
             false => {
-                use std::io::Read as _;
                 let mut head = Vec::new();
                 let file = std::fs::File::open(path).map_err(|e| Error::io(path.display(), e))?;
                 (file.take(HEAD).read_to_end(&mut head))
@@ -974,8 +1175,7 @@ impl<'a> Folders<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::{NaiveDateTime, TimeZone as _};
-    use std::time::SystemTime;
+    use chrono::TimeZone as _;
 
     /// `text`, a local time as `2025-08-03 08:00:00`, as a file's mtime.
     fn at(text: &str) -> SystemTime {
@@ -1027,6 +1227,126 @@ mod tests {
     }
 
     const TEMPLATE: &str = "{year}/{year}-{month}-{day}/{name}";
+
+    /// The files under `library`'s day folder as a server lists them, with `row`'s rows.
+    fn listed(library: &Path, row: impl Fn(&Path) -> Option<Photo>) -> Vec<There> {
+        let day = library.join("2025/2025-08-03");
+        (std::fs::read_dir(day).unwrap())
+            .map(|entry| {
+                let path = entry.unwrap().path();
+                let etag = Etag::of(&path).unwrap();
+                let rel = path.strip_prefix(library).unwrap().display().to_string();
+                There::new(rel, etag.size, etag.mtime_ns, row(&path).as_ref())
+            })
+            .collect()
+    }
+
+    /// Elsewhere a photo is a duplicate where one lies under its name in its size and mtime, or in
+    /// its capture time once the index read it, and one held under another name is copied.
+    #[test]
+    fn a_plan_elsewhere_goes_by_the_listing_and_a_second_skips_what_arrived() {
+        let (_tmp, dcim, library, day) = card();
+        let scan = Scan::read(&dcim).unwrap();
+        assert_eq!(scan.folders(TEMPLATE).unwrap(), ["2025/2025-08-03"]);
+        let plan = |row: &dyn Fn(&Path) -> Option<Photo>| {
+            scan.plan_elsewhere(TEMPLATE, listed(&library, row))
+                .unwrap()
+        };
+        let first = plan(&|_| None);
+        let gone: Vec<_> = (first.files.iter())
+            .map(|item| {
+                let name = item.dest.strip_prefix("2025/2025-08-03").unwrap();
+                (name.to_str().unwrap(), item.action)
+            })
+            .collect();
+        assert_eq!(
+            gone,
+            [
+                ("IMG_0001.JPG", Action::Copy),
+                ("IMG_0001.CR3", Action::Copy),
+                ("IMG_0001-1.JPG", Action::Suffixed),
+                ("IMG_0002.JPG", Action::Duplicate),
+                ("IMG_0003-1.JPG", Action::Suffixed),
+                // The library holds it as `kept.jpg`, which only its bytes would tell.
+                ("IMG_0004.JPG", Action::Copy),
+            ]
+        );
+
+        // One that fails says why, and the others arrive.
+        let send = |item: &Item, copied: &mut dyn FnMut(u64) -> bool| {
+            if item.dest.ends_with("IMG_0004.JPG") {
+                return Err(Error::Io("the link broke off".into()));
+            }
+            crate::fs::copy_new(&item.source, &library.join(&item.dest), copied)
+        };
+        let report = run_by(&first, send, |_, _| {}, &AtomicBool::new(false));
+        assert_eq!((report.copied, report.failed.len()), (4, 1));
+        let second = plan(&|_| None);
+        assert_eq!(
+            (second.copies, second.suffixed, second.duplicates),
+            (1, 0, 5)
+        );
+
+        // A server that keeps no mtime leaves the capture time to tell, once the index read it.
+        let jpeg = day.join("IMG_0001-1.JPG");
+        std::fs::copy(dcim.join("100CANON/IMG_0001.JPG"), &jpeg).unwrap();
+        for file in std::fs::read_dir(&day).unwrap() {
+            let file = std::fs::File::open(file.unwrap().path()).unwrap();
+            file.set_modified(SystemTime::now()).unwrap();
+        }
+        let _ = std::fs::remove_file(dcim.join("100CANON/IMG_0001.CR3"));
+        let scan = Scan::read(&dcim.join("100CANON")).unwrap();
+        let read = |path: &Path| {
+            let etag = Etag::of(path).ok()?;
+            Some(Photo {
+                rel: String::new(),
+                kind: Kind::Image,
+                size: etag.size,
+                mtime_ns: etag.mtime_ns,
+                exif: exif::read(path).ok()?,
+                meta: Default::default(),
+            })
+        };
+        let plan = scan
+            .plan_elsewhere(TEMPLATE, listed(&library, read))
+            .unwrap();
+        assert_eq!(plan.files[0].action, Action::Duplicate);
+        assert_eq!(
+            plan.files[0].dest,
+            Path::new("2025/2025-08-03/IMG_0001.JPG")
+        );
+        assert_eq!(plan.duplicates, 1);
+    }
+
+    /// Of two shots of one second and size under a template without the name, one that arrived
+    /// stands for itself and its twin on the card, never for the other.
+    #[test]
+    fn a_shot_of_a_burst_that_never_arrived_elsewhere_is_no_duplicate_of_the_one_that_did() {
+        let tmp = tempfile::tempdir().unwrap();
+        for (name, bytes) in [("1.NEF", "one"), ("2.NEF", "two"), ("3.NEF", "one")] {
+            put(tmp.path(), name, bytes, "2025-08-03 08:00:00");
+        }
+        let scan = Scan::read(tmp.path()).unwrap();
+        let mtime_ns = Etag::of(&tmp.path().join("1.NEF")).unwrap().mtime_ns;
+        let there = |rel: &str| There::new(rel.into(), 3, mtime_ns, None);
+        let plan = |there| {
+            let plan = scan.plan_elsewhere("{year}-{month}", there).unwrap();
+            let files = plan.files.into_iter();
+            files
+                .map(|i| (i.dest.display().to_string(), i.action))
+                .collect::<Vec<_>>()
+        };
+        let one = ("2025-08.NEF".to_string(), Action::Duplicate);
+        let two = |action| ("2025-08-1.NEF".to_string(), action);
+        assert_eq!(
+            plan(vec![there("2025-08.NEF")]),
+            [one.clone(), two(Action::Suffixed), one.clone()]
+        );
+        assert_eq!(
+            plan(vec![there("2025-08.NEF"), there("2025-08-1.NEF")]),
+            [one.clone(), two(Action::Duplicate), one]
+        );
+    }
 
     #[test]
     fn a_tethered_shot_takes_the_first_free_number_and_keeps_its_pair() {
