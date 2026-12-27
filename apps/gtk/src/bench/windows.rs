@@ -290,15 +290,17 @@ pub fn across(window: &Rc<Window>) {
         let bar = window.splits.borrow()[0].bar.compute_bounds(&window.window);
         let end = bar.map(|b| (b.x() + b.width() - 30.0, b.y() + b.height() / 2.0));
         let end = end.unwrap_or_else(|| fail("across", "the library's window shows no bar"));
-        let from = |at: usize| {
-            let tabs = tabs_at(&other, 0).filter(|tabs| tabs.len() == 2);
+        // Both tabs in the bar, as no window's photos change while compare's is still on its way.
+        let from = async |at: usize| {
             let why = "compare never opened beside the loupe or never went back";
-            let tabs = tabs.unwrap_or_else(|| fail("across", why));
+            let both =
+                || tabs_at(&other, 0).filter(|t| t.len() == 2 && other.tabs().n_pages() == 2);
+            let tabs = soon(&win, 10, "across", why, both).await;
             screen(&other, BESIDE, tabs[at])
         };
-        xtest(&drag(from(1), screen(&window, 0.0, end))).await;
+        xtest(&drag(from(1).await, screen(&window, 0.0, end))).await;
         landed("compare", Some(edited), &[coast]).await;
-        xtest(&drag(from(0), screen(&window, 0.0, end))).await;
+        xtest(&drag(from(0).await, screen(&window, 0.0, end))).await;
         landed("back", Some(coast), &[]).await;
         // Into the window of another library, as a drop on its bar hands the tab over.
         window.open(&root.with_file_name("library"));
