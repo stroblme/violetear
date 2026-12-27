@@ -45,12 +45,14 @@ export DISPLAY_NUM ?= 99
 SERVER_ARCHES := x86_64 aarch64
 SERVER_BIN     = $(TARGET_ROOT)/$(1)-unknown-linux-musl/server/colibri-cli
 
-# What a package ships, the servers and the app, names no path of the machine that built it in its
-# panics, while a developer's own build does. The toolchain's own sources go by the name the
-# standard library is built under. cargo's trim-paths would do this were it stable.
-server pkgroot: export RUSTFLAGS += \
-	--remap-path-prefix=$(or $(CARGO_HOME),$(HOME)/.cargo)=/cargo \
+# What is shipped, the servers, the packages and the release APKs, names no path of the machine
+# that built it in its panics, while a developer's own build does. The toolchain's own sources go by
+# the name the standard library is built under. cargo's trim-paths would do this were it stable.
+REMAP = --remap-path-prefix=$(or $(CARGO_HOME),$(HOME)/.cargo)=/cargo \
 	--remap-path-prefix=$(realpath $(shell rustc --print sysroot))/lib/rustlib/src/rust=/rustc/$(shell rustc -vV | sed -n 's/^commit-hash: //p')
+server pkgroot: export RUSTFLAGS += $(REMAP)
+# grep for what would still name one, in the files or folders after it.
+NAMES_A_PATH = grep -rlaF -e /.cargo/ -e /.rustup/ -e $(abspath $(TARGET_ROOT))/
 
 # Android, as accent builds it. The two ABIs the APK ships are the phone's and the emulator's, and
 # `jniLibs/<abi>` is where Gradle packs a bare `.so` and Android's linker finds it by name.
@@ -61,6 +63,10 @@ JNI_LIBS        := android/app/src/main/jniLibs
 # and the release APKs `android-dist`, which `apk-release` hands the cross build Gradle runs.
 ANDROID_PROFILE ?= android
 ANDROID_PROFILE_FLAG := $(if $(filter release,$(PROFILE)),--profile $(ANDROID_PROFILE),)
+# Gradle, told the workspace's version. Android installs an update only over a lower versionCode.
+# ponytail: two digits each for minor and patch, to be widened once either passes 99.
+GRADLEW = cd android && ./gradlew -PversionName=$(VERSION) \
+	-PversionCode=$(shell echo $(VERSION) | awk -F. '{ print $$1 * 10000 + $$2 * 100 + $$3 }')
 # uniffi keeps its metadata in the symbols that profile strips, so the bindings are read out of a
 # host build of the same crate, in the dev profile the generator itself is built with.
 HOST_FFI_LIB := $(TARGET_ROOT)/debug/libcolibri_android.so
@@ -396,35 +402,42 @@ android:
 	@command -v cargo-ndk >/dev/null || { echo "cargo-ndk is missing: run 'make android-tools'"; exit 1; }
 	$(CARGO) ndk $(foreach abi,$(ANDROID_ABIS),-t $(abi)) -o $(JNI_LIBS) \
 		build $(ANDROID_PROFILE_FLAG) -p colibri-android
-	@# RTen names itself a shared library too, so cargo-ndk copies one that nothing loads.
-	rm -f $(JNI_LIBS)/*/librten-*.so
+	@# RTen names itself a shared library too, so cargo-ndk copies one that nothing loads, its name
+	@# with a hash or without, as cargo's version has it.
+	rm -f $(JNI_LIBS)/*/librten*.so
 
 ## bindings: generate the Kotlin bindings from a host build of the FFI crate
 bindings:
 	$(CARGO) build -q -p colibri-android --features cli
 	$(CARGO) run -q -p colibri-android --features cli --bin uniffi-bindgen -- \
-		generate --library $(HOST_FFI_LIB) \
+		generate --library --metadata-no-deps $(HOST_FFI_LIB) \
 		--language kotlin --out-dir android/app/build/generated/uniffi
 
 ## android-test: run the app's own unit tests (needs a JDK and the SDK)
 android-test:
-	cd android && ./gradlew testDebugUnitTest
+	$(GRADLEW) testDebugUnitTest
 
 ## apk: build the debug APKs, one per ABI (Gradle runs the cross build and the bindings itself)
 apk:
-	cd android && ./gradlew assembleDebug
+	$(GRADLEW) assembleDebug
 
 ## apk-release: build the release APKs, one per ABI, unsigned
 #
 # Whoever publishes a build signs it with their own key, so `apksigner sign` is their last step.
+# The remap goes in by target, as a plain RUSTFLAGS would replace the flags of .cargo/config.toml.
 apk-release:
-	cd android && ANDROID_PROFILE=android-dist ./gradlew assembleRelease
+	export ANDROID_PROFILE=android-dist CARGO_TARGET_AARCH64_LINUX_ANDROID_RUSTFLAGS="$(REMAP)" \
+		CARGO_TARGET_X86_64_LINUX_ANDROID_RUSTFLAGS="$(REMAP)" && $(GRADLEW) assembleRelease
+	@if $(NAMES_A_PATH) $(JNI_LIBS); then echo "these name paths of this machine"; exit 1; fi
 
-## android-check: the Android gate, the FFI crate linted and tested on the host, then cross-built
-android-check: $(LIBRARY)/.gen-library
-	$(CARGO) fmt --all --check
+## android-check: the Android gate, the FFI crate linted and tested on the host, then android-cross
+android-check: $(LIBRARY)/.gen-library fmt-check
 	$(CARGO) clippy -p colibri-android --all-targets --locked -- -D warnings
 	COLIBRI_TEST_LIBRARY=$(abspath $(LIBRARY)) $(CARGO) test -p colibri-android --locked
+	$(MAKE) android-cross
+
+## android-cross: lint and cross-build what Android loads, all of its gate that check-core leaves out
+android-cross:
 	@# The camera crate as Android builds it, its USB left out and its login in, the tethering crate
 	@# on it, and the FFI crate's Android-only code.
 	$(CARGO) ndk $(foreach abi,$(ANDROID_ABIS),-t $(abi)) clippy -p colibri-camera -p colibri-tether -p colibri-android --locked -- -D warnings

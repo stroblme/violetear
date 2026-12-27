@@ -23,8 +23,9 @@ android {
         // the desktop takes GNOME's.
         minSdk = 31
         targetSdk = 36
+        // The Makefile hands both over from Cargo.toml, so only a build from an IDE goes without.
         versionCode = (findProperty("versionCode") as String?)?.toInt() ?: 1
-        versionName = findProperty("versionName") as String? ?: "0.2.0"
+        versionName = findProperty("versionName") as String? ?: "dev"
     }
 
     buildFeatures { compose = true }
