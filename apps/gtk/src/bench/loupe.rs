@@ -19,20 +19,34 @@ const NOTCHES: usize = 5;
 /// How far the point under the pointer may move in a step, in pixels, for rounding to whole ones.
 const SLACK: f64 = 2.0;
 
-/// Run `build-aux/xtest.py` on this display, back once its last step is done.
+/// Run `build-aux/xtest.py` on this display, back once its last step is done and the app has
+/// handled the input, however far behind a busy machine leaves it.
 pub(super) async fn xtest(steps: &str) {
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../build-aux/xtest.py");
     let display = std::env::var("DISPLAY").unwrap_or_default();
     let argv = ["python3", script, &display, steps].map(std::ffi::OsStr::new);
-    match gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
-        Ok(run) => {
-            let _ = run.wait_future().await;
-        }
-        Err(e) => {
-            eprintln!("bench: cannot run xtest.py: {e}");
-            std::process::exit(1);
-        }
+    let ran = match gio::Subprocess::newv(&argv, gio::SubprocessFlags::NONE) {
+        Ok(run) => run.wait_check_future().await,
+        Err(e) => Err(e),
+    };
+    if let Err(e) = ran {
+        eprintln!("bench failed: xtest.py {steps:?}: {e}");
+        std::process::exit(1);
     }
+    if let Some(display) = gtk::gdk::Display::default() {
+        display.sync();
+    }
+    // At a frame's priority, so after all the input, and then below everything else, so first what
+    // the input put off to an idle is done and then the frame that asked for, due within 17 ms.
+    // An animation that a busy machine draws without a pause lets nothing below it run, so half a
+    // second is enough.
+    let frame = glib::Priority::from(gtk::gdk::PRIORITY_REDRAW as i32);
+    let low = glib::Priority::LOW;
+    let turn =
+        |priority, ms| glib::timeout_future_with_priority(priority, Duration::from_millis(ms));
+    turn(frame, 0).await;
+    let idle = async { (turn(low, 0).await, turn(low, 20).await) };
+    let _ = glib::future_with_timeout_with_priority(frame, Duration::from_millis(500), idle).await;
 }
 
 /// Where the drill zooms: a name, where the pointer stands as fractions of the view, the zoom it

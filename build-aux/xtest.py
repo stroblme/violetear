@@ -74,3 +74,5 @@ for line in sys.argv[2].split(";"):
         for i in range(1, 21):
             move(x0 + (x1 - x0) * i / 20, y0 + (y1 - y0) * i / 20); time.sleep(0.02)
         time.sleep(0.1); button(False); time.sleep(0.2)
+# Back once the server has taken it all in, so an app that asks the server after this has it.
+x11.XSync(ctypes.c_void_p(dpy), 0)
