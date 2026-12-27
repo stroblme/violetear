@@ -805,7 +805,8 @@ fn attempt<T>(
 }
 
 /// What `f` reads of `path` through rawler, told whether it has the whole file, from the file's
-/// head and, where that fails in a file longer than it, from the whole file.
+/// head and, where that fails in a file longer than it, from the whole file, as a CRW is at once,
+/// whose directory lies at its end.
 fn read<T>(
     path: &Path,
     f: impl Fn(&RawSource, &dyn Decoder, bool) -> rawler::Result<T>,
@@ -821,9 +822,13 @@ fn read<T>(
     let mut head = Vec::new();
     file.take(HEAD).read_to_end(&mut head).map_err(io)?;
     let cut = len > HEAD;
-    match attempt(&held(head).with_path(path), |file, decoder| {
-        f(file, decoder, !cut)
-    }) {
+    let from_head = match cut && head.get(6..14) == Some(b"HEAPCCDR") {
+        true => Err("a CRW's directory is cut off".to_string()),
+        false => attempt(&held(head).with_path(path), |file, decoder| {
+            f(file, decoder, !cut)
+        }),
+    };
+    match from_head {
         Err(_) if cut => attempt(&RawSource::new(path).map_err(io)?, |file, decoder| {
             f(file, decoder, true)
         })

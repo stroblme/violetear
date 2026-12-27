@@ -104,8 +104,12 @@ fn main() -> glib::ExitCode {
     if let Ok(exe) = std::env::current_exe() {
         colibri_api::ssh::set_askpass(exe);
     }
+    // Without rawler's, as colibri-cli logs.
     tracing_subscriber::fmt()
-        .with_env_filter(tracing_subscriber::EnvFilter::from_default_env())
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("error,rawler=off")),
+        )
         .init();
     tracing::debug!(t_ms = ms(), "main");
 

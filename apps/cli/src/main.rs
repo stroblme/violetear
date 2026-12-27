@@ -204,10 +204,12 @@ enum LabelArg {
 }
 
 fn main() -> ExitCode {
+    // Without rawler's, which logs an error with its backtrace for each file the core then reads
+    // another way, and answers those that count.
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn")),
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn,rawler=off")),
         )
         .with_writer(std::io::stderr)
         .init();
