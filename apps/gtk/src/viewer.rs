@@ -19,7 +19,8 @@ use crate::standin::{self, StandIn};
 use crate::tile::set_class;
 use crate::zoom::{self, stepped_zoom};
 use adw::prelude::*;
-use gtk::{gdk, glib};
+use colibri_core::Kind;
+use gtk::{gdk, glib, graphene};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
@@ -518,15 +519,37 @@ impl Viewer {
         self.zoom.get().or_else(|| self.fit())
     }
 
-    /// The zoom that fits the photo in the view, never past the preview's own pixels, reckoned
-    /// from the view's room less the room the loupe's tools leave, as a zoomed photo's picture is
-    /// the zoom's size.
+    /// The zoom that fits the photo in the view, never past the size it is laid out at
+    /// ([`Self::laid`]), reckoned from the view's room less the room the loupe's tools leave, as a
+    /// zoomed photo's picture is the zoom's size.
     fn fit(&self) -> Option<f64> {
         let Some(Shown::Photo { texture, full, .. }) = self.shown() else {
             return None;
         };
-        let size = (f64::from(texture.width()), f64::from(texture.height()));
-        self.fit_of(size, full)
+        let laid = self.laid(&texture);
+        let size = (laid.intrinsic_width(), laid.intrinsic_height());
+        self.fit_of((f64::from(size.0), f64::from(size.1)), full)
+    }
+
+    /// `texture` as the view lays it out: a RAW's picture smaller than its photo at the photo's
+    /// size, where its stand-in was, and any other at its own, as is what the owner shows in its
+    /// place, which may be cropped.
+    fn laid(&self, texture: &gdk::Texture) -> gdk::Paintable {
+        let raw = (self.item()).filter(|item| item.photo().kind == Kind::Raw);
+        let raw = raw.filter(|_| self.show_as.borrow().is_none());
+        let full = raw.and_then(|item| decodes::upright(&item.photo().exif));
+        let (w, h) = (texture.width() as f32, texture.height() as f32);
+        let grown = full.map_or(1.0, |full| (full.0 as f32 / w).min(full.1 as f32 / h));
+        if grown <= 1.0 {
+            return texture.clone().upcast();
+        }
+        let size = graphene::Size::new(w * grown, h * grown);
+        let snapshot = gtk::Snapshot::new();
+        snapshot.append_texture(
+            texture,
+            &graphene::Rect::new(0.0, 0.0, w * grown, h * grown),
+        );
+        (snapshot.to_paintable(Some(&size))).unwrap_or_else(|| texture.clone().upcast())
     }
 
     /// The zoom that fits a photo of `full` pixels in its file, whose preview is `(tw, th)`, as
@@ -584,8 +607,9 @@ impl Viewer {
         // The zoom drawn at before, which a zoom keeps the point under `at` from, none before the
         // picture is laid out.
         let was = self.zoom_now().filter(|was| *was > 0.0);
-        if self.picture.paintable().as_ref() != Some(texture.upcast_ref()) {
-            self.picture.set_paintable(Some(&texture));
+        let laid = self.laid(&texture);
+        if self.picture.paintable().as_ref() != Some(&laid) {
+            self.picture.set_paintable(Some(&laid));
         }
         let next = self.next.take();
         let zoom = next.map_or(zoom, |(zoom, _)| Some(zoom));
