@@ -35,7 +35,8 @@ pub fn read(file: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
 
 /// The size the primary picture of the HEIF or the AVIF in `file` is shown at, its `ispe` cropped by
 /// a `clap` and turned by an `irot` in the order the file names them (ISO/IEC 23008-12), or `None`
-/// for any other file. A crop's sides are fractions rounded to the nearest pixel, as libheif does it.
+/// for any other file. The `ispe` may come behind them, as in a Sony's. A crop's sides are
+/// fractions rounded to the nearest pixel, as libheif does it.
 pub fn heif(file: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
     if &bytes::<8>(file, 0)?[4..] != b"ftyp" {
         return None;
@@ -49,7 +50,7 @@ pub fn heif(file: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
     let primary = number(&mut primary, if wide { 4 } else { 2 })?;
     let iprp = boxes(file, named(&meta, b"iprp")?);
     let properties = boxes(file, named(&iprp, b"ipco")?);
-    let mut size = None;
+    let mut own = Vec::new();
     for (_, of) in iprp.iter().filter(|(kind, _)| kind == b"ipma") {
         let of = whole(file, of.clone())?;
         let mut of = &of[..];
@@ -64,28 +65,28 @@ pub fn heif(file: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
                     false => number(&mut of, 1)? & 0x7F,
                 };
                 let property = (at.checked_sub(1)).and_then(|at| properties.get(at as usize));
-                let Some((kind, body)) = property.filter(|_| item == primary) else {
-                    continue;
-                };
-                if kind == b"ispe" {
-                    let sides = bytes::<8>(file, body.start + 4)?;
-                    let mut sides = &sides[..];
-                    size = Some((number(&mut sides, 4)?, number(&mut sides, 4)?));
-                } else if kind == b"clap" {
-                    let sides = bytes::<16>(file, body.start)?;
-                    let mut sides = &sides[..];
-                    let mut side = || {
-                        let (over, under) = (number(&mut sides, 4)?, number(&mut sides, 4)?);
-                        over.saturating_add(under / 2).checked_div(under)
-                    };
-                    size = Some((side()?, side()?));
-                } else if kind == b"irot" && bytes::<1>(file, body.start)?[0] & 1 != 0 {
-                    size = size.map(|(width, height)| (height, width));
-                }
+                own.extend(property.filter(|_| item == primary));
             }
         }
     }
-    size
+    let (_, ispe) = own.iter().find(|(kind, _)| kind == b"ispe")?;
+    let sides = bytes::<8>(file, ispe.start + 4)?;
+    let mut sides = &sides[..];
+    let mut size = (number(&mut sides, 4)?, number(&mut sides, 4)?);
+    for (kind, body) in own {
+        if kind == b"clap" {
+            let sides = bytes::<16>(file, body.start)?;
+            let mut sides = &sides[..];
+            let mut side = || {
+                let (over, under) = (number(&mut sides, 4)?, number(&mut sides, 4)?);
+                over.saturating_add(under / 2).checked_div(under)
+            };
+            size = (side()?, side()?);
+        } else if kind == b"irot" && bytes::<1>(file, body.start)?[0] & 1 != 0 {
+            size = (size.1, size.0);
+        }
+    }
+    Some(size)
 }
 
 /// The big-endian number in the first `n` of `bytes`, at most four, which it takes off them.

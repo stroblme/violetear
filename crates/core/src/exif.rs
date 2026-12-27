@@ -983,6 +983,11 @@ mod tests {
             assert_eq!((shown, whole.orientation), (size, 1), "{name}");
             assert_eq!(read_head(&bytes[..64 << 10]).0, whole, "{name}");
             assert_eq!(read_head(&bytes[..150]).0, Exif::default(), "{name}");
+            // A Sony names the turn before the size.
+            let mut last = bytes;
+            let at = last.windows(4).position(|of| of == [3, 4, 0x83, 0x82]);
+            last[at.unwrap() + 1..][..3].rotate_left(1);
+            assert_eq!(read_head(&last).0, whole, "{name}");
         }
     }
 
