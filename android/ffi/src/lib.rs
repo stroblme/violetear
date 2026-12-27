@@ -246,7 +246,7 @@ pub struct Tag {
     pub count: u32,
 }
 
-/// A picture of the photo at `path`, a TIFF or a RAW Android's own decoder reads nothing of, kept
+/// A picture of the photo at `path`, as of a RAW Android's own decoder reads nothing of, kept
 /// under `cache` as the desktop keeps thumbnails, no smaller than `edge` up to 1024 pixels.
 #[uniffi::export]
 pub fn thumbnail(path: String, cache: String, edge: u32) -> Answer<String> {

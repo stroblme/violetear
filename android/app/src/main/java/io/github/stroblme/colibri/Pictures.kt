@@ -31,8 +31,8 @@ import kotlinx.coroutines.withContext
 /**
  * The photos' pictures, which Android's own decoder makes, upright and in sRGB as it reads the
  * file's orientation and profile (docs/MOBILE_DESIGN.md says what was measured). What it cannot
- * read, a TIFF or a RAW, the core makes a thumbnail of, kept under [cache], and the tiles made are
- * kept in [made], which Android may empty.
+ * read, as a TIFF, a RAW or a JPEG XL, the core makes a thumbnail of, kept under [cache], and the
+ * tiles made are kept in [made], which Android may empty.
  */
 class Pictures(private val cache: File, private val made: File) {
     /** The tiles the grid showed last, bounded so a long scroll holds no more than a short one. */

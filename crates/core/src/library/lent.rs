@@ -109,10 +109,12 @@ impl VectorPass {
         self.ended_by(self.keep(&owed, Some(made)))
     }
 
-    /// Keep an empty vector for a photo that does not decode, so it is not tried again until its file
-    /// changes.
+    /// Look at a photo the caller's decoder refused with the core's own, as at a JPEG XL, and keep an
+    /// empty vector for one that does not decode here either, so it is not tried again until its
+    /// file changes.
     pub fn undecoded(&self, owed: Owed) -> Result<()> {
-        self.ended_by(self.keep(&owed, Some(Ok(None))))
+        let made = look(&self.root, &owed.photo, Some(&self.model)).vector;
+        self.ended_by(self.keep(&owed, made))
     }
 
     /// End the pass at the next file or MiB it reads. What a thread is looking at is still kept.

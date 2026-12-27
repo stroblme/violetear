@@ -189,9 +189,10 @@ impl ContentPass {
         Ok(self.pass.look(owed, (width, height), rgba.to_vec())?)
     }
 
-    /// Have the photo at `path`, which [`next`](Self::next) gave, never tried again until its file
-    /// changes. It is for one whose data the decoder refuses, and not for one that did not fit the
-    /// memory, which is given back by saying nothing and waits for the next pass.
+    /// Look at the photo at `path`, which [`next`](Self::next) gave, with the core's own decoder, as
+    /// at a JPEG XL, and where that fails too have it never tried again until its file changes. It is
+    /// for one whose data the caller's decoder refuses, and not for one that did not fit the memory,
+    /// which is given back by saying nothing and waits for the next pass.
     pub fn undecoded(&self, path: String) -> Answer<()> {
         Ok(self.pass.undecoded(self.owed(path)?)?)
     }
@@ -369,6 +370,12 @@ mod tests {
         assert_eq!(found(&library, "shows:green"), ["grass.png"]);
         assert_eq!(found(&library, "shows:red").len(), 2);
         assert_eq!(run(&phone.pass()), [""; 0]);
+
+        // One the phone's decoder refuses and the core's reads, here a PNG by a JPEG's name.
+        phone.plain("odd.png", [210, 20, 20], 0);
+        std::fs::rename(at("odd.png"), at("odd.jpg")).unwrap();
+        assert_eq!(run(&phone.pass()), ["odd.jpg"]);
+        assert_eq!(found(&library, "shows:red").len(), 3);
     }
 
     #[test]
