@@ -7,6 +7,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.indication
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,6 +34,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TriStateCheckbox
+import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -43,7 +46,6 @@ import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.snapshots.Snapshot
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.CornerRadius
@@ -68,6 +70,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.zIndex
 import io.github.stroblme.colibri.CLOSEST
 import io.github.stroblme.colibri.Cell
 import io.github.stroblme.colibri.LibraryState
@@ -201,7 +204,8 @@ internal fun <T, K : Any> Days(
                 contentType = { _, cell -> cell is Cell.Day },
             ) { at, cell ->
                 when (cell) {
-                    is Cell.Day -> Box(Modifier.height(with(LocalDensity.current) { header.toDp() }), contentAlignment = Alignment.BottomStart) {
+                    // Over the tiles below, which the ripple of its check reaches.
+                    is Cell.Day -> Box(Modifier.zIndex(1f).height(with(LocalDensity.current) { header.toDp() }), contentAlignment = Alignment.BottomStart) {
                         Caption(title(cell.day), Modifier.padding(start = Gutter, end = 48.dp, bottom = 8.dp), maxLines = 1)
                         AnimatedVisibility(selected.isNotEmpty(), Modifier.align(Alignment.BottomEnd), fadeIn(moves()), fadeOut(moves())) {
                             DayCheck(cell.day, cells.under(at, sweep.keys), selected, onSelect)
@@ -222,15 +226,15 @@ private fun <K : Any> DayCheck(day: String?, keys: List<K>, selected: Set<K>, on
     if (keys.isEmpty()) return
     val count = keys.count { it in selected }
     val state = if (count == keys.size) ToggleableState.On else if (count > 0) ToggleableState.Indeterminate else ToggleableState.Off
+    val touches = remember { MutableInteractionSource() }
     Box(
         Modifier.size(48.dp)
-            .clip(MaterialTheme.shapes.small)
-            .triStateToggleable(state, role = Role.Checkbox) { onSelect(if (state == ToggleableState.On) selected - keys.toSet() else selected + keys) }
+            .triStateToggleable(state, touches, indication = null, role = Role.Checkbox) { onSelect(if (state == ToggleableState.On) selected - keys.toSet() else selected + keys) }
             .semantics { contentDescription = title(day) },
         contentAlignment = Alignment.BottomCenter,
     ) {
-        // On a line with the day.
-        TriStateCheckbox(state, onClick = null, Modifier.padding(bottom = 4.dp))
+        // On a line with the day, with the ripple of Material's own around it wherever the 48 dp are touched.
+        TriStateCheckbox(state, onClick = null, Modifier.padding(bottom = 4.dp).indication(touches, ripple(bounded = false, radius = 20.dp)))
     }
 }
 
