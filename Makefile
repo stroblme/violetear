@@ -105,16 +105,19 @@ cli:
 dist:
 	$(CARGO) build --profile dist -p colibri -p colibri-cli
 
+## server-tools: install what make server needs, cargo-zigbuild and zig (needs uv, no root)
+server-tools:
+	uv tool install cargo-zigbuild
+	ln -sf "$$(uv tool dir)/cargo-zigbuild/bin/python-zig" "$$(uv tool dir --bin)/zig"
+
 ## server: build the static colibri-cli a remote library uploads to its host, for x86_64 and aarch64
 #
 # Static, since the host may run an older distribution than this machine, whose glibc a binary
 # linked here would need. The bundled SQLite is C, so each musl target needs a C compiler too,
 # which `cargo zigbuild` brings for both without root.
 server:
-	@command -v cargo-zigbuild >/dev/null && command -v zig >/dev/null || { \
-		echo "make server needs cargo-zigbuild and zig (no root needed):"; \
-		echo "    uv tool install cargo-zigbuild && ln -s \$$HOME/.local/share/uv/tools/cargo-zigbuild/bin/python-zig \$$HOME/.local/bin/zig"; \
-		exit 1; }
+	@command -v cargo-zigbuild >/dev/null && command -v zig >/dev/null || \
+		{ echo "make server needs cargo-zigbuild and zig: run make server-tools first"; exit 1; }
 	rustup target add $(SERVER_ARCHES:%=%-unknown-linux-musl)
 	@# Each build is packed beside itself as the XZ archive an upload sends, with the SHA-256 of the
 	@# binary, that of the archive and the binary's length in sums the app checks before it sends
@@ -276,8 +279,7 @@ pkgroot: dist
 	@# into a package of their own.
 	umask 022 && $(MAKE) --no-print-directory install DESTDIR=$(PKGROOT) PREFIX=/usr && \
 		mkdir -p $(PKGROOT)-debug/usr/lib && mv $(PKGROOT)/usr/lib/debug $(PKGROOT)-debug/usr/lib/
-	@if grep -rlaF -e /.cargo/ -e /.rustup/ -e $(abspath $(TARGET_ROOT))/ $(PKGROOT) $(PKGROOT)-debug; \
-		then echo "these name paths of this machine"; exit 1; fi
+	@if $(NAMES_A_PATH) $(PKGROOT) $(PKGROOT)-debug; then echo "these name paths of this machine"; exit 1; fi
 
 DEB_ARCH    = $(shell dpkg --print-architecture)
 MAINTAINER := Melvin Strobl <stroblme@users.noreply.github.com>

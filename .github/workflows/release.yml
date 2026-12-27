@@ -1,0 +1,152 @@
+name: Release
+
+on:
+  # Three numbers, off which the Makefile reads the APK's versionCode.
+  push:
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
+  # By hand it builds and tries everything and publishes nothing.
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # As in tests.yml, for what is built to build with, while what ships has profiles of its own.
+  CARGO_PROFILE_DEV_DEBUG: 0
+
+jobs:
+  # The binaries report Cargo.toml's version, so the commit tagged sets it to the tag's:
+  # `make release TAG=vX.Y.Z` makes that commit and the tag. A release also needs the key its APKs
+  # are signed with, so its lack shows here and not an hour later.
+  version:
+    name: tag matches Cargo.toml
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.cargo.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: cargo
+        env:
+          HAS_KEY: ${{ secrets.ANDROID_KEYSTORE != '' && secrets.ANDROID_KEYSTORE_PASSWORD != '' }}
+        run: |
+          tag=v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml)
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          [ "$GITHUB_EVENT_NAME" = push ] || exit 0
+          [ "$tag" = "$GITHUB_REF_NAME" ] || { echo "::error::Cargo.toml says $tag, the tag $GITHUB_REF_NAME"; exit 1; }
+          [ "$HAS_KEY" = true ] || { echo "::error::the ANDROID_KEYSTORE and ANDROID_KEYSTORE_PASSWORD secrets are not both set"; exit 1; }
+
+  tests:
+    needs: version
+    uses: ./.github/workflows/tests.yml
+
+  apk:
+    name: android app
+    needs: [version, tests]
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ needs.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./.github/actions/android
+      - run: make apk-release
+      # With the repository's keystore, so each release installs over the last. It holds one key,
+      # so apksigner needs no alias, and that key shares the store's password.
+      - name: Sign
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          base64 -d <<< "$KEYSTORE" > "$RUNNER_TEMP/release.jks"
+          [ -n "$KEYSTORE" ] || echo "::warning::the APKs are unsigned, so no phone installs them, as the ANDROID_KEYSTORE secret is not set"
+          for apk in android/app/build/outputs/apk/release/app-*-release-unsigned.apk; do
+            abi=$(basename "$apk" -release-unsigned.apk)
+            out=colibri-$TAG-${abi#app-}
+            [ -n "$KEYSTORE" ] || { cp "$apk" "$out-unsigned.apk"; continue; }
+            "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$RUNNER_TEMP/release.jks" \
+              --ks-pass env:KEYSTORE_PASSWORD --out "$out.apk" "$apk"
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: colibri-apk
+          path: colibri-*.apk
+          if-no-files-found: error
+
+  # The static servers a library on a host uploads, as the XZ archives the packages carry. Not named
+  # colibri-*, so the release below leaves them out.
+  server:
+    name: remote servers
+    needs: tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v10.4.2
+      - run: make server-tools && uv tool dir --bin >> "$GITHUB_PATH"
+      - run: make server
+      - uses: actions/upload-artifact@v7
+        with:
+          name: servers
+          path: target/*-unknown-linux-musl/server/colibri-cli.xz*
+          if-no-files-found: error
+
+  # A .deb or .rpm per distribution, each built and tried in containers of that distribution
+  # (build-aux/native-package.sh), and beside it its symbols' -dbgsym .deb or -debuginfo .rpm, which
+  # the upload's pattern takes too. Its newer releases take the same packages. Each arch has a runner
+  # of its own, as building aarch64 under QEMU would take hours.
+  native:
+    name: ${{ matrix.distro }} package (${{ matrix.arch }})
+    needs: [version, server]
+    strategy:
+      matrix:
+        distro: [ubuntu-26.04, debian-testing, fedora-44, opensuse-tumbleweed]
+        arch: [x86_64, aarch64]
+        include:
+          - { distro: ubuntu-26.04, image: 'ubuntu:26.04', format: deb }
+          - { distro: debian-testing, image: 'debian:testing', format: deb }
+          - { distro: fedora-44, image: 'fedora:44', format: rpm }
+          - { distro: opensuse-tumbleweed, image: 'opensuse/tumbleweed', format: rpm }
+          - { arch: x86_64, runner: ubuntu-latest }
+          - { arch: aarch64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    env:
+      PACKAGE: colibri-${{ needs.version.outputs.tag }}-${{ matrix.distro }}-${{ matrix.arch }}.${{ matrix.format }}
+      # The profile of the library the package is tried on, while the package itself is built as
+      # it ships.
+      PROFILE: debug
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: servers
+          path: target
+      - uses: dtolnay/rust-toolchain@stable
+      - run: make install-check-requirements
+      - run: build-aux/native-package.sh ${{ matrix.image }} "$PACKAGE"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: colibri-${{ matrix.distro }}-${{ matrix.arch }}
+          path: colibri-*.${{ matrix.format }}
+          if-no-files-found: error
+      # The grid and the map as the installed package drew them, also where it failed after.
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() }}
+        with:
+          name: pictures-${{ matrix.distro }}-${{ matrix.arch }}
+          path: colibri-*.png
+
+  release:
+    if: github.event_name == 'push'
+    needs: [apk, native]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: colibri-*
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" colibri-* --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
