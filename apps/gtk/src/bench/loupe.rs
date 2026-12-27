@@ -47,14 +47,18 @@ async fn caught_up() {
     // At a frame's priority, so after all the input, and then below everything else, so first what
     // the input put off to an idle is done and then the frame that asked for, due within 17 ms.
     // An animation that a busy machine draws without a pause lets nothing below it run, so half a
-    // second is enough.
+    // second is enough. A key held down leaves this no turn there at all, as GTK draws the frames
+    // its repeats ask for ahead of everything else, so it waits five seconds at most.
     let frame = glib::Priority::from(gtk::gdk::PRIORITY_REDRAW as i32);
     let low = glib::Priority::LOW;
     let turn =
         |priority, ms| glib::timeout_future_with_priority(priority, Duration::from_millis(ms));
-    turn(frame, 0).await;
     let idle = async { (turn(low, 0).await, turn(low, 20).await) };
-    let _ = glib::future_with_timeout_with_priority(frame, Duration::from_millis(500), idle).await;
+    let done = async {
+        turn(frame, 0).await;
+        glib::future_with_timeout_with_priority(frame, Duration::from_millis(500), idle).await
+    };
+    let _ = glib::future_with_timeout(Duration::from_secs(5), done).await;
 }
 
 /// Where the drill zooms: a name, where the pointer stands as fractions of the view, the zoom it
