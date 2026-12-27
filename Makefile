@@ -177,6 +177,8 @@ CHECKS_debian := python3 xvfb dbus libxtst6 psmisc poppler-utils fonts-dejavu-co
 SUDO := $(if $(filter 0,$(shell id -u)),,sudo)
 
 ## install-requirements: install the desktop requirements but Rust with the distribution's package manager
+#
+# Without asking, as install.sh runs this with no terminal on stdin.
 install-requirements:
 	@. /etc/os-release; case " $$ID $$ID_LIKE " in \
 	*suse*) $(SUDO) zypper --non-interactive install $(PKGS_suse) ;; \
