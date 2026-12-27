@@ -31,6 +31,29 @@
   <url type="bugtracker">https://github.com/stroblme/colibri/issues</url>
   <url type="vcs-browser">https://github.com/stroblme/colibri</url>
 
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/stroblme/colibri/refs/heads/main/docs/screenshot-grid.webp</image>
+      <caption>The grid of a library beside its folders and tags</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/stroblme/colibri/refs/heads/main/docs/screenshot-loupe.webp</image>
+      <caption>A photo in the loupe with its stars, flag and details</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/stroblme/colibri/refs/heads/main/docs/screenshot-edit.webp</image>
+      <caption>A photo in the Edit pane with its histogram and sliders</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/stroblme/colibri/refs/heads/main/docs/screenshot-map.webp</image>
+      <caption>The photos of a library on the map</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/stroblme/colibri/refs/heads/main/docs/screenshot-compare.webp</image>
+      <caption>Two photos compared with linked zoom</caption>
+    </screenshot>
+  </screenshots>
+
   <content_rating type="oars-1.1"/>
 
   <supports>

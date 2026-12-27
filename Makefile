@@ -382,6 +382,10 @@ shot: gtk-bench xvfb
 	build-aux/headless.sh COLIBRI_BENCH_SHOT=$(abspath $(SHOT)) timeout 60 $(TARGET_DIR)/colibri $(OPEN)
 	@test -s $(SHOT) || { echo "shot: no picture at $(SHOT)"; exit 1; }
 
+## screenshots: make docs/screenshot-*.webp again but the phone's (needs ImageMagick, and the network once)
+screenshots: gtk cli
+	build-aux/screenshots.sh $(TARGET_DIR)
+
 ## android-tools: install what a cross build needs (rust targets, cargo-ndk)
 android-tools:
 	rustup target add $(ANDROID_TARGETS)
