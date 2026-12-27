@@ -54,6 +54,10 @@ const GROWN: u64 = 1 << 20;
 /// One whose movie box they do not reach stays undated.
 pub(crate) const PARTS: usize = 32;
 
+/// The parts read at most of a video whose movie box [`PARTS`] of them reached, so a time stated
+/// behind more tracks than those counts as it does on the disk.
+const FURTHER: usize = 256;
+
 /// What a walk wrote, as it told it: the photos whose rows it wrote, read first, and those whose
 /// rows it deleted.
 #[cfg(test)]
@@ -409,10 +413,15 @@ fn head(server: &Server, rel: &str, size: u64) -> Result<Exif> {
     }
 }
 
-/// What the video at `rel`, `size` bytes long, says of itself, from [`PARTS`] ranged reads at most.
+/// What the video at `rel`, `size` bytes long, says of itself, from [`PARTS`] ranged reads at most,
+/// or [`FURTHER`] where those took it into its movie box.
 fn filmed(server: &Server, rel: &str, size: u64) -> Result<Exif> {
     let mut parts = Parts::new(server, rel, size);
-    let exif = video::read(&mut parts);
+    let mut exif = video::read(&mut parts);
+    if parts.read.len() == PARTS && exif != Exif::default() {
+        parts.most = FURTHER;
+        exif = video::read(&mut parts);
+    }
     parts.failed.map_or(Ok(exif), Err)
 }
 
@@ -422,8 +431,9 @@ struct Parts<'a> {
     rel: &'a str,
     size: u64,
     at: u64,
-    /// Each part read, by where it starts.
+    /// Each part read, by where it starts, and how many are read at most.
     read: Vec<(u64, Vec<u8>)>,
+    most: usize,
     /// Why the server sent no part, which the core takes for the file's end.
     failed: Option<Error>,
 }
@@ -436,6 +446,7 @@ impl<'a> Parts<'a> {
             size,
             at: 0,
             read: Vec::new(),
+            most: PARTS,
             failed: None,
         }
     }
@@ -451,7 +462,7 @@ impl<'a> Parts<'a> {
 
 impl Read for Parts<'_> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        let more = self.at < self.size && self.failed.is_none() && self.read.len() < PARTS;
+        let more = self.at < self.size && self.failed.is_none() && self.read.len() < self.most;
         if self.held().is_none() && more {
             let len = HEAD.min(self.size - self.at);
             match self.server.part(self.rel, self.at, len) {

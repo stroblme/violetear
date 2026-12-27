@@ -583,7 +583,8 @@ fn an_older_index_reads_each_file_again_in_a_few_parts() {
 
 /// A long clip's movie box holds a table of some hundred kilobytes for each of its tracks, and
 /// the camera's own box with the local time stands behind them all, while one in fragments holds
-/// nothing but media after its movie box, so none of them is asked for.
+/// nothing but media after its movie box, so none of them is asked for. Its tracks may be more than
+/// the parts a clip is first read in.
 #[test]
 fn a_long_clip_states_the_time_it_states_on_the_disk() {
     let boxed = |kind: &[u8], body: &[u8]| {
@@ -597,12 +598,20 @@ fn a_long_clip_states_the_time_it_states_on_the_disk() {
         &boxed(b"hdlr", &[0; 25]),
         &boxed(b"xml ", &[&[0; 4], &xml[..]].concat()),
     ];
-    let said = [vec![track; 9], vec![boxed(b"meta", &stated.concat())]].concat();
+    let said = |tracks| {
+        [
+            vec![track.clone(); tracks],
+            vec![boxed(b"meta", &stated.concat())],
+        ]
+        .concat()
+    };
     let scratch = tempfile::tempdir_in("/tmp").unwrap();
     let root = scratch.path().join("library");
     std::fs::create_dir_all(&root).unwrap();
-    let clip = colibri_core::testing::mp4(3_837_048_236, &said);
-    std::fs::write(root.join("C0001.MP4"), clip).unwrap();
+    for (name, tracks) in [("C0001.MP4", 9), ("C0003.MP4", crate::walk::PARTS)] {
+        let clip = colibri_core::testing::mp4(3_837_048_236, &said(tracks));
+        std::fs::write(root.join(name), clip).unwrap();
+    }
     let fragment = [boxed(b"moof", &[0; 90]), boxed(b"mdat", &[0; 70 << 10])].concat();
     let clip = colibri_core::testing::mp4(3_837_048_236, &[]);
     std::fs::write(root.join("C0002.MP4"), [clip, fragment.repeat(20)].concat()).unwrap();
@@ -614,7 +623,9 @@ fn a_long_clip_states_the_time_it_states_on_the_disk() {
     let photos = library.photos_under("", &Query::default()).unwrap();
     let here = |name: &str| colibri_core::exif::read(&root.join(name)).unwrap();
     // Nepal's, which no machine that tests this stands in.
-    assert_eq!(here("C0001.MP4").zone.unwrap().to_string(), "+05:45");
+    for name in ["C0001.MP4", "C0003.MP4"] {
+        assert_eq!(here(name).zone.unwrap().to_string(), "+05:45");
+    }
     for photo in photos {
         assert!(photo.exif.taken.is_some());
         assert_eq!(photo.exif, here(&photo.rel));
