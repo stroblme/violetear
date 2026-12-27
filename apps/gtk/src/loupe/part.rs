@@ -181,16 +181,27 @@ impl State {
 impl Loupe {
     /// Look at the view again once the zoom or the pan just made is laid out.
     pub(super) fn want_part_soon(self: &Rc<Self>) {
+        let window = self.window.upgrade();
+        let Some(clock) = window.and_then(|w| w.window.frame_clock()) else {
+            return;
+        };
         if self.preview.part.due.replace(true) {
             return;
         }
         let weak = Rc::downgrade(self);
-        glib::idle_add_local_once(move || {
+        let handler = Rc::new(Cell::new(None));
+        let own = handler.clone();
+        // Comes after GTK's own, which lays the window out.
+        handler.set(Some(clock.connect_layout(move |clock| {
+            if let Some(own) = own.take() {
+                clock.disconnect(own);
+            }
             if let Some(loupe) = weak.upgrade() {
                 loupe.preview.part.due.set(false);
                 loupe.want_part();
             }
-        });
+        })));
+        clock.request_phase(gdk::FrameClockPhase::LAYOUT);
     }
 
     /// Ask for the part in view where the zoom has gone past the preview's pixels of an edited
@@ -207,6 +218,10 @@ impl Loupe {
         let Some((whole, grey)) = whole else {
             return self.decode_whole(&rel);
         };
+        // As right after the crop tool, whose render still shows. The next one asks again.
+        if !self.laid_out_for(&params.geometry) {
+            return;
+        }
         let Some(view) = self.viewer.in_view() else {
             return;
         };

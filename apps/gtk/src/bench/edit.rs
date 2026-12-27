@@ -14,6 +14,7 @@ use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::time::Instant;
 
 thread_local! {
@@ -222,7 +223,9 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                     return false;
                 }
                 println!("bench edit renamed rendered={shown}");
-                // The tool put down and the sun's edge in view, where the picture shows detail.
+                // The tool put down and the sun's edge in view, where the picture shows detail, while
+                // the preview is held back in the crop tool's layout.
+                crate::decodes::DELAY_MS.store(1500, Ordering::Relaxed);
                 loupe.set_tool(Tool::None);
                 loupe
                     .viewer()
@@ -234,6 +237,7 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                     window.window.queue_draw();
                     return false;
                 };
+                crate::decodes::DELAY_MS.store(0, Ordering::Relaxed);
                 let picture = shot_at.as_ref().map(|path| path.with_extension("part.png"));
                 if picture.is_some_and(|path| !shot(&window.window, &path)) {
                     return false;
@@ -246,9 +250,10 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                     vh * scale,
                     super::ms(at)
                 );
-                // The part in view at 100 %, one of its pixels to one of the screen's.
-                let fits = |n: i32, room: f64| n > 0 && f64::from(n) <= room * scale + 1.0;
-                if !fits(w, vw) || !fits(h, vh) || f64::from(w) < vw * scale / 2.0 {
+                // The part in view at 100 %, one of its pixels to one of the screen's, the photo being
+                // the larger both ways.
+                let fills = |n: i32, room: f64| (f64::from(n) - room * scale).abs() <= 1.0;
+                if !fills(w, vw) || !fills(h, vh) {
                     fail("edit", "the part in view at 100 % is not the view's size");
                 }
                 let before = loupe.parts_shown();

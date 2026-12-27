@@ -483,7 +483,6 @@ impl Loupe {
             profile: frame.profile,
         }));
         self.paint();
-        self.want_part();
     }
 
     /// What the viewer shows of `item`'s `decoded` photo: its render where [`Self::shows_render`]
@@ -527,6 +526,14 @@ impl Loupe {
         let rendered = self.preview.rendered.borrow();
         let rel = self.item()?.rel();
         rendered.as_ref().filter(|r| r.rel == rel)?.profile.clone()
+    }
+
+    /// Whether the render shown is turned and cropped as `geometry` is, so that a part of the view
+    /// is that part of the photo.
+    pub(super) fn laid_out_for(&self, geometry: &Geometry) -> bool {
+        let layout = |g: &Geometry| (g.rotate % 2, g.crop);
+        let rendered = self.preview.rendered.borrow();
+        (rendered.as_ref()).is_some_and(|r| layout(&r.geometry) == layout(geometry))
     }
 
     /// The geometry of what the picture shows, which the tools draw through.
