@@ -87,6 +87,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The copyright is read from `tiff:Copyright` where a sidecar holds no `dc:rights`, as digiKam reads the two, while darktable and Lightroom write `dc:rights` alone.
   A write changes only the fields that differ from what the file reads as, in `xmp:Rating`, `xmpDM:pick`, `xmp:Label`, `lr:hierarchicalSubject`, `dc:subject`, `dc:title`, `dc:description` and `dc:rights`.
   It also updates or removes each alias of a changed field that the file already holds, such as `digiKam:ColorLabel`, because digiKam would read the stale one first.
+  digiKam writes its label's number into `photoshop:Urgency` too, which colibri takes along only where it says the same as `digiKam:ColorLabel`, since Photo Mechanic can keep its colour class there and a newsroom a story's urgency.
   A tag change therefore also reaches ACDSee's `acdsee:categories` where a sidecar holds them, in the nested form digiKam writes, and a category there that is no tag of colibri's stays.
   A reject is `xmp:Rating="-1"` as darktable writes it, so a rejected photo's sidecar keeps no stars.
   Each edit is spliced into the original text and read back before the safe save, so every other byte stays as another tool wrote it.
@@ -261,8 +262,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The journal names the machine, its boot and the pid namespace the run had, since only there does `/proc` know its pid (user decision 2026-12-17).
   The ids of the machine and of its boot stand there as blake3 hashes keyed for colibri, since a journal may lie on a server and machine-id(5) has the machine's id kept from any network, so a journal with an older colibri's plain ids counts as another machine's.
   A journal of an earlier boot of this machine is played back at once, while one this `/proc` cannot see, another machine's or one from beside a Flatpak's sandbox, waits until its ctime is a day old, as a walk's leftover temp file does, and a journal from before the machine was kept counts as this machine's.
-  A file whose old name was taken since waits under its new one, and the file of that name under its own new one in turn, until a later open finds the old name free, and the log says which file waits for which name.
+  A photo whose old name, or that of one of its sidecars, was taken since waits under its new one with all its sidecars, one a rating made meanwhile included, and the photo of that name under its own new one in turn, until a later open finds the old names free, and the log says which file waits for which name.
   In a swap or a cycle a taken name leaves one name less than there are files, so one of those parked stays hidden until then.
+  A photo of which one file does not move, as one a server holds locked, stays where that file is, and the others are planned around it.
   A journal that leads out of the library is never played.
   A journal whose every file lies under its new name belongs to a run that has finished, so it goes and nothing moves.
   A journal that a run of a process still going left behind, since a file could not go back or its link broke off, is played back at the next open in that process too.
@@ -506,6 +508,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   At startup the shells written down for a library no longer among the recent ones are ended where no terminal shows them and forgotten, while a shell this state directory did not write down is left alone, and so is every shell while the config does not parse or lists no recent library.
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
+  Those directories go once the last process of the launch has ended, or after ten seconds, since a server still at work would make them anew.
   A drill sends its keys and clicks through the X server once the app has drawn what came before, and goes on once the window has handled them and drawn what they changed, so that a busy host slows it and does not fail it.
   A key held down leaves that wait no turn on a busy host, so it ends after five seconds at the latest.
   A wait of a drill's own is for the state it needs, and for a time only where the time is what it measures.
@@ -646,6 +649,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Packages** are a `.deb` and an `.rpm` (user decision 2026-12-26), which `make deb` and `make rpm` pack from what `make install` puts under `/usr`, with both servers required and the symbols in a package of their own.
   The distribution's own tools name the libraries the binaries link, so a package is built on the distribution it is for, which `build-aux/native-package.sh` does in a container.
   The script then installs it in a fresh container over an older version of itself, opens a generated library and takes the package away again, which has to leave no file behind.
+  Neither the app nor a server names a path of the machine that built it, as their builds give cargo's folder and the toolchain's sources names of their own (`--remap-path-prefix`) and a package that still holds one is refused, while a developer's own build keeps the paths in its panics.
   The app draws on an Xvfb outside that container, so the photos, the map and a video's first frame come from what the package brought and from nothing a test tool added.
   What the binaries need without linking it was found by leaving it out.
   GStreamer ends the app at its first video without `playbin3`, and GTK's GL ends it at its start without `libGLESv2`, which Fedora's GTK does not name, so both are required.
@@ -813,6 +817,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each writing of a journal holds a number of its own, so its etag moves on a server too whose etags are hashes of the content.
   sabre/dav, which Nextcloud builds on, goes by that header for every method, and a server that does not is told by one write that has to be refused, before anything moves, and gets no rename.
   Once an answer is missing nothing more is asked, since what the server did is unknown, and the next walk puts every file back or finds the run finished, and says so as `Event::PutBack`.
+  A `MOVE` the server refuses with a 4xx, as Nextcloud's 423 does for a locked file, surely left its file where it was, so a run then puts the others back at once and a journal played back goes on with them.
+  A journal that a refusal or a broken link kept from its end is tried again after one more walk, then after three, seven and so on, since a file may stay locked for long and each try writes the journal anew.
   A journal that waits for a taken name is played back once and then lies there until colibri starts next, or for a day where another machine finds it, so the walks in between move nothing on the server.
   Each walk looks for a journal as it lists the root, waits for a rename of this window and lets go of a listing one crossed.
   The index takes the new names with the etags the photos had, which Nextcloud keeps, so no photo is read again.
@@ -836,7 +842,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The loupe steps through that store, and `Window::current` names the photos the Info pane shows and the culling keys act on, the photo of the loupe or of the active side of compare or survey while that view is in front of the pane in front, the active photo of the duplicates or the selected suspects of the quality view while that tab is, and the grid's selection otherwise.
   The duplicate and quality views take the grid's item of each photo it holds and make one for the rest, which the grid takes in turn as it lists the photo, so a window holds one item a photo and a cull in a tab never writes what an edit in the grid has replaced.
   The photos of the loupes, compare and survey keep their items in the same way while the grid lists another folder, so a rename reaches them there.
-- A burst of the library's news is gathered for 200 ms, and the grid, the folders, the timeline, an open quality tab and the duplicates tab in front are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
+- A burst of the library's news is gathered for 200 ms, and the grid, the folders, the timeline and the duplicates or quality tab in front are then asked again on a worker, so a walk's thousands of changes cost a query every so often and never one each.
 
 ### Header bars
 
@@ -1153,7 +1159,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The first suspect is selected as a scan leaves none selected, so the Menu key and the culling keys have one, while a selection `Ctrl+Shift+A` emptied stays empty as long as the tab shows any of the same suspects, as in the grid.
 - A right click on a suspect opens the menu of the selection where it is part of it, else of the suspect alone, selected as a click would (Photo menu).
 - The culling keys act on the selection, the Info pane shows it, `C` compares the selected suspects (Compare), and Enter or a double-click opens a suspect itself in the loupe, as in the duplicates.
-- The scan runs again after each burst of the library's news, merged into the list by path as the grid's answers are, so the selection stays, and a banner counts the photos the analysis pass has yet to measure until it is done, when the scan runs again if a batch landed since it last ran.
+- The scan runs again after each burst of the library's news while the tab or compare opened from it is in front, and otherwise as it comes to the front, as the duplicates are looked for again.
+  Its answer is merged into the list by path as the grid's answers are, so the selection stays, and a banner counts the photos the analysis pass has yet to measure until it is done, when the scan runs again if a batch landed since it last ran.
 
 ### Culling
 
@@ -1265,7 +1272,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Overwrite Original… asks first and drops the photo's edits once the file holds them, and it is offered only for the formats colibri writes, so never for a RAW.
 - Copy Edits and Paste Edits (`Ctrl+Shift+C`, `Ctrl+Shift+V`) carry the adjustments from one photo onto the loupe's photo or the grid's selection, leaving out the spots and the geometry, which belong to the photo they were placed on.
   What lands is what differs from the baseline of the photo they were copied from, laid over each photo's own, so an untouched RAW's contrast neither reaches a JPEG nor leaves a RAW (user decision 2026-12-19).
-- A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… lays one, or none, onto the grid's selection and saves the photos into a folder, a bar counting the photos and a toast saying how it went.
+- A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… lays one, or none, onto the grid's selection and saves the photos into a folder, a bar below the dialog's page counting them, in sight however short the window is, and a toast saying how it went.
   Where a preset is saved, an edit preset from the Edit pane or an export preset from a save's dialog, or a search as a smart album, the button reads Overwrite while the name typed is taken, as Save As's does, and up to five names taken that hold what is typed are offered under it, to pick by Down and Enter or by a click (user decision 2026-12-22).
   A preset applies as on any photo, its values as they stand, while none saves each photo at its baseline.
   Its Cancel stays as the batch starts and stops the batch once the photos in flight are saved, while Escape closes the dialog and leaves the batch saving with the window's operation bar counting the photos, whose Stop stops it the same way.
@@ -1556,6 +1563,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `colibri photo.jpg`, a second launch's photo and Open File… (`win.open-file`), in the primary menu and on the start screen, open a photo in a window with no library, after accent's window without a vault, which shows it in the loupe while the arrows step through the other photos of its folder (user decision 2026-12-19).
 - Every photo named on the command line opens, as GNOME Files hands over the photos picked at once, those of one folder in one window on the first of them and those of each other folder in a window of their own, and the desktop file lists the image, RAW and video types colibri opens, so Files offers it for a photo (user decision 2026-12-19).
 - The folder's own photos, and none of its subfolders', are read from the folder into an index held in memory (`Library::loose`), so nothing but their sidecars and a rename's journal while it runs is written to disk and the folder never becomes a library, a recent one or the one reopened at startup.
+  A photo shows once there beside the file links to it, and a toast counts the photos left out for their names, as in a library.
   A watch of the folder alone, as the library's watcher watches each folder, brings in the photos another tool adds, removes or changes there as they land, and the photo in front reloads as it changes (user decision 2026-12-19).
 - The culling keys write sidecars as anywhere, and Edit, Save As, Rename and Move to Trash work, a rename with its toast's Undo and a photo moved to the Trash with the step to the next one, while the views over a whole library are not offered, the grid with its search, the Folders and Library panes with the timeline, the map, Go to Photo, the duplicates and the quality scan, and neither are Import, Geotag and the slideshow, which are offered in a library alone.
   A photo that a stopped rename had renamed opens under the name the opening put back.
