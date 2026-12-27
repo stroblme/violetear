@@ -1003,7 +1003,7 @@ fn photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
 }
 
 /// The path of a photo up to its extension, which its partners share.
-fn stem(rel: &str) -> &str {
+pub fn stem(rel: &str) -> &str {
     rel.rsplit_once('.').map_or(rel, |(stem, _)| stem)
 }
 

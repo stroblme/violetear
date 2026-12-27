@@ -11,7 +11,7 @@ mod content;
 mod edit;
 mod map;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use colibri_core::photo::{Flag, Kind, Meta, Photo};
 use colibri_core::query::{self, Query};
-use colibri_core::{library, motion, share, stack, thumb, trash};
+use colibri_core::{index, library, motion, share, stack, thumb, trash};
 
 use crate::content::{ContentCount, ContentModel};
 
@@ -357,17 +357,20 @@ impl PhotoLibrary {
         Ok(folders)
     }
 
-    /// The tags the photos carry, by name.
+    /// The tags the photos carry, by name, a pair counted once as [`photos`](Self::photos) lists it.
     pub fn tags(&self) -> Answer<Vec<Tag>> {
-        let mut counts = BTreeMap::new();
+        let mut pairs: BTreeMap<String, HashSet<String>> = BTreeMap::new();
         for photo in self.inner.photos_under("", &Query::default())? {
             for tag in photo.meta.tags {
-                *counts.entry(tag).or_default() += 1;
+                let stem = index::stem(&photo.rel).to_string();
+                pairs.entry(tag).or_default().insert(stem);
             }
         }
-        Ok((counts.into_iter())
-            .map(|(name, count)| Tag { name, count })
-            .collect())
+        let count = |(name, pairs): (String, HashSet<String>)| Tag {
+            name,
+            count: pairs.len() as u32,
+        };
+        Ok(pairs.into_iter().map(count).collect())
     }
 
     /// What the index knows of the photo at `rel`.
@@ -587,6 +590,33 @@ mod tests {
         }
         let rows = library.photos("path:b".to_string()).unwrap();
         assert_eq!(rows[0].place, None);
+    }
+
+    /// Browse counts what the grid then shows, so a pair with a tag in both sidecars is one.
+    #[test]
+    fn a_tag_counts_a_pair_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        std::fs::create_dir(&root).unwrap();
+        for name in ["a.CR3", "a.JPG", "b.JPG"] {
+            std::fs::write(root.join(name), b"").unwrap();
+        }
+        let library = PhotoLibrary::open(text(&root), text(&dir.path().join("cache"))).unwrap();
+        walked(&library);
+        for (name, tags) in [
+            ("a.CR3", &["raw", "trip"][..]),
+            ("a.JPG", &["trip"]),
+            ("b.JPG", &["trip"]),
+        ] {
+            let meta = Meta {
+                tags: tags.iter().map(|tag| tag.to_string()).collect(),
+                ..Default::default()
+            };
+            library.inner.set_meta(name, &meta).unwrap();
+        }
+        let tags = library.tags().unwrap().into_iter();
+        let counts: Vec<_> = tags.map(|tag| (tag.name, tag.count)).collect();
+        assert_eq!(counts, [("raw".to_string(), 1), ("trip".to_string(), 2)]);
     }
 
     /// The grid has one header a day, so a RAW without a time of its own stands under its partner's
