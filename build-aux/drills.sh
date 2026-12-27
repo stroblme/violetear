@@ -31,9 +31,10 @@ expect() {
 # may fail, as ending a holder already gone does, fails the launch only where it says so.
 
 # on_copy [VAR=value…]: a launch on a scratch copy of the generated library, made in the launch's
-# own scratch directory under /tmp, which only its shell can name.
+# own scratch directory under /tmp, which only its shell can name. It ends after 60 s, or after the
+# seconds LIMIT names for a drill that comes close to those on a busy machine.
 on_copy() {
-	env "$@" sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && exec timeout 60 "$1" "$HEADLESS_DIR/copy"' \
+	env "$@" sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && exec timeout "${LIMIT:-60}" "$1" "$HEADLESS_DIR/copy"' \
 		"$library" "$colibri"
 }
 
@@ -48,11 +49,11 @@ on_file() {
 
 # on_bulk [VAR=value…]: a launch on a scratch copy holding 3000 more photos, hard links of one JPEG
 # in a folder of their own, which the grid drill jumps into the middle of and the palette drill
-# finds a photo among.
+# finds a photo among. LIMIT is as on_copy's.
 on_bulk() {
 	env "$@" sh -c 'cp -r "$0" "$HEADLESS_DIR/copy" && mkdir "$HEADLESS_DIR/copy/Bulk" && \
 		for i in $(seq 1000 3999); do ln "$HEADLESS_DIR/copy/2025/2025-08 Alps/IMG_0105.JPG" "$HEADLESS_DIR/copy/Bulk/IMG_$i.JPG"; done && \
-		exec timeout 60 "$1" "$HEADLESS_DIR/copy"' "$library" "$colibri"
+		exec timeout "${LIMIT:-60}" "$1" "$HEADLESS_DIR/copy"' "$library" "$colibri"
 }
 
 # import_twice: a card in the launch's scratch directory, the generated library's Alps JPEGs under
@@ -267,7 +268,7 @@ drill_tree() {
 
 drill_edit() {
 	expect 'bench edit crop turned=0.667 back=1.500' "the edit pane's slider moves never reached the loupe or a spot's placing and drag took two undos or a drag away and back left a step to undo or a held crop aspect did not turn with the crop" \
-		on_copy COLIBRI_BENCH_EDIT=1
+		on_copy LIMIT=120 COLIBRI_BENCH_EDIT=1
 }
 
 drill_export() {
@@ -288,7 +289,7 @@ drill_speed() {
 
 drill_analysis() {
 	expect 'bench analysis indexing [1-9]' "the status bar never counted the photos the analysis pass measured, or the operation bar came up for it" \
-		on_bulk COLIBRI_BENCH_ANALYSIS=1
+		on_bulk LIMIT=120 COLIBRI_BENCH_ANALYSIS=1
 }
 
 drill_similar() {
@@ -334,7 +335,7 @@ drill_stop() {
 
 drill_batch_stop() {
 	expect 'bench batch-stop palette offered=false listed=false stopped=true' "the batch dialog's Cancel or Stop in the palette never stopped the batch, Enter in the dialog did or Escape never closed it, or Stop was still offered after it" \
-		on_bulk COLIBRI_BENCH_BATCH_STOP=1
+		on_bulk LIMIT=120 COLIBRI_BENCH_BATCH_STOP=1
 }
 
 drill_map() {

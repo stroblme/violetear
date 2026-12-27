@@ -170,6 +170,19 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
             fail("shows", what);
         }
     };
+    // Lead the keyboard from the entry down to the offer, once that is up for the word typed.
+    let to_offer = async |word: &str| {
+        let why = format!("{word} was never offered");
+        let said = || grid.offered().child().and_downcast::<gtk::Label>();
+        soon(&win, 5, "shows", &why, || {
+            let up = offer.is_mapped() && said()?.label().contains(&format!("“{word}”"));
+            up.then_some(())
+        })
+        .await;
+        xtest("key Down").await;
+        let why = "Down never reached the offer";
+        soon(&win, 5, "shows", why, || holds(&offer).then_some(())).await;
+    };
 
     // Off, nothing is offered, and a search typed all the same says where to turn it on.
     xtest("move 700 400; focus; key ctrl+f; type red; sleep 0.4").await;
@@ -202,10 +215,8 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
     grid.search.set_text("-rating:5 ");
     grid.search.set_position(-1);
     xtest("type red; sleep 0.6").await;
-    expect("the words typed were not offered", offer.is_mapped());
     picture("offer").await;
-    xtest("key Down; sleep 0.2").await;
-    expect("Down never reached the offer", holds(&offer));
+    to_offer("red").await;
     xtest("key Up; sleep 0.2").await;
     expect("Up never led back to the entry", holds(&entry));
     grid.search.set_position(-1);
@@ -322,15 +333,16 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
     located("the map never found them again", expected).await;
     expect("the map raised a toast", !window.toasts.up());
     window.back_to_grid();
-    // Each key once the one before it has shown what it is for.
-    for steps in ["key ctrl+f; type red; sleep 0.6", "key Down", "key Escape"] {
-        xtest(steps).await;
-    }
+    xtest("key ctrl+f; type red").await;
+    to_offer("red").await;
+    xtest("key Escape").await;
     expect("Escape on the offer never hid the bar", !grid.searching());
 
     // Nothing found, which leaves the keyboard in the entry, while the pass says it has photos left
     // and once it has none.
-    xtest("key ctrl+f; type zebra; sleep 0.6; key Down; key Return").await;
+    xtest("key ctrl+f; type zebra").await;
+    to_offer("zebra").await;
+    xtest("key Return").await;
     window.analysed(16, 1234, true);
     empty("waiting", "No Results Yet", false).await;
     expect("no results lost the keyboard", holds(&entry));
