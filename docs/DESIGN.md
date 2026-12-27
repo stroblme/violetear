@@ -432,6 +432,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core, with no system C library, so the remote `colibri-cli` decodes the same way.
   Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
   A JPEG without a profile whose EXIF names Adobe RGB, by the `R03` of DCF's option files in its InteroperabilityIndex, is read in that space and saved with its profile, while an uncalibrated ColorSpace without an index names none and stays sRGB, as in darktable.
+  A save of it in sRGB names sRGB's index `R98` beside the ColorSpace it sets to sRGB.
   The colour of a matrix profile is the sum of what its three channels add, so an 8-bit photo converts through a table of what each level adds, in about 6 ns a pixel where moxcms's exact way takes 58 to 92 on AMCOMP at a load of 32 (2026-12-27), and one whose profile holds a table of colours goes that way still.
   A PNG's colour space comes from its cICP, iCCP, sRGB or gAMA with cHRM, in the order the PNG specification ranks them, while a cICP of a transfer moxcms has no curve for, as PQ's or HLG's, is passed over.
   A grey photo converts through its grey profile, and a CMYK JPEG or TIFF through its CMYK profile into 16-bit Rec.2020, its ink read past `image`, which turns CMYK into RGB by a formula of its own.
@@ -445,13 +446,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A HEIF and an AVIF state their size all the same, the `ispe` of their primary picture cropped by its `clap` and turned by its `irot` in the order it names them, and lie upright whatever their EXIF says, as the format asks of a reader.
 - **A RAW's embedded picture** (`raw`) is its thumbnail and stands in for its development in the loupe, the full-size one where it holds one, else its preview, else its thumbnail, turned by the RAW's own orientation and read through `rawler` (pure Rust, LGPL-2.1, user decision 2026-12-17), which develops it too.
   rawler reads the previews of ARW, SR2, CR2, CR3, DNG, NEF, NRW, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet.
-  A RAW that holds none it reads, as an ORF, is developed in its picture's place (`thumb::pixels`), at half its size for its thumbnail, the loupe, compare and survey, and whole for a zoom in compare.
+  rawler hands out neither the profile nor the EXIF of that picture, so colibri reads it as Adobe RGB where the RAW says its camera was set to that, by the ColorSpace of an ARW, CR2, CR3 or RAF, the maker note of a NEF, NRW or PEF, the PreviewColorSpace of a DNG or the EXIF of an RW2's own JPEG, and as sRGB elsewhere.
+  An uncalibrated ColorSpace counts there, unlike in a JPEG, since of these cameras only a Canon has a third space, HDR PQ, whose picture rawler does not read, and a CR2 names sRGB's index beside it.
+  A RAW that holds none it reads, as an ORF, or one too small for the size asked for (Thumbnails) is developed in its picture's place (`thumb::pixels`), at half its size for its thumbnail, the loupe, compare, survey and the analysis pass, and whole for a zoom in compare.
   A RAW whose camera rawler does not know, a Sigma X3F and the SRF of a Sony F828 neither hold a picture it reads nor develop, so they keep the broken-image sign.
   Such a thumbnail took 0.6 s and up to 270 MB for an ORF of up to 20 MP, and 2.7 s and up to 1 GB for a high-resolution shot of 50 to 80 MP, measured over 86 samples from raw.pixls.us on AMCOMP at a load of 17 (2026-12-26), while a RAW that holds a picture costs what it did.
   The developments that run at once take a quarter of the available memory at most, each counted at 18 bytes for every byte of its RAW, the most measured of any but the smallest, so in a grid of them the others wait their turn (`thumb::in_turn`).
   The `.desktop` file names a RAW format only where every sample of it shows, so it names DCR, KDC and ORF, but not CRW, MRW, SRF, X3F or the `.raw` of several makers.
   Its capture time, camera, lens, exposure, place and orientation come through rawler too where `kamadak-exif` reads none, as of a CR3, RAF, ORF or RW2, while the camera goes by the name the file itself holds, `Canon EOS R6` where rawler cleans it to `EOS R6`, so a RAW alone goes with the bursts, the stacks and the `{camera}` of its JPEG.
-  Its size is the one it develops into, which a DNG's header, a CR2's EXIF and a CR3's own box state.
+  rawler reads nothing but the camera of a CRW, so its capture time, orientation, exposure and focal length come from the records of its CIFF heap (`raw::ciff`), which ends in its directory, so a CRW is read whole at once.
+  Its size is the one it develops into, which a DNG's header, a CR2's EXIF and a CR3's own box state, and square pixels are what it counts where the photosites are not square.
   For the others rawler works it out without a photosite read, from the bytes it reads the EXIF from where those suffice, else from the file's first and last half megabyte with zeros between them, or from its first 8 MiB and its last megabyte.
   A camera rawler does not know leaves the size its header gives the sensor, and one that gives none leaves no size.
   The EXIF of a TIFF and of a RAW built like one is read from its directories wherever they lie, about a quarter of a megabyte of a CR2 or a DNG, where it took the first megabyte or the whole file before.
@@ -460,12 +464,16 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Of 29 samples from raw.pixls.us 23 read from the head, in under 3 ms in place of 7 to 28, and all 29 read as the whole file does.
 - **A RAW is developed** (`raw::develop`) through rawler into linear Rec.2020, at half its size for a screen's preview and whole for a part at 100 %, a save, an export and a print.
   Its photosites are scaled from the black to the white level and multiplied by the camera's white balance as shot, the gains divided by the least so the sensor's white stays at one.
+  The photosites of a Nikon D1X are twice as tall as wide and those of a Kodak DC120 half again as wide as tall, so their development is resized to the size rawler gives their camera's pictures, 3009 × 1962 for the 4012 × 1308 of a D1X.
+  A DNG from before version 1.1 stores 16 bits behind a difference of 16 in its lossless JPEG, which the JPEG standard leaves out and rawler misreads, so colibri reads such tiles itself (`raw::tiles`), as a YI 4K and a YIAC 3 write them.
   A blown photosite is then rebuilt from the other colours about it and the tint of what lies around the blown spot (`raw::highlights`), darktable's inpaint opposed (GPL-3.0-or-later) ported with its copyright lines, so a cloud shows its structure again and a lamp keeps its colour.
   Where all three colours near the sensor's white colibri takes them to one white, since its roll-off keeps a hue that darktable's tone mapping bleaches.
   Blown starts at 98.7 % of white as in darktable, so a sensor that saturates a little below the level its file names is caught too, and a photo with nothing blown passes the step unchanged.
+  Where all three colours of a mosaic stop at one value further down, from three quarters of that level on and each with more than 100 photosites on it, colibri takes that value for white, as a Huawei P10's DNG stops at 959 of 1023 and a YIAC 3's at 95 % of its level, which left their blown skies pink.
   The step took 0.1 s more of a 24 MP ARW with 1 % of it blown at half size and nothing measurable of a 33 MP one with nothing blown, on AMCOMP at a load of 26 to 33 (2026-12-26).
   rawler reads the white balance of a Kodak DCR only where Kodak's software wrote one and a KDC's from a place not every camera keeps it in, so there colibri takes the levels the camera notes for the preset it was set to, as dcraw does.
   The mosaic of a KDC or an ORF is the one its EXIF names, since rawler has that of a Z981, an E-10 and Olympus's high-resolution shots wrong.
+  The black level of an ORF of fewer than 12 bits is the one its maker note states, since rawler has too low a one for an E-10, which came out hazy, and for an E-20.
   A RAW that names no white balance at all, as a CHDK dump of a PowerShot's sensor, is balanced for daylight by the camera's colour matrix, which dcraw does too, since without any it came out green.
   A demosaic then fills in the colours each photosite lacks, RCD ported from darktable whole, where rawler's PPG left false colour along fine branches, and the mean of each colour of a 2 × 2 block at half size.
   An X-Trans sensor takes rawler's Markesteijn whole and the mean of a 3 × 3 block at a third, which took a 40 MP preview from 6.8 s to 1.4 s.
@@ -1020,7 +1028,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The loupe's store develops each RAW once its embedded picture has landed, a decode queued as any other, so the RAWs decoded ahead are developed too.
   One that holds no picture lands developed, so it is developed once, and the thumbnail's blur stands in for it until then.
   Stepping through 33 MP a7C II ARWs every 400 ms showed each development 93 to 242 ms after its step, keeping about three cores busy, on AMCOMP at a load of 22 (2026-12-19).
-  A zoom counts the RAW's own pixels, and compare and survey show its embedded picture, or its development where it holds none.
+  A zoom counts the RAW's own pixels, and compare and survey show its embedded picture, or its development where it holds none or too small a one.
 - Another file the core cannot decode shows as GDK reads it, else as its thumbnail, else as an `AdwStatusPage` saying why it cannot be shown yet, while GDK never reads a RAW or a video, which it would read whole.
 - Zoom and pan follow accent's image tab, so `+` and `-` step a tenth, `Ctrl+0` fits and `Ctrl+1` is 100 %, Ctrl+scroll keeps what is under the pointer there, a pinch zooms between the fingers, and a drag moves a zoomed photo.
   A zoom counts the file's own pixels, 100 % being one of them to one of the display's, so a zoom past what the preview holds decodes the photo whole and swaps it in.
@@ -1077,6 +1085,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `C` in the grid or the loupe shows two photos side by side, as Lightroom's Compare view does, the select on the left and the candidate on the right, each over its name, stars, label and flag.
   With two or more photos selected the candidate steps through the rest of the selection, and with one it steps through the folder from the photo after it.
   Each side shows a stand-in until its photo lands, as the loupe does (Loupe), an edited photo's too, since compare shows each photo as its file is, but no video's, which lands as a small frame of it.
+  A RAW's embedded picture, or its development at half its size, is laid out at the photo's size where the view has room for more than it holds, so it lands where its stand-in was, softer than the photo is.
 - `C` in the duplicates or similar photos tab compares in place, the active photo with the rest of its group, and in the quality tab the selected suspects, or the one selected with the rest of the suspects as the grid takes its folder (user decision 2026-12-16).
   Compare then steps through a list of its own, which follows the tab as it lists its photos again, taking in the group's new photos or dropping those the tab no longer lists.
   Opened from the grid or the loupe it follows the grid's photos as it lists them again, or the selection's photos it still lists where it opened on a selection, and stays as it is where they hold neither side, as after a side's Open showed another folder.
