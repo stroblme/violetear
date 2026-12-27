@@ -511,6 +511,11 @@ drill_remote_rename() {
 		elsewhere COLIBRI_BENCH_REMOTE_RENAME
 }
 
+drill_dav_rename() {
+	expect 'bench dav-rename undone ' "a rename on a library over WebDAV was never planned or run on the server, or the grid's item never took the new name, or the window's Undo never gave the photo its name back" \
+		elsewhere COLIBRI_BENCH_DAV_RENAME
+}
+
 drill_remote_geotag() {
 	expect 'bench remote-geotag undone .* place=none' "Geotag from GPX on a library over ssh never wrote the places into the host's sidecars, or its Undo never took them back" \
 		elsewhere COLIBRI_BENCH_REMOTE_GEOTAG

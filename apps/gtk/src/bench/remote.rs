@@ -376,10 +376,11 @@ enum Leg {
 
 /// The drills of writes on a library elsewhere, each the variable naming the library, whether it
 /// is served over WebDAV (else through `colibri-cli serve` on a pipe), and the write.
-const LEGS: [(&str, bool, Leg); 6] = [
+const LEGS: [(&str, bool, Leg); 7] = [
     ("COLIBRI_BENCH_REMOTE_DELETE", false, Leg::Delete),
     ("COLIBRI_BENCH_DAV_DELETE", true, Leg::Delete),
     ("COLIBRI_BENCH_REMOTE_RENAME", false, Leg::Rename),
+    ("COLIBRI_BENCH_DAV_RENAME", true, Leg::Rename),
     ("COLIBRI_BENCH_REMOTE_GEOTAG", false, Leg::Geotag),
     ("COLIBRI_BENCH_DAV_GEOTAG", true, Leg::Geotag),
     ("COLIBRI_BENCH_REMOTE_DUPLICATES", false, Leg::Duplicates),
@@ -473,11 +474,7 @@ async fn delete(window: &Rc<Window>, drill: &str, root: &Path, dav: bool) {
     if heading != wanted {
         fail(drill, &format!("the question is not {wanted}"));
     }
-    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_ELSEWHERE_SHOT") {
-        glib::timeout_future(Duration::from_millis(500)).await;
-        super::tree::next_frame(window).await;
-        super::shot(&window.window, Path::new(&shot));
-    }
+    shot_elsewhere(window).await;
     dialog.emit_by_name::<()>("response", &[&"delete"]);
     dialog.close();
     let why = "the files never went, or the grid never let go of the stack or selected the photo after it";
@@ -512,6 +509,16 @@ async fn delete(window: &Rc<Window>, drill: &str, root: &Path, dav: bool) {
     println!("bench {drill} removed loupe={}", after.rel());
 }
 
+/// Picture the window with the dialog open on it into `COLIBRI_BENCH_ELSEWHERE_SHOT`, where it
+/// names a file, once the dialog has come up.
+async fn shot_elsewhere(window: &Rc<Window>) {
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_ELSEWHERE_SHOT") {
+        glib::timeout_future(Duration::from_millis(500)).await;
+        super::tree::next_frame(window).await;
+        super::shot(&window.window, Path::new(&shot));
+    }
+}
+
 /// The photo the rename leg renames, and the name `{name}-r` gives it.
 const RENAMED: (&str, &str) = (
     "2025/2025-03 Lisbon/DSCF0004.JPG",
@@ -519,9 +526,10 @@ const RENAMED: (&str, &str) = (
 );
 
 /// Rename the first photo of [`RENAMED`] by `{name}-r` through the Rename dialog, planned and run
-/// on the host, and print `bench <drill> renamed <rel>` once the host holds it under the new name
-/// and the grid's item has taken it. Then walk the window's history back and print `bench <drill>
-/// undone <rel>` once the host holds it under its name again.
+/// on the host or the server, and print `bench <drill> renamed <rel>` once the library there holds
+/// it under the new name and the grid's item has taken it, the dialog with its plan pictured into
+/// `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file. Then walk the window's history back and
+/// print `bench <drill> undone <rel>` once the library holds it under its name again.
 async fn rename(window: &Rc<Window>, drill: &str, root: &Path) {
     let win = window.window.downgrade();
     let Some(grid) = window.grid() else {
@@ -542,6 +550,7 @@ async fn rename(window: &Rc<Window>, drill: &str, root: &Path) {
     dialog.set_template("{name}-r");
     let why = "the plan never came from the host";
     soon(&win, 10, drill, why, || dialog.ready().then_some(())).await;
+    shot_elsewhere(window).await;
     dialog.confirm();
     let at = |rel: &str| root.join(rel).exists();
     let why = "the host never held the photo under its new name, or the grid's item never took it";

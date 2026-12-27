@@ -86,6 +86,10 @@ struct Shared {
     /// How much of each body is sent, and how long the connection then stays open.
     cut: Mutex<Option<(usize, Duration)>>,
     etags: Mutex<Etags>,
+    /// After how many more writes the link is gone, and whether the last of them is carried out.
+    severed: Mutex<Option<(usize, bool)>>,
+    /// Whether it goes by a request's `If`.
+    heeds_if: Mutex<bool>,
     /// The kind its previews say they are.
     previews: Mutex<&'static str>,
 }
@@ -111,6 +115,8 @@ impl Dav {
             slow: Mutex::default(),
             cut: Mutex::default(),
             etags: Mutex::new(Etags::Strong),
+            severed: Mutex::default(),
+            heeds_if: Mutex::new(true),
             previews: Mutex::new("image/jpeg"),
         });
         let serving = shared.clone();
@@ -166,6 +172,18 @@ impl Dav {
         *self.shared.etags.lock().unwrap() = etags;
     }
 
+    /// Have the link break off at the `n`th write from now, `PUT`, `MOVE` or `DELETE`, which gets no
+    /// answer and is carried out where it `lands`, and take nothing after it, or with `None` have
+    /// the link back.
+    pub fn sever(&self, at: Option<(usize, bool)>) {
+        *self.shared.severed.lock().unwrap() = at;
+    }
+
+    /// Go by the `If` of a request from now on, as RFC 4918 has it, or by none.
+    pub fn heed_if(&self, heeds: bool) {
+        *self.shared.heeds_if.lock().unwrap() = heeds;
+    }
+
     /// Say from now on that its previews are of `kind`, as `image/avif`.
     pub fn preview_as(&self, kind: &'static str) {
         *self.shared.previews.lock().unwrap() = kind;
@@ -207,6 +225,17 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     shared.requests.lock().unwrap().push(request.clone());
     let slow = *shared.slow.lock().unwrap();
     std::thread::sleep(slow);
+    if let Some((left, lands)) = shared.severed.lock().unwrap().as_mut() {
+        let writes = matches!(method, "PUT" | "MOVE" | "DELETE");
+        *left -= usize::from(writes && *left > 0);
+        if *left == 0 {
+            // The one it broke off at alone, and nothing after it.
+            if std::mem::take(lands) && writes {
+                respond(shared, &request, &body);
+            }
+            return Ok(());
+        }
+    }
 
     let (status, headers, body) = respond(shared, &request, &body);
     let mut out = stream;
@@ -266,6 +295,17 @@ fn respond(shared: &Shared, request: &Request, body: &[u8]) -> Answer {
     };
     let rel = rel.trim_matches('/');
     let file = shared.root.join(rel);
+    if let Some(held) = (request.header("if")).filter(|_| *shared.heeds_if.lock().unwrap()) {
+        let held = (held.strip_prefix('<')).and_then(|held| held.split_once("> (["));
+        let (path, asked) = held.expect("an If names a file by its path and etag");
+        let file = local(shared, path);
+        if !file.is_file() {
+            return (404, Vec::new(), Vec::new());
+        }
+        if !matches(shared, &file, asked.trim_end_matches("])")) {
+            return (412, Vec::new(), Vec::new());
+        }
+    }
     match request.method.as_str() {
         "PROPFIND" => propfind(shared, rel, request.header("depth") == Some("1")),
         "GET" => get(shared, rel, &file, request),
@@ -279,6 +319,7 @@ fn respond(shared: &Shared, request: &Request, body: &[u8]) -> Answer {
             (204, Vec::new(), Vec::new())
         }
         "DELETE" => (404, Vec::new(), Vec::new()),
+        "MOVE" => rename(shared, &file, request),
         _ => (405, Vec::new(), Vec::new()),
     }
 }
@@ -446,6 +487,36 @@ fn put(shared: &Shared, file: &Path, request: &Request, body: &[u8]) -> Answer {
     let status = if there { 204 } else { 201 };
     let tag = sent(shared, etag(file)).map(|tag| ("ETag", tag));
     (status, tag.into_iter().collect(), Vec::new())
+}
+
+/// The file `path` of a request names, `path` being percent-encoded.
+fn local(shared: &Shared, path: &str) -> PathBuf {
+    let path = percent_decode_str(path).decode_utf8().unwrap();
+    let rel = path.strip_prefix(shared.prefix).unwrap();
+    shared.root.join(rel.trim_matches('/'))
+}
+
+/// A `MOVE`, which keeps the file on a Nextcloud, its id and etag with it, and on a plain server
+/// makes a copy of the same mtime, as one over an object store does, whose etag is another.
+fn rename(shared: &Shared, file: &Path, request: &Request) -> Answer {
+    let to = request.header("destination").unwrap();
+    let to = local(shared, &to[to.find(shared.prefix).unwrap()..]);
+    if !file.is_file() {
+        return (404, Vec::new(), Vec::new());
+    }
+    if to.exists() && request.header("overwrite") == Some("F") {
+        return (412, Vec::new(), Vec::new());
+    }
+    match shared.nextcloud {
+        true => std::fs::rename(file, to).unwrap(),
+        false => {
+            let mtime = std::fs::metadata(file).unwrap().modified().unwrap();
+            std::fs::copy(file, &to).unwrap();
+            (std::fs::File::open(to).unwrap().set_modified(mtime)).unwrap();
+            std::fs::remove_file(file).unwrap();
+        }
+    }
+    (201, Vec::new(), Vec::new())
 }
 
 /// The photo itself as its preview, for a JPEG, and none of any other file, as Nextcloud without

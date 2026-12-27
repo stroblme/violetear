@@ -391,11 +391,13 @@
 //!   the stack's photos and sidecars are gone and the grid selects the photo after it, and on a
 //!   host `bench remote-delete removed loupe=<rel>` once the loupe stepped on from a photo another
 //!   tool removed there.
-//! - `COLIBRI_BENCH_REMOTE_RENAME=<library>` with a library inside `/tmp`: opens it as
-//!   `COLIBRI_BENCH_REMOTE` does, renames `DSCF0004.JPG` by `{name}-r` through the Rename dialog,
-//!   planned and run on the host, and prints `bench remote-rename renamed <rel>` once the host
-//!   holds it under the new name and the grid's item took it, then walks the window's history back
-//!   and prints `bench remote-rename undone <rel>` once the host holds it under its name again.
+//! - `COLIBRI_BENCH_REMOTE_RENAME=<library>` and `COLIBRI_BENCH_DAV_RENAME=<library>` with a
+//!   library inside `/tmp`: open it as `COLIBRI_BENCH_REMOTE` and `COLIBRI_BENCH_DAV` do, rename
+//!   `DSCF0004.JPG` by `{name}-r` through the Rename dialog, planned and run on the host or the
+//!   server and pictured into `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file, and print `bench
+//!   <drill> renamed <rel>` once the library there holds it under the new name and the grid's item
+//!   took it, then walk the window's history back and print `bench <drill> undone <rel>` once it
+//!   holds it under its name again.
 //! - `COLIBRI_BENCH_REMOTE_GEOTAG=<library>` and `COLIBRI_BENCH_DAV_GEOTAG=<library>` with a
 //!   library inside `/tmp`: open it as `COLIBRI_BENCH_REMOTE` and `COLIBRI_BENCH_DAV` do, geotag
 //!   the Family folder from a GPX beside it through the Geotag dialog and print `bench <drill>

@@ -1,5 +1,6 @@
 //! A WebDAV server over HTTP/1.1, through ureq and rustls: listings (`PROPFIND`), ranged and whole
-//! `GET`s, `PUT`s gated on the server's etags, `DELETE`s, and Nextcloud's previews.
+//! `GET`s, `PUT`s gated on the server's etags, `MOVE`s that never overwrite, `DELETE`s, and
+//! Nextcloud's previews.
 //!
 //! The login goes as HTTP Basic authentication on every request, so an `http://` address is
 //! refused unless it names this machine. TLS trusts the system's root certificates, as GNOME's own
@@ -8,7 +9,7 @@
 use std::io::{Read, Write};
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -117,6 +118,9 @@ pub(crate) struct Server {
     host: String,
     /// Set as the library goes, so a walk under way ends at its next request.
     stopped: AtomicBool,
+    /// How many batch renames ran, held by the one under way, so no walk lists a library whose
+    /// files are on the move.
+    pub renames: Mutex<u64>,
 }
 
 impl Server {
@@ -171,6 +175,7 @@ impl Server {
             previews,
             host: host.to_string(),
             stopped: AtomicBool::new(false),
+            renames: Mutex::default(),
         })
     }
 
@@ -330,6 +335,50 @@ impl Server {
     pub fn delete(&self, rel: &str) -> Result<()> {
         self.send(rel, self.request("DELETE", &self.url(rel)).body(()))?;
         Ok(())
+    }
+
+    /// Rename the file at `from` to `to`, refused as [`colibri_core::Error::Exists`] where something
+    /// holds `to`, or where the file the `gate` names is not at its etag any more.
+    pub fn rename(&self, from: &str, to: &str, gate: &(String, String)) -> Result<()> {
+        let request = (self.gated("MOVE", from, gate))
+            .header("Destination", self.url(to))
+            .header("Overwrite", "F")
+            .body(());
+        match self.send(from, request) {
+            Err(Error::Core(colibri_core::Error::ChangedOnDisk { .. })) => {
+                Err(colibri_core::Error::Exists(to.to_string()).into())
+            }
+            sent => sent.map(drop),
+        }
+    }
+
+    /// Fail unless the server goes by an `If`, asked with a write of `bytes`, which the file at
+    /// `rel` holds already, on the condition of an etag it is not at.
+    pub fn heeds_if(&self, rel: &str, bytes: &[u8]) -> Result<()> {
+        let other = (rel.to_string(), "\"another\"".to_string());
+        match self.send(rel, self.gated("PUT", rel, &other).body(bytes)) {
+            Err(Error::Core(colibri_core::Error::ChangedOnDisk { .. })) => Ok(()),
+            Err(e) => Err(e),
+            Ok(_) => Err(Error::Remote(format!(
+                "{} ignores the If header, without which a rename cut short cannot be put back safely",
+                self.host
+            ))),
+        }
+    }
+
+    /// Delete the file at `rel`, one of colibri's own, for good, which Nextcloud's trash bin would
+    /// keep otherwise.
+    pub fn forget(&self, rel: &str) -> Result<()> {
+        let request = (self.request("DELETE", &self.url(rel))).header("X-NC-Skip-Trashbin", "true");
+        self.send(rel, request.body(())).map(drop)
+    }
+
+    /// A request for the file at `rel` that goes by the etag of the file `gate` names, RFC 4918's
+    /// `If` with that file's path as its tag.
+    fn gated(&self, method: &str, rel: &str, gate: &(String, String)) -> http::request::Builder {
+        let (path, etag) = (format!("{}{}", self.base_path, gate.0), &gate.1);
+        self.request(method, &self.url(rel))
+            .header("If", format!("<{}> ([{etag}])", escaped(&path)))
     }
 
     /// Whether a delete goes into a trash bin it can be restored from, as Nextcloud's does while

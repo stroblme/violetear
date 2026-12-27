@@ -2,8 +2,9 @@
 //!
 //! [`DavLibrary`] offers the reads and writes of `colibri_core::Library` and of colibri-api's
 //! `RemoteLibrary`, so a window can hold any of them behind one type. The server's files and
-//! sidecars stay the truth, and nothing but the sidecars `set_meta` writes is ever written there,
-//! while `delete` deletes photos with their sidecars.
+//! sidecars stay the truth, and nothing but the sidecars `set_meta` writes and the journal of a
+//! batch rename is ever written there, while `delete` deletes photos with their sidecars and
+//! `rename` gives both new names (`moves`).
 //! The index is the core's own SQLite file in `~/.cache/colibri/index/`, one per address, written
 //! through the core's rows by a worker that walks the server (`walk`) and asks it again every
 //! [`POLL`]. A photo's or a thumbnail's bytes go into colibri-api's etag cache, so the loupe and
@@ -12,6 +13,7 @@
 pub mod download;
 mod http;
 pub mod login;
+mod moves;
 mod walk;
 
 #[cfg(any(test, feature = "test-server"))]
@@ -30,9 +32,11 @@ use colibri_api::transfer::{self, Cache};
 use colibri_api::{Error, Result, ssh};
 use colibri_core::fs::Etag;
 use colibri_core::index::{Index, Timeline};
+use colibri_core::rename::{self, Plan, Report};
 use colibri_core::{Coming, Event, Kind, Meta, Photo, Query, library, paths, sidecar, thumb};
 
 use crate::http::{PREVIEWS, Server};
+use crate::moves::Moves;
 use crate::walk::Sidecars;
 
 /// How often the worker asks the server whether the library changed, one request when it has
@@ -262,10 +266,39 @@ impl DavLibrary {
                 done.push((lightroom, gone));
             }
         }
+        self.walk_soon();
+        Ok(done)
+    }
+
+    /// Plan renaming the photos at `rels` by `template` in their folders, against what the server
+    /// lists now, every conflict found before anything moves.
+    pub fn rename_plan(&self, rels: &[String], template: &str) -> Result<Plan> {
+        let files = Moves::new(&self.server, Some(&self.index));
+        Ok(rename::plan_in(Path::new(""), rels, template, &files)?)
+    }
+
+    /// Make `plan`'s renames on the server, as [`rename::run_in`] makes them, answering the report
+    /// whose plan runs them back. The index follows at once, and the worker walks, which puts back
+    /// what a link lost on the way left.
+    pub fn rename(&self, plan: &Plan) -> Result<Report> {
+        let mut renames = lock(&self.server.renames);
+        let ran = rename::run_in(plan, &Moves::new(&self.server, None));
+        *renames += 1;
+        if ran.is_ok()
+            && let Err(e) = walk::follow(&mut self.index(), &plan.moves)
+        {
+            tracing::warn!("the index follows a rename at the next walk: {e}");
+        }
+        drop(renames);
+        self.walk_soon();
+        Ok(ran?)
+    }
+
+    /// Have the worker walk at once.
+    fn walk_soon(&self) {
         if let Some(stop) = &self.stop {
             let _ = stop.send(());
         }
-        Ok(done)
     }
 
     /// A local copy of a thumbnail of the photo at `rel`, `edge_px` pixels at most either way:

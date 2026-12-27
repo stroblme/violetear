@@ -1,21 +1,27 @@
 //! Batch renaming in place: the selected photos named by a template, each with its RAW+JPEG
 //! partners and their sidecars, planned first so that every conflict shows before anything moves.
 //!
-//! The library's watcher sees the renames, so nothing here tells the index.
+//! The library's watcher sees the renames, so nothing here tells the index. The files lie on the
+//! disk or on a server ([`Files`]), whose client tells its index itself.
 
 mod journal;
 mod template;
 
-pub(crate) use journal::{is_journal, recover};
+pub(crate) use journal::recover;
+pub use journal::{is_journal, recover_in};
 pub use template::TOKENS;
-pub(crate) use template::{Fields, Group, Template, ext, groups, stem};
+pub(crate) use template::{Fields, Group, Template, ext, groups, groups_in, stem};
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, SystemTime};
 
+use chrono::NaiveDateTime;
+
+use crate::fs::Etag;
 use crate::photo::Kind;
-use crate::{Error, Result, sidecar};
+use crate::{Error, Result, exif, sidecar};
 
 /// The renames of one batch, which [`run`] makes.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -54,19 +60,137 @@ pub enum Conflict {
     Partner { to: String, from: String },
 }
 
+/// Where the files a rename moves lie: the disk, or a server a library is read from over WebDAV.
+/// Each path is one of the plan's joined to its root.
+pub trait Files: Sync {
+    /// What a run's journal ends in, another here than on a server, so a folder a sync client
+    /// keeps of one never has its journal played back here by etags that are the server's.
+    const JOURNAL: &str;
+
+    /// What the folder `dir` holds, the size of each by its name, and nothing for one not made yet.
+    fn sizes(&self, dir: &Path) -> Result<HashMap<String, u64>>;
+    /// When `photo` was taken and the camera's model, `None` where it does not say when.
+    fn taken(&self, photo: &Path) -> Option<(NaiveDateTime, String)>;
+    /// The mtime of `photo`.
+    fn mtime(&self, photo: &Path) -> Result<SystemTime>;
+    /// Lightroom's sidecar of the RAW `photo` where it has one of its own ([`sidecar::lightroom_in`]).
+    fn lightroom(&self, photo: &Path) -> Result<Option<PathBuf>>;
+
+    /// What tells the file at `path` from any other under whatever name a rename gives it.
+    fn etag(&self, path: &Path) -> Result<Etag>;
+    /// Whether something is at `path`, a dangling link too.
+    fn holds(&self, path: &Path) -> bool;
+    /// Rename `from` to `to`, refused as [`Error::Exists`] where something holds `to`.
+    fn rename(&self, from: &Path, to: &Path) -> Result<()>;
+    /// Whether the rename that failed surely left its file where it was, which a server whose
+    /// answer got lost does not say.
+    fn stayed(&self) -> bool {
+        true
+    }
+
+    /// The names in the library's root that may be journals, with how long each has lain untouched.
+    fn journals(&self, root: &Path) -> Vec<(String, Duration)>;
+    /// Write a run's journal, before its first rename.
+    fn keep(&self, journal: &Path, text: &str) -> Result<()>;
+    fn load(&self, journal: &Path) -> Result<String>;
+    /// Write `text` over the journal just loaded, to be the only one who plays it back, and have a
+    /// rename of its run that is still on its way refused.
+    fn take_over(&self, _journal: &Path, _text: &str) -> Result<()> {
+        Ok(())
+    }
+    fn remove(&self, journal: &Path) -> Result<()>;
+}
+
+/// The file system, on which a rename has happened or not once its process has gone.
+pub(crate) struct Disk;
+
+impl Files for Disk {
+    const JOURNAL: &str = ".journal";
+
+    fn sizes(&self, dir: &Path) -> Result<HashMap<String, u64>> {
+        let failed = |e| Error::io(dir.display(), e);
+        let mut sizes = HashMap::new();
+        match std::fs::read_dir(dir) {
+            Ok(entries) => {
+                for entry in entries {
+                    let entry = entry.map_err(failed)?;
+                    // A file gone since the listing, as a save's temp file renamed over its
+                    // photo's sidecar, is not there to collide with.
+                    let size = match entry.metadata() {
+                        Ok(meta) => meta.len(),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                        Err(e) => return Err(failed(e)),
+                    };
+                    sizes.insert(entry.file_name().to_string_lossy().into_owned(), size);
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(failed(e)),
+        }
+        Ok(sizes)
+    }
+
+    fn taken(&self, photo: &Path) -> Option<(NaiveDateTime, String)> {
+        let exif = exif::read(photo).ok()?;
+        Some((exif.taken?, exif.model))
+    }
+
+    fn mtime(&self, photo: &Path) -> Result<SystemTime> {
+        let modified = std::fs::metadata(photo).and_then(|m| m.modified());
+        modified.map_err(|e| Error::io(photo.display(), e))
+    }
+
+    fn lightroom(&self, photo: &Path) -> Result<Option<PathBuf>> {
+        sidecar::lightroom_for(photo)
+    }
+
+    fn etag(&self, path: &Path) -> Result<Etag> {
+        Etag::of(path)
+    }
+
+    fn holds(&self, path: &Path) -> bool {
+        path.symlink_metadata().is_ok()
+    }
+
+    fn rename(&self, from: &Path, to: &Path) -> Result<()> {
+        crate::fs::rename_new(from, to)
+    }
+
+    fn journals(&self, root: &Path) -> Vec<(String, Duration)> {
+        journal::on_disk(root)
+    }
+
+    fn keep(&self, journal: &Path, text: &str) -> Result<()> {
+        crate::fs::write_new(journal, text.as_bytes()).map(drop)
+    }
+
+    fn load(&self, journal: &Path) -> Result<String> {
+        std::fs::read_to_string(journal).map_err(|e| Error::io(journal.display(), e))
+    }
+
+    fn remove(&self, journal: &Path) -> Result<()> {
+        std::fs::remove_file(journal).map_err(|e| Error::io(journal.display(), e))
+    }
+}
+
 /// Plan renaming the photos `rels` of the library at `root` by `template`, each in its folder.
 ///
 /// A selected photo's partners, the files beside it that share its stem, go along, and every
 /// sidecar goes with its photo, Lightroom's under the RAW's new stem. A photo the template names
 /// as it is already named stays.
 pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
+    plan_in(root, rels, template, &Disk)
+}
+
+/// [`plan`] of a library whose files are `files`.
+pub fn plan_in(root: &Path, rels: &[String], template: &str, files: &impl Files) -> Result<Plan> {
     let template = Template::parse(template)?;
     if template.has_folders() {
         return Err(Error::Template(
             "a rename keeps photos in their folders, so its template has no /".into(),
         ));
     }
-    let mut folders = Listings::default();
+    let mut folders = Listings(files, HashMap::new());
     let mut photos = BTreeSet::new();
     for rel in rels {
         let path = root.join(rel);
@@ -81,7 +205,7 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
     }
 
     let mut renames = Vec::new();
-    for group in groups(photos.into_iter().collect())? {
+    for group in groups_in(photos.into_iter().collect(), files)? {
         for file in group.files {
             let to = file.with_file_name(template.render(&group.fields, &ext(&file), 0)?);
             if to != file {
@@ -98,7 +222,7 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
         if folders.size_at(&xmp)?.is_some() {
             moves.push((xmp, sidecar::path_for(to)));
         }
-        if let Some(xmp) = sidecar::lightroom_for(from)? {
+        if let Some(xmp) = files.lightroom(from)? {
             let new = to.with_extension(xmp.extension().unwrap_or_default());
             lightrooms.entry(new.clone()).or_default().push(from);
             moves.push((xmp, new));
@@ -186,6 +310,13 @@ pub fn plan(root: &Path, rels: &[String], template: &str) -> Result<Plan> {
 /// lies in the library's root meanwhile, so the next open puts every file back where a kill
 /// stopped the run on its way.
 pub fn run(plan: &Plan) -> Result<Report> {
+    run_in(plan, &Disk)
+}
+
+/// [`run`] of a library whose files are `files`. Where a failed step leaves it open whether its file
+/// moved, nothing goes back here, and the journal is left to the next open or walk, which looks where
+/// each file lies.
+pub fn run_in(plan: &Plan, files: &impl Files) -> Result<Report> {
     if let Some(
         Conflict::Shared { to, .. } | Conflict::Taken { to, .. } | Conflict::Partner { to, .. },
     ) = plan.conflicts.first()
@@ -198,28 +329,20 @@ pub fn run(plan: &Plan) -> Result<Report> {
         std::process::id(),
         RUNS.fetch_add(1, Ordering::Relaxed)
     );
-    let journal = journal::write(plan, &tag)?;
-    let forget = || {
-        if let Err(e) = std::fs::remove_file(&journal) {
-            tracing::warn!(
-                "Cannot remove the rename journal {}: {e}",
-                journal.display()
-            );
-        }
-    };
+    let journal = journal::write(plan, &tag, files)?;
     let mut done: Vec<(PathBuf, PathBuf)> = Vec::new();
     for (from, to) in steps(plan, &tag) {
-        if let Err(e) = crate::fs::rename_new(&from, &to) {
-            // A file that did not go back is left to the journal, which the next open after this
-            // process plays back.
-            if move_back(&done) {
-                forget();
+        if let Err(e) = files.rename(&from, &to) {
+            // A file that did not go back is left to the journal, which the next open plays back.
+            match files.stayed() && move_back_in(&done, files) {
+                true => journal.forget(files),
+                false => journal.leave(),
             }
             return Err(e);
         }
         done.push((from, to));
     }
-    forget();
+    journal.forget(files);
     let undo = Plan {
         root: plan.root.clone(),
         moves: (plan.moves.iter())
@@ -236,7 +359,13 @@ pub fn run(plan: &Plan) -> Result<Report> {
 /// Rename each of `done`'s files back from its new name to its old one, last first, answering
 /// whether every one went back.
 pub(crate) fn move_back(done: &[(PathBuf, PathBuf)]) -> bool {
-    (done.iter().rev()).fold(true, |back, (from, to)| journal::moved(to, from) && back)
+    move_back_in(done, &Disk)
+}
+
+fn move_back_in(done: &[(PathBuf, PathBuf)], files: &impl Files) -> bool {
+    (done.iter().rev()).fold(true, |back, (from, to)| {
+        journal::moved(to, from, files) && back
+    })
 }
 
 /// The renames that make `plan`'s moves, in order. A move onto another move's old name parks under
@@ -263,34 +392,20 @@ fn steps(plan: &Plan, tag: &str) -> Vec<(PathBuf, PathBuf)> {
 
 /// What each folder a plan of a rename or an import looks into holds, the size of everything in
 /// it by name, each folder listed once and nothing for one not made yet.
-#[derive(Default)]
-pub(crate) struct Listings(HashMap<PathBuf, HashMap<String, u64>>);
+pub(crate) struct Listings<'a, F = Disk>(&'a F, HashMap<PathBuf, HashMap<String, u64>>);
 
-impl Listings {
+impl Default for Listings<'_> {
+    fn default() -> Self {
+        Listings(&Disk, HashMap::new())
+    }
+}
+
+impl<F: Files> Listings<'_, F> {
     pub(crate) fn listing(&mut self, dir: &Path) -> Result<&HashMap<String, u64>> {
-        if !self.0.contains_key(dir) {
-            let failed = |e| Error::io(dir.display(), e);
-            let mut sizes = HashMap::new();
-            match std::fs::read_dir(dir) {
-                Ok(entries) => {
-                    for entry in entries {
-                        let entry = entry.map_err(failed)?;
-                        // A file gone since the listing, as a save's temp file renamed over its
-                        // photo's sidecar, is not there to collide with.
-                        let size = match entry.metadata() {
-                            Ok(meta) => meta.len(),
-                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                            Err(e) => return Err(failed(e)),
-                        };
-                        sizes.insert(entry.file_name().to_string_lossy().into_owned(), size);
-                    }
-                }
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(failed(e)),
-            }
-            self.0.insert(dir.to_path_buf(), sizes);
+        if !self.1.contains_key(dir) {
+            self.1.insert(dir.to_path_buf(), self.0.sizes(dir)?);
         }
-        Ok(&self.0[dir])
+        Ok(&self.1[dir])
     }
 
     /// The size of what is at `path`, `None` where nothing is.
@@ -427,7 +542,8 @@ mod tests {
         let tag = "7-0";
         let steps = steps(&plan, tag);
         for kill in 0..=steps.len() {
-            let journal = journal::write(&plan, tag).unwrap();
+            journal::write(&plan, tag, &Disk).unwrap();
+            let journal = dir.join(format!(".colibri-rename-{tag}.journal"));
             for (from, to) in &steps[..kill] {
                 crate::fs::rename_new(from, to).unwrap();
             }

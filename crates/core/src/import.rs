@@ -863,7 +863,7 @@ fn name_free(
 
 /// The destination folders a plan looks into, each listed once, and the files it compared.
 struct Folders<'a> {
-    listed: Listings,
+    listed: Listings<'static>,
     /// The destinations the plan's copies and their sidecars take.
     claimed: HashSet<PathBuf>,
     /// The stems the plan's copies take, each a path without its extension.

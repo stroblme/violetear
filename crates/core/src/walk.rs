@@ -412,7 +412,7 @@ impl Listing<'_> {
                     self.unnamed += unnamed(&e.path());
                     return None;
                 };
-                if !rel.is_empty() && crate::rename::is_journal(&name) {
+                if !rel.is_empty() && crate::rename::is_journal::<crate::rename::Disk>(&name) {
                     self.journals.push(rel.to_string());
                 }
                 let link = e.file_type().ok()?.is_symlink();

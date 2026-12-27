@@ -19,12 +19,14 @@ use std::sync::{Arc, Mutex, OnceLock};
 use colibri_api::transfer::SESSIONS;
 use colibri_api::{Error, Result};
 use colibri_core::index::{self, File, Index, Stat};
+use colibri_core::rename::{self, Move};
 use colibri_core::sidecar::{self, Store};
 use colibri_core::{Coming, Event, Exif, Kind, Meta, exif, video};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::http::{Entry, Server};
 use crate::lock;
+use crate::moves::Moves;
 
 /// The walk's own tables: the etag of each folder whose rows are in, and of each photo with the
 /// stamp of its sidecars and Nextcloud's id of it. An index of an older schema goes with them, so
@@ -79,14 +81,27 @@ struct Found<'a> {
 /// Walk the library on `server` into `index`, answering `false` where the root's etag has not
 /// moved since the last walk, which then cost one request. Once the folders are listed, `coming`
 /// holds the photos to read, and `tell` hears [`Event::Folders`], then each photo's
-/// [`Event::Changed`] or [`Event::Removed`] once its row is in or gone.
+/// [`Event::Changed`] or [`Event::Removed`] once its row is in or gone. What a batch rename cut
+/// short left is put back first, which `tell` hears as [`Event::PutBack`], and a listing that a
+/// rename here crossed is let go of as [`colibri_core::Error::Cancelled`].
 pub(crate) fn walk(
     server: &Server,
     index: &mut Index,
     tell: &dyn Fn(Event),
     coming: &Mutex<Coming>,
 ) -> Result<bool> {
-    let root = server.list("", 1)?;
+    let mut renames = lock(&server.renames);
+    let mut root = server.list("", 1)?;
+    if (root.iter()).any(|e| rename::is_journal::<Moves>(&e.rel)) {
+        let photos = rename::recover_in(Path::new(""), &Moves::new(server, None));
+        if photos > 0 {
+            *renames += 1;
+            tell(Event::PutBack(photos));
+        }
+        root = server.list("", 1)?;
+    }
+    let before = *renames;
+    drop(renames);
     let this = (root.iter().find(|e| e.rel.is_empty()))
         .ok_or_else(|| Error::Protocol("the root's listing leaves the root out".to_string()))?;
     // Nextcloud's and ownCloud's folder etags move whenever anything below them does, which their
@@ -119,6 +134,10 @@ pub(crate) fn walk(
         for (dir, entries) in next.into_iter().zip(lists) {
             listed.push((dir, entries?));
         }
+    }
+
+    if *lock(&server.renames) != before {
+        return Err(colibri_core::Error::Cancelled.into());
     }
 
     // What the listings hold, each folder's files with their names for the sidecars of its photos.
@@ -255,12 +274,7 @@ pub(crate) fn walk(
                 ino: entry.fileid.unwrap_or(0) as u64,
             };
             index::put(&tx, &file, &exif, &meta)?;
-            sql(tx.execute(
-                "INSERT INTO dav_files(rel, etag, xmp, fileid) VALUES (?1, ?2, ?3, ?4)
-                 ON CONFLICT(rel) DO UPDATE SET etag = excluded.etag, xmp = excluded.xmp,
-                     fileid = excluded.fileid",
-                params![entry.rel, entry.tag(), photo.xmp, entry.fileid],
-            ))?;
+            put_file(&tx, &entry.rel, &entry.tag(), photo.xmp, entry.fileid)?;
         }
         tx.commit().map_err(colibri_core::Error::from)?;
         // After the commit, so a read of the index after one of `coming` finds each photo in
@@ -345,6 +359,63 @@ pub(crate) fn file(index: &Index, rel: &str) -> Result<Option<(String, Option<i6
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional())
+}
+
+/// Write what the walk goes by of the photo at `rel`: its etag, its sidecars' stamp and its id.
+fn put_file(
+    conn: &Connection,
+    rel: &str,
+    etag: &str,
+    xmp: Option<i64>,
+    fileid: Option<i64>,
+) -> Result<()> {
+    sql(conn.execute(
+        "INSERT INTO dav_files(rel, etag, xmp, fileid) VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(rel) DO UPDATE SET etag = excluded.etag, xmp = excluded.xmp,
+             fileid = excluded.fileid",
+        params![rel, etag, xmp, fileid],
+    ))?;
+    Ok(())
+}
+
+/// Give the photos that `moves` renamed on the server their new names in the index, with the etags
+/// they had, which a server that keeps them has the next walk read nothing again for.
+pub(crate) fn follow(index: &mut Index, moves: &[Move]) -> Result<()> {
+    let mut moved = Vec::new();
+    for m in moves {
+        let known: Option<(String, Option<i64>, Option<i64>)> = sql(index
+            .connection()
+            .query_row(
+                "SELECT etag, xmp, fileid FROM dav_files WHERE rel = ?1",
+                [&m.from],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional())?;
+        if let (Some(photo), Some(known)) = (index.photo_at(&m.from)?, known) {
+            moved.push((m, photo, known));
+        }
+    }
+    let tx = index.write_tx()?;
+    for (m, ..) in &moved {
+        index::remove(&tx, &m.from)?;
+        sql(tx.execute("DELETE FROM dav_files WHERE rel = ?1", [&m.from]))?;
+    }
+    for (m, photo, (etag, xmp, fileid)) in &moved {
+        let file = File {
+            rel: m.to.clone(),
+            kind: photo.kind,
+            stat: Stat {
+                size: photo.size,
+                mtime_ns: photo.mtime_ns,
+                xmp_mtime_ns: *xmp,
+            },
+            ino: fileid.unwrap_or(0) as u64,
+        };
+        index::put(&tx, &file, &photo.exif, &photo.meta)?;
+        put_file(&tx, &m.to, etag, *xmp, *fileid)?;
+    }
+    tx.commit().map_err(colibri_core::Error::from)?;
+    Ok(())
 }
 
 /// Write the stamp of the sidecars of the photo at `rel`, after a write of them.
@@ -583,13 +654,13 @@ impl Store for Sidecars<'_> {
 }
 
 /// `path` as the walk names it, with `/` between folders.
-fn rel(path: &Path) -> String {
+pub(crate) fn rel(path: &Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
 /// What the core's sidecar code takes from a store: the core's own errors kept, ChangedOnDisk
 /// above all, and the others as the I/O they are.
-fn to_core(e: Error) -> colibri_core::Error {
+pub(crate) fn to_core(e: Error) -> colibri_core::Error {
     match e {
         Error::Core(e) => e,
         e => colibri_core::Error::Io(e.to_string()),

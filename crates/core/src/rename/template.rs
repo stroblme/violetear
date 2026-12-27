@@ -8,11 +8,12 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
-use chrono::{Datelike as _, NaiveDateTime, Timelike as _};
+use chrono::{DateTime, Datelike as _, Local, NaiveDateTime, Timelike as _};
 use rayon::prelude::*;
 
+use super::{Disk, Files};
 use crate::photo::Kind;
-use crate::{Error, Result, exif};
+use crate::{Error, Result};
 
 /// One piece of a template: literal text or the value a token names.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +174,11 @@ pub(crate) struct Group {
 /// camera, so a CR3, whose EXIF does not read, takes its JPEG's. Ties in capture time go by path,
 /// so a sequence is the same every time. The groups are read on rayon's pool, a thread per core.
 pub(crate) fn groups(photos: Vec<PathBuf>) -> Result<Vec<Group>> {
+    groups_in(photos, &Disk)
+}
+
+/// [`groups`] of photos that are `on` a server or the disk.
+pub(crate) fn groups_in(photos: Vec<PathBuf>, on: &impl Files) -> Result<Vec<Group>> {
     let mut by_stem: BTreeMap<(PathBuf, String), Vec<PathBuf>> = BTreeMap::new();
     for photo in photos {
         let folder = photo.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -185,13 +191,12 @@ pub(crate) fn groups(photos: Vec<PathBuf>) -> Result<Vec<Group>> {
         .into_par_iter()
         .map(|((_, name), mut files)| {
             files.sort_by_key(|f| (Kind::of(f) != Some(Kind::Image), f.clone()));
-            let exif = files.iter().find_map(|f| {
-                let exif = exif::read(f).ok()?;
-                Some((exif.taken?, exif.model))
-            });
-            let (taken, camera) = match exif {
+            let (taken, camera) = match files.iter().find_map(|f| on.taken(f)) {
                 Some(found) => found,
-                None => (mtime(&files[0])?, String::new()),
+                None => {
+                    let modified = DateTime::<Local>::from(on.mtime(&files[0])?);
+                    (modified.naive_local(), String::new())
+                }
             };
             Ok(Group {
                 files,
@@ -225,13 +230,6 @@ pub(crate) fn ext(path: &Path) -> String {
         .unwrap_or_default()
         .to_string_lossy()
         .into()
-}
-
-/// The mtime of `path` in local time.
-fn mtime(path: &Path) -> Result<NaiveDateTime> {
-    let modified = std::fs::metadata(path).and_then(|m| m.modified());
-    let modified = modified.map_err(|e| Error::io(path.display(), e))?;
-    Ok(chrono::DateTime::<chrono::Local>::from(modified).naive_local())
 }
 
 #[cfg(test)]

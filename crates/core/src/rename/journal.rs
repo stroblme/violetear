@@ -8,18 +8,26 @@
 //! in, since only there does `/proc` know its pid. Each move keeps its file's etag, which tells its
 //! file under its new name, while a parked name is its move's own by the run's tag and the move's
 //! number. The fields are separated by NULs, which no name holds.
+//!
+//! On a server, whose files outlive the link to them, whoever plays a journal back first writes it
+//! anew as its own ([`Files::take_over`]), and every rename is sent on the condition that the
+//! journal is still the one its run wrote, so one held up on the way never lands after it.
 
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use super::{Move, Plan};
+use super::{Disk, Files, Move, Plan};
 use crate::Result;
-use crate::fs::{Etag, rename_new};
+use crate::fs::Etag;
 use crate::photo::Kind;
 
 const PREFIX: &str = ".colibri-rename-";
-const SUFFIX: &str = ".journal";
+
+/// What the journals say that a run or a playing back of this process left behind, which are not
+/// going any more though the process is.
+static LEFT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// How long a journal from a run this process cannot see lies untouched before it is played back,
 /// as a walk waits for a save's temp file.
@@ -30,14 +38,54 @@ pub(super) fn parked(from: &Path, tag: &str, i: usize) -> PathBuf {
     from.with_file_name(format!("{PREFIX}{tag}-{i}"))
 }
 
-/// Write the journal of `plan`, run as `tag`, and answer where it lies.
-pub(super) fn write(plan: &Plan, tag: &str) -> Result<PathBuf> {
+/// The journal this process keeps of a run, or of one it plays back.
+pub(super) struct Kept {
+    path: PathBuf,
+    text: String,
+}
+
+impl Kept {
+    /// Remove the journal of a run whose every file is where it belongs.
+    pub fn forget(self, files: &impl Files) {
+        if let Err(e) = files.remove(&self.path) {
+            let path = self.path.display();
+            tracing::warn!("Cannot remove the rename journal {path}: {e}");
+            self.leave();
+        }
+    }
+
+    /// Leave the journal to the next open or walk, this process's own too.
+    pub fn leave(self) {
+        let mut left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+        left.push(self.text);
+    }
+}
+
+/// Write the journal of `plan`, run as `tag`.
+pub(super) fn write<F: Files>(plan: &Plan, tag: &str, files: &F) -> Result<Kept> {
+    let etag = |m: &Move| Ok((m.clone(), files.etag(&plan.root.join(&m.from))?));
+    let moves = plan.moves.iter().map(etag).collect::<Result<Vec<_>>>()?;
+    let kept = Kept {
+        path: plan.root.join(format!("{PREFIX}{tag}{}", F::JOURNAL)),
+        text: text(&moves),
+    };
+    match files.keep(&kept.path, &kept.text) {
+        Ok(()) => Ok(kept),
+        Err(e) => {
+            // It may lie there all the same.
+            kept.leave();
+            Err(e)
+        }
+    }
+}
+
+/// What the journal of `moves` says while this process runs them or brings them back.
+fn text(moves: &[(Move, Etag)]) -> String {
     let pid = std::process::id();
     let Host { machine, boot, ns } = Host::here();
     let mut fields = vec![pid.to_string(), started(pid).unwrap_or(0).to_string()];
     fields.extend([machine, boot, ns]);
-    for m in &plan.moves {
-        let etag = Etag::of(&plan.root.join(&m.from))?;
+    for (m, etag) in moves {
         fields.extend([
             etag.mtime_ns.to_string(),
             etag.size.to_string(),
@@ -46,14 +94,32 @@ pub(super) fn write(plan: &Plan, tag: &str) -> Result<PathBuf> {
             m.to.clone(),
         ]);
     }
-    let path = plan.root.join(format!("{PREFIX}{tag}{SUFFIX}"));
-    crate::fs::write_new(&path, fields.join("\0").as_bytes())?;
-    Ok(path)
+    fields.join("\0")
 }
 
-/// Whether `name` is a journal's.
-pub(crate) fn is_journal(name: &str) -> bool {
-    name.starts_with(PREFIX) && name.ends_with(SUFFIX)
+/// Whether `name` is that of a journal of `F`'s.
+pub fn is_journal<F: Files>(name: &str) -> bool {
+    tag_of::<F>(name).is_some()
+}
+
+/// The tag of the run whose journal `name` is.
+fn tag_of<F: Files>(name: &str) -> Option<&str> {
+    name.strip_prefix(PREFIX)?.strip_suffix(F::JOURNAL)
+}
+
+/// The names in the folder `root` with how long each has lain untouched, going by its ctime, as a
+/// write or a sync moves it.
+pub(super) fn on_disk(root: &Path) -> Vec<(String, Duration)> {
+    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
+    let now = now.unwrap_or_default().as_secs() as i64;
+    let entries = std::fs::read_dir(root).into_iter().flatten().flatten();
+    (entries.filter(|entry| is_journal::<Disk>(&entry.file_name().to_string_lossy())))
+        .map(|entry| {
+            let changed = entry.metadata().map_or(now, |meta| meta.ctime());
+            let age = Duration::from_secs(now.saturating_sub(changed).max(0) as u64);
+            (entry.file_name().to_string_lossy().into_owned(), age)
+        })
+        .collect()
 }
 
 /// Put back the files of each run in the library at `root` whose process stopped on its way,
@@ -62,37 +128,43 @@ pub(crate) fn is_journal(name: &str) -> bool {
 // ponytail: two processes opening the library at once may both play one journal back, which
 // renames that never overwrite keep from losing a file, though one may stay parked.
 pub(crate) fn recover(root: &Path) -> usize {
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return 0;
-    };
+    recover_in(root, &Disk)
+}
+
+/// [`recover`] in a library whose files are `files`.
+pub fn recover_in<F: Files>(root: &Path, files: &F) -> usize {
     let here = Host::here();
-    let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
-    let now = now.unwrap_or_default().as_secs() as i64;
     let mut photos = 0;
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(tag) = name
-            .strip_prefix(PREFIX)
-            .and_then(|n| n.strip_suffix(SUFFIX))
-        else {
+    for (name, age) in files.journals(root) {
+        let Some(tag) = tag_of::<F>(&name) else {
             continue;
         };
-        let path = entry.path();
-        let text = std::fs::read_to_string(&path).unwrap_or_default();
-        let Some(journal) = parse(&text) else {
+        let path = root.join(&name);
+        let said = files.load(&path).unwrap_or_default();
+        let Some(journal) = parse(&said) else {
             tracing::warn!("Cannot read the rename journal {}", path.display());
             continue;
         };
-        // Its ctime is what ages, as a write or a sync moves it.
-        let changed = entry.metadata().map_or(now, |meta| meta.ctime());
-        let age = Duration::from_secs(now.saturating_sub(changed).max(0) as u64);
-        if live(&journal, &here, age) {
+        let left = LEFT.lock().unwrap_or_else(PoisonError::into_inner);
+        if live(&journal, &here, age) && !left.contains(&said) {
             continue;
         }
-        let (back, home) = put_back(root, tag, &journal.moves);
+        drop(left);
+        let kept = Kept {
+            text: text(&journal.moves),
+            path,
+        };
+        if let Err(e) = files.take_over(&kept.path, &kept.text) {
+            let path = kept.path.display();
+            tracing::warn!("Cannot play back the rename journal {path} yet: {e}");
+            kept.leave();
+            continue;
+        }
+        let (back, home) = put_back(root, tag, &journal.moves, files);
         photos += back;
-        if home && let Err(e) = std::fs::remove_file(&path) {
-            tracing::warn!("Cannot remove the rename journal {}: {e}", path.display());
+        match home {
+            true => kept.forget(files),
+            false => kept.leave(),
         }
     }
     photos
@@ -203,8 +275,8 @@ fn parse(text: &str) -> Option<Journal> {
 /// remount gave another inode, stays where it is. A run whose every file lies under its new name
 /// had finished before its journal went, and stays so. Answers how many photos went back and
 /// whether every file is home or out of reach.
-fn put_back(root: &Path, tag: &str, moves: &[(Move, Etag)]) -> (usize, bool) {
-    let landed = |(m, etag): &(Move, Etag)| Etag::of(&root.join(&m.to)).ok() == Some(*etag);
+fn put_back(root: &Path, tag: &str, moves: &[(Move, Etag)], files: &impl Files) -> (usize, bool) {
+    let landed = |(m, etag): &(Move, Etag)| files.etag(&root.join(&m.to)).ok() == Some(*etag);
     if moves.iter().all(landed) {
         return (0, true);
     }
@@ -213,11 +285,11 @@ fn put_back(root: &Path, tag: &str, moves: &[(Move, Etag)]) -> (usize, bool) {
     for (i, (m, etag)) in moves.iter().enumerate() {
         let (from, to) = (root.join(&m.from), root.join(&m.to));
         let parked = parked(&from, tag, i);
-        let at = |path: &Path| Etag::of(path).ok() == Some(*etag);
-        if parked.symlink_metadata().is_ok() {
+        let at = |path: &Path| files.etag(path).ok() == Some(*etag);
+        if files.holds(&parked) {
             away.push((parked, from, to));
         } else if !at(&from) && at(&to) {
-            match moved(&to, &parked) {
+            match moved(&to, &parked, files) {
                 true => away.push((parked, from, to)),
                 false => home = false,
             }
@@ -225,11 +297,11 @@ fn put_back(root: &Path, tag: &str, moves: &[(Move, Etag)]) -> (usize, bool) {
     }
     let mut photos = 0;
     for (parked, from, to) in away {
-        if moved(&parked, &from) {
+        if moved(&parked, &from, files) {
             photos += usize::from(Kind::of(&from).is_some());
         } else {
             home = false;
-            moved(&parked, &to);
+            moved(&parked, &to, files);
         }
     }
     (photos, home)
@@ -237,8 +309,8 @@ fn put_back(root: &Path, tag: &str, moves: &[(Move, Etag)]) -> (usize, bool) {
 
 /// Rename `from` to `to` unless something holds `to`, answering whether it did and logging why
 /// where it did not.
-pub(super) fn moved(from: &Path, to: &Path) -> bool {
-    let done = rename_new(from, to);
+pub(super) fn moved(from: &Path, to: &Path, files: &impl Files) -> bool {
+    let done = files.rename(from, to);
     if let Err(e) = &done {
         let (from, to) = (from.display(), to.display());
         tracing::error!("Cannot put {from} back as {to}: {e}");
@@ -338,8 +410,8 @@ mod tests {
             }],
             conflicts: Vec::new(),
         };
-        let written = write(&plan, "7-0").unwrap();
-        let ours = parse(&std::fs::read_to_string(written).unwrap()).unwrap();
+        let written = write(&plan, "7-0", &Disk).unwrap();
+        let ours = parse(&written.text).unwrap();
         let here = Host::here();
         assert_eq!(ours.host.as_ref(), Some(&here));
         let (fresh, old) = (

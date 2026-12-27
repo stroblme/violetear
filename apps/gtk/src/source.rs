@@ -98,7 +98,6 @@ impl Source {
             "win.import" | "win.camera" | "win.search-content" | "win.overwrite" | "win.batch" => {
                 Some("Only for a library on this machine")
             }
-            "win.rename" if dav => Some("Not offered over WebDAV yet"),
             "win.find-duplicates" | "win.find-similar" | "win.find-suspects" if dav => {
                 Some("Would download every photo")
             }
@@ -279,22 +278,23 @@ impl Source {
     }
 
     /// Plan renaming the photos at `rels` by `template` in their folders, on the host for a
-    /// library there, every conflict found before anything moves.
+    /// library there and against the server's listing over WebDAV, every conflict found before
+    /// anything moves.
     pub fn rename_plan(&self, rels: &[String], template: &str) -> Result<Plan> {
         match self {
             Source::Local(library) => Ok(rename::plan(library.root(), rels, template)?),
             Source::Ssh { library, .. } => library.rename_plan(rels, template),
-            Source::Dav(_) => Err(unrenamed()),
+            Source::Dav(library) => library.rename_plan(rels, template),
         }
     }
 
-    /// Make `plan`'s renames, on the host for a library there, answering the report whose plan
-    /// runs them back.
+    /// Make `plan`'s renames, on the host or the server for a library there, answering the report
+    /// whose plan runs them back.
     pub fn rename(&self, plan: &Plan) -> Result<Report> {
         match self {
             Source::Local(_) => Ok(rename::run(plan)?),
             Source::Ssh { library, .. } => library.rename(plan),
-            Source::Dav(_) => Err(unrenamed()),
+            Source::Dav(library) => library.rename(plan),
         }
     }
 
@@ -428,11 +428,6 @@ impl Source {
             }
         });
     }
-}
-
-/// What a rename over WebDAV fails with, which the window does not offer ([`Source::unoffered`]).
-fn unrenamed() -> colibri_api::Error {
-    colibri_api::Error::Refused("not offered over WebDAV yet".to_string())
 }
 
 /// A library's name from its address, the last part of its path, or the host of a whole one.

@@ -1,14 +1,18 @@
 //! A library over WebDAV against the test server (`test_server`) on a generated library in a temp
 //! dir.
 
+use std::collections::BTreeMap;
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use colibri_api::Error;
+use colibri_core::rename::Files as _;
 use colibri_core::testing::{generate, wait};
 use colibri_core::{Coming, Event, Flag, Label, Library, Meta, Query, sidecar};
 
 use crate::DavLibrary;
+use crate::http::Server;
+use crate::moves::Moves;
 use crate::test_server::{Dav, Etags};
 
 /// What two libraries should agree on of each photo, the mtime aside, which WebDAV counts in
@@ -686,4 +690,169 @@ fn a_walk_tells_what_it_will_read_before_it_reads_it() {
         .map(Result::unwrap)
         .collect();
     assert!(mtimes.is_sorted(), "read by mtime, newest last");
+}
+
+/// A library of a swap by capture order, whose older photo has a sidecar, and one photo more, for
+/// `p{seq}`, and what its folder holds, hidden files too, by name.
+fn swapped(root: &Path) -> impl Fn() -> BTreeMap<String, String> {
+    std::fs::create_dir(root).unwrap();
+    for (name, secs) in [
+        ("p2.jpg", 1000),
+        ("p2.jpg.xmp", 1000),
+        ("p1.jpg", 2000),
+        ("c.jpg", 3000),
+    ] {
+        std::fs::write(root.join(name), name).unwrap();
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(secs);
+        (std::fs::File::open(root.join(name)).unwrap())
+            .set_modified(at)
+            .unwrap();
+    }
+    let root = root.to_path_buf();
+    move || {
+        let files = std::fs::read_dir(&root).unwrap().flatten();
+        (files.map(|e| e.path()))
+            .map(|p| {
+                let name = p.file_name().unwrap().to_string_lossy().into_owned();
+                (name, std::fs::read_to_string(p).unwrap())
+            })
+            .collect()
+    }
+}
+
+/// A batch rename whose link breaks off at any of its writes, that one carried out or not, loses no
+/// file and overwrites none, and the next walk puts every file back or finds the run finished, on a
+/// Nextcloud and on a plain server.
+#[test]
+fn a_rename_cut_short_at_any_write_is_put_back_by_the_next_walk() {
+    for nextcloud in [true, false] {
+        let scratch = tempfile::tempdir_in("/tmp").unwrap();
+        let root = scratch.path().join("library");
+        let files = swapped(&root);
+        let dav = Dav::start(&root, nextcloud);
+        let cache = scratch.path().join("cache");
+        let (library, events) =
+            DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+        wait(&events, |e| *e == Event::Walked);
+        let before = files();
+        let rels = ["p1.jpg", "p2.jpg", "c.jpg"].map(String::from);
+        let plan = library.rename_plan(&rels, "p{seq}").unwrap();
+        assert_eq!(plan.conflicts, []);
+        // The journal, the write that asks for the `If`, two parked, two straight on, the two
+        // landing and the journal's end.
+        let writes = 9;
+        for (n, lands) in (1..=writes).flat_map(|n| [(n, false), (n, true)]) {
+            dav.sever(Some((n, lands)));
+            let ran = library.rename(&plan);
+            dav.sever(None);
+            library.walk().unwrap();
+            let landed = n == writes || (n, lands) == (writes - 1, true);
+            assert_eq!(ran.is_ok(), n == writes, "cut at {n}, {lands}: {ran:?}");
+            let now = files();
+            if !landed {
+                assert_eq!(now, before, "cut at {n}, {lands}");
+                continue;
+            }
+            let held = |name: &str| now[name].as_str();
+            assert_eq!(now.len(), before.len(), "{now:?}");
+            assert_eq!(
+                [
+                    held("p1.jpg"),
+                    held("p1.jpg.xmp"),
+                    held("p2.jpg"),
+                    held("p3.jpg")
+                ],
+                ["p2.jpg", "p2.jpg.xmp", "p1.jpg", "c.jpg"]
+            );
+            let back = library.rename_plan(&["p1.jpg", "p2.jpg"].map(String::from), "p{seq}");
+            assert_eq!(back.unwrap().moves, [], "they are in order now");
+            let undo = colibri_core::rename::Plan {
+                moves: (plan.moves.iter())
+                    .map(|m| colibri_core::rename::Move {
+                        from: m.to.clone(),
+                        to: m.from.clone(),
+                    })
+                    .collect(),
+                ..plan.clone()
+            };
+            library.rename(&undo).unwrap();
+            library.walk().unwrap();
+            assert_eq!(files(), before);
+        }
+        // The window is told as the library opens next.
+        dav.sever(Some((writes - 1, false)));
+        library.rename(&plan).unwrap_err();
+        drop(library);
+        dav.sever(None);
+        let (_library, events) =
+            DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+        wait(&events, |e| *e == Event::PutBack(3));
+        assert_eq!(files(), before);
+    }
+}
+
+/// A rename that ran shows in the index at once, where a rating finds the photo under its new name,
+/// and is refused before anything moves on a name taken since its plan or by a server that ignores
+/// the condition its journal rests on.
+#[test]
+fn a_rename_shows_at_once_and_is_refused_whole() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().join("library");
+    let files = swapped(&root);
+    let dav = Dav::start(&root, true);
+    let cache = scratch.path().join("cache");
+    let (library, events) =
+        DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+    wait(&events, |e| *e == Event::Walked);
+    let before = files();
+    let plan = library.rename_plan(&["p1.jpg", "p2.jpg", "c.jpg"].map(String::from), "p{seq}");
+    let plan = plan.unwrap();
+
+    dav.heed_if(false);
+    let refused = library.rename(&plan).unwrap_err().to_string();
+    assert!(refused.contains("ignores the If header"), "{refused}");
+    dav.heed_if(true);
+    std::fs::write(root.join("p3.jpg"), "made since").unwrap();
+    let taken = library.rename(&plan).unwrap_err();
+    assert_eq!(taken, colibri_core::Error::Exists("p3.jpg".into()).into());
+    std::fs::remove_file(root.join("p3.jpg")).unwrap();
+    assert_eq!(files(), before, "every file is back and no journal left");
+
+    library.rename(&plan).unwrap();
+    let renamed = library.photos_under("", &Query::default()).unwrap();
+    let mut rels: Vec<&str> = renamed.iter().map(|p| p.rel.as_str()).collect();
+    rels.sort_unstable();
+    assert_eq!(rels, ["p1.jpg", "p2.jpg", "p3.jpg"]);
+    dav.forget();
+    let _ = library.walk().unwrap();
+    let read = |r: &crate::test_server::Request| r.method == "GET";
+    assert_eq!(dav.requests().iter().filter(|r| read(r)).count(), 0);
+    let rated = Meta {
+        rating: Some(5),
+        ..Meta::default()
+    };
+    library.set_meta("p3.jpg", &rated).unwrap();
+    assert!(files()["p3.jpg.xmp"].contains(r#"xmp:Rating="5""#));
+}
+
+/// Once a journal is taken over to be played back, a `MOVE` of its run that comes in late is
+/// refused, where it would hide a file nobody looks for any more.
+#[test]
+fn a_move_that_comes_in_after_its_journal_is_taken_over_is_refused() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().join("library");
+    let files = swapped(&root);
+    let dav = Dav::start(&root, true);
+    let server = Server::new(&dav.url, "test", "secret").unwrap();
+    let journal = Path::new(".colibri-rename-7-0.dav-journal");
+    let (run, next) = (Moves::new(&server, None), Moves::new(&server, None));
+    run.keep(journal, "the run's").unwrap();
+    assert_eq!(next.load(journal).unwrap(), "the run's");
+    next.take_over(journal, "the next one's").unwrap();
+    let (from, to) = (Path::new("c.jpg"), Path::new("d.jpg"));
+    let late = run.rename(from, to).unwrap_err();
+    assert_eq!(late, colibri_core::Error::Exists("d.jpg".into()));
+    assert!(run.stayed() && files().contains_key("c.jpg"));
+    next.rename(from, to).unwrap();
+    assert!(files().contains_key("d.jpg"));
 }
