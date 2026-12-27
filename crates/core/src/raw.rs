@@ -11,6 +11,7 @@
 
 mod highlights;
 mod rcd;
+mod tiles;
 
 use std::fs::File;
 use std::io::{Cursor, Read as _, Seek as _, SeekFrom};
@@ -125,6 +126,15 @@ pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
         let ifd = decoder.ifd(WellKnownIFD::Raw).ok().flatten();
         if ifd.as_ref().is_some_and(|ifd| restarts(&file, ifd)) {
             return Err("its lossless JPEG restarts, which is not decoded yet".to_string());
+        }
+        let root = decoder.ifd(WellKnownIFD::Root).ok().flatten();
+        let version = root
+            .as_ref()
+            .and_then(|root| root.get_entry(DngTag::DNGVersion));
+        if version.is_some_and(|version| version.get_data().starts_with(&[1, 0]))
+            && let (Some(ifd), RawImageData::Integer(data)) = (&ifd, &mut raw.data)
+        {
+            tiles::read_anew(file.buf(), ifd, data);
         }
         let curves = ifd.and_then(|ifd| curves(&ifd));
         let hint = decoder.format_hint();
