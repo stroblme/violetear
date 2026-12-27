@@ -685,7 +685,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Packages** are a `.deb` and an `.rpm` (user decision 2026-12-26), which `make deb` and `make rpm` pack from what `make install` puts under `/usr`, with both servers required and the symbols in a package of their own.
   The distribution's own tools name the libraries the binaries link, so a package is built on the distribution it is for, which `build-aux/native-package.sh` does in a container.
   The script then installs it in a fresh container over an older version of itself, opens a generated library and takes the package away again, which has to leave no file behind.
-  Neither the app nor a server names a path of the machine that built it, as their builds give cargo's folder and the toolchain's sources names of their own (`--remap-path-prefix`) and a package that still holds one is refused, while a developer's own build keeps the paths in its panics.
+  Neither the app, a server nor a release APK names a path of the machine that built it, as their builds give cargo's folder and the toolchain's sources names of their own (`--remap-path-prefix`) and a package or an APK that still holds one is refused, while a developer's own build keeps the paths in its panics.
   The app draws on an Xvfb outside that container, so the photos, the map and a video's first frame come from what the package brought and from nothing a test tool added.
   What the binaries need without linking it was found by leaving it out.
   GStreamer ends the app at its first video without `playbin3`, and GTK's GL ends it at its start without `libGLESv2`, which Fedora's GTK does not name, so both are required.
@@ -694,6 +694,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   libsoup comes in through libshumate and is asked for nothing, as the map is bundled, so no package names `glib-networking` as accent's do.
   A Secret Service is not named either, as every desktop brings its own.
   The `dist` profile builds no crate for size, as the tenth that would save slowed the Edit pane's renders, which its comment in `Cargo.toml` puts in numbers (2026-12-26).
+- **A release** is a tag `vX.Y.Z`, which `make release TAG=vX.Y.Z` makes on a commit that sets the version in `Cargo.toml` and lists it in the metainfo, and which starts `.github/workflows/release.yml` as it is pushed.
+  The workflow refuses a tag that is not the version, runs the tests, builds the servers once and then a package for Ubuntu 26.04, Debian testing, Fedora 44 and openSUSE Tumbleweed on x86_64 and aarch64 each, and publishes them beside the signed APKs once all of them passed.
+  Every aarch64 package is built on a runner of its own, as QEMU would take hours.
+  Started by hand it does all of that and publishes nothing, and without the signing key its APKs stay unsigned, while a tag without the key is refused at once.
+  The workflows call the Makefile's targets and hold no recipe of their own, so what they do can be tried in a container.
+- **The tests on GitHub** (`.github/workflows/tests.yml`) are `make check` in two halves and the Android app beside them, as three jobs.
+  The app's own half and its drills run in a Fedora container, since Fedora packages the whole of a current GNOME.
+  A runner has 14 GB of free disk, which the Android job filled up with debug info, so no job builds any and that job cross-builds in debug, while the release workflow builds what ships.
+  The drills' build leaves link-time optimisation out there, which took a sixth of its time.
+- **`install.sh`** builds the newest release from source into `~/.local`, for a system no package is made for, with a Rust toolchain of its own where the system's is too old, and takes it away again.
+- **The screenshots** of the README and the metainfo are made by `make screenshots`, on photos in the public domain that `docs/screenshots.md` credits.
 - Local masks and a GNOME Shell search provider are not planned.
 
 ## Command line
@@ -742,16 +753,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The host runs `colibri-cli serve <library>`, which opens the library as the app does but with `Library::open_served_at`, so its index lives in the host's `~/.cache/colibri/` and its thumbnails in the host's `~/.cache/thumbnails`.
   The host's files and sidecars stay the truth, and the server writes nothing into the library but the sidecars `set_meta` and `edit_meta` ask for, the names a batch rename gives, the deletes Delete asks for and the photos an import sends.
 - **The server is uploaded** by a connection, the static musl `colibri-cli` built for the machine `uname -sm` names, to `~/.cache/colibri/server/colibri-cli-<hash>` on the host.
-  The hash is the blake3 of every build's hash, so the host's copy is named before the host says what it runs, a rebuild is uploaded once, and an upload removes the older builds no process runs.
+  The hash is the blake3 of every build's SHA-256, so the host's copy is named before the host says what it runs, a rebuild is uploaded once, and an upload removes the older builds no process runs.
   It lands in a temp file of its own that is renamed into place only once its length checks out, so a cut upload never runs, and a host other than Linux on x86_64 or aarch64 is refused with what it runs.
   Two windows opening one host take turns at making it ready, through a lock on a file beside the master's socket, so the second adopts the first's master and finds its upload, where both would otherwise dial and upload at once.
   A host with `xz` is sent the XZ archive `make server` packs beside the binary and unpacks it into that temp file, while a host without it gets the binary itself, as accent sends its servers.
+  An installed colibri holds the archive alone and unpacks it for such a host (`xz4rust`), which takes 47 MB off what a package installs.
   The archive goes out only where the sums beside it name both it and the binary by their SHA-256 and the binary's length, since a rebuild can leave an older archive behind that would otherwise go out under the new hash.
   Piped through a link slowed to 0.7 MB/s, about what a VPN gave, into the host's `xz -dc`, the x86_64 server took 6.3 s as its 4.2 MB archive where its 14.0 MB took 20.3 s (2026-12-17).
 - **`make server`** builds both servers with `cargo zigbuild` into `target/<arch>-unknown-linux-musl/server/colibri-cli`, since the bundled SQLite needs a musl C compiler, which zig brings without root.
   Cargo's `server` profile builds them with full LTO and the thin crates at "s", 13.6 MB for x86_64 and 10.4 MB for aarch64 (2026-12-14).
   Each is packed beside itself as `colibri-cli.xz` with its sums in `colibri-cli.xz.sha256`, written last, so a cut run leaves no sums that name the new archive.
-  The app finds them as accent does, nothing embedded in it, looking up to four folders above its binary in `lib/colibri/colibri-cli-<arch>`, where an install puts them beside their archives and sums, and in a development build's target folder (`ssh::server_places`).
+  The app finds them as accent does, nothing embedded in it, looking up to four folders above its binary in `lib/colibri/colibri-cli-<arch>`, where an install puts their archives and sums, and in a development build's target folder (`ssh::server_places`).
 - **Prompts** go to the program `ssh::set_askpass` names, which ssh runs with `COLIBRI_ASKPASS` set for a passphrase or an unknown host key, as accent's window answers them in a dialog.
   Without one the master dials in BatchMode, so a test or a command line fails at a prompt and never waits on one nobody sees.
   `RemoteLibrary::connect_quietly` dials in BatchMode whatever is set, so a reconnect nobody asked for never puts up a passphrase dialog.

@@ -434,7 +434,9 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ## Building
 
 - `make apk` builds the debug APKs and `make apk-release` the unsigned release ones, while Gradle runs the cross build (`make android`) and the bindings (`make bindings`) itself.
+  Both hand Gradle the version of `Cargo.toml`, off which the `versionCode` is counted, and the release workflow signs the release APKs with the key the repository keeps as a secret.
 - `make android-check` is the gate, with formatting, clippy and the FFI crate's tests on the host, clippy of the camera, tethering and FFI crates for Android, the cross build and the 16 KB check, which fails for an ABI without its library, and `make android-test` runs the app's unit tests.
+  All of it but the host's part is `make android-cross`, which GitHub runs alone, since the host's part is in its core job.
 - A machine building the app needs the Android SDK and NDK, a JDK 21 and cargo-ndk, and `make android-tools` adds cargo-ndk and the Rust targets.
 
 - `android/fake-camera.py` plays an a7C II over the emulator's virtual Bluetooth, so the link is tried without the camera.
