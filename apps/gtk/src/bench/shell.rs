@@ -137,8 +137,8 @@ async fn open(window: &Rc<Window>, hold: bool) {
     window.window.close();
 }
 
-/// Whether `text` on the shell's screen lights once the pointer comes to rest on it, the file
-/// looked up off the main loop lighting it on the motion after its answer.
+/// Whether `text` on the shell's screen lights once the pointer comes to rest on it and its file
+/// has been looked up off the main loop, and stays lit as the pointer moves on it.
 async fn lights(window: &Window, term: &Term, text: &str) -> bool {
     let shown = term.text();
     let Some((row, col)) =
@@ -157,7 +157,12 @@ async fn lights(window: &Window, term: &Term, text: &str) -> bool {
         let (sx, sy) = window.window.surface_transform();
         format!("{:.0} {:.0}", f64::from(p.x()) + sx, f64::from(p.y()) + sy)
     };
-    super::loupe::xtest(&format!("move {}; sleep 0.3; move {}", at(x), at(x + 2.0))).await;
+    super::loupe::xtest(&format!("move {}", at(x))).await;
+    let answered = until(Duration::from_secs(10), || term.lit_at(x, y).then_some(()));
+    if answered.await.is_none() {
+        return false;
+    }
+    super::loupe::xtest(&format!("move {}", at(x + 2.0))).await;
     term.lit_at(x, y)
 }
 
