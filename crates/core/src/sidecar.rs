@@ -97,6 +97,9 @@ const GPS_FIX: [&str; 14] = [
 const PHOTOSHOP: &str = "http://ns.adobe.com/photoshop/1.0/";
 /// The extension of the RAW a Lightroom sidecar belongs to, as `CR3`.
 const SIDECAR_FOR: Prop = Prop(PHOTOSHOP, "photoshop", "SidecarForExtension");
+/// The urgency of the news a photo is from, where digiKam also writes its `ColorLabel`'s number and
+/// Photo Mechanic, if asked to, its colour class.
+const URGENCY: Prop = Prop(PHOTOSHOP, "photoshop", "Urgency");
 const IPTC_CORE: &str = "http://iptc.org/std/Iptc4xmpCore/1.0/xmlns/";
 const IPTC_EXT: &str = "http://iptc.org/std/Iptc4xmpExt/2008-02-29/";
 const TIFF: &str = "http://ns.adobe.com/tiff/1.0/";
@@ -504,6 +507,11 @@ fn edit(path: &Path, bytes: &[u8], meta: &Meta) -> Result<Option<String>> {
             .and_then(|l| LABELS.iter().find(|(label, ..)| *label == l));
         xmp.set(LABEL, named.and_then(|l| text(l.1)), true);
         let digikam = named.map(|l| Value::Text(l.2.to_string()));
+        // digiKam's own where both say one number, and else an editor's or another tool's.
+        let urgency = xmp.find(URGENCY).map(first);
+        if urgency.is_some() && urgency == xmp.find(COLOR_LABEL).map(first) {
+            xmp.set(URGENCY, digikam.clone(), false);
+        }
         xmp.set(COLOR_LABEL, digikam, false);
         let darktable = named.map(|l| Value::Array("Seq", vec![(None, l.3.to_string())]));
         xmp.set(COLORLABELS, darktable, false);
@@ -1229,12 +1237,13 @@ mod tests {
         let text = sidecar_text(&photo);
         assert!(text.contains(r#"xmp:Label="Blue""#), "{text}");
         assert!(text.contains(r#"digiKam:ColorLabel="5""#), "{text}");
-        assert!(text.contains(r#"photoshop:Urgency="1""#), "{text}");
+        assert!(text.contains(r#"photoshop:Urgency="5""#), "{text}");
 
         // digiKam's orange reads as no label, and clearing that keeps it.
         let orange = text
             .replace(r#"xmp:Label="Blue""#, r#"xmp:Label="Orange""#)
-            .replace(r#"digiKam:ColorLabel="5""#, r#"digiKam:ColorLabel="2""#);
+            .replace(r#"digiKam:ColorLabel="5""#, r#"digiKam:ColorLabel="2""#)
+            .replace(r#"photoshop:Urgency="5""#, r#"photoshop:Urgency="2""#);
         std::fs::write(path_for(&photo), &orange).unwrap();
         meta = read(&photo).unwrap();
         assert_eq!(meta.label, None);
@@ -1248,10 +1257,34 @@ mod tests {
         meta.label = None;
         write(&photo, &meta).unwrap();
         let text = sidecar_text(&photo);
-        assert!(
-            !text.contains("xmp:Label") && !text.contains("ColorLabel"),
-            "{text}"
-        );
+        for gone in ["xmp:Label", "ColorLabel", "Urgency"] {
+            assert!(!text.contains(gone), "{gone}: {text}");
+        }
+    }
+
+    /// An urgency that is not the number of digiKam's label beside it stands for something else, so
+    /// a label's change leaves it.
+    #[test]
+    fn a_label_change_keeps_an_urgency_that_is_not_digikams() {
+        for (label, urgency) in [("1", "8"), ("", "1")] {
+            let (_dir, photo) = photo_with("digikam-labels.xmp");
+            let said = format!(r#"photoshop:Urgency="{urgency}""#);
+            let digikams = match label {
+                "" => String::new(),
+                label => format!(r#"digiKam:ColorLabel="{label}""#),
+            };
+            let text = (sidecar_text(&photo))
+                .replace(r#"photoshop:Urgency="1""#, &said)
+                .replace(r#"digiKam:ColorLabel="1""#, &digikams);
+            std::fs::write(path_for(&photo), text).unwrap();
+            let mut meta = read(&photo).unwrap();
+            for label in [Some(Label::Blue), None] {
+                meta.label = label;
+                write(&photo, &meta).unwrap();
+                let text = sidecar_text(&photo);
+                assert!(text.contains(&said), "{label:?}: {text}");
+            }
+        }
     }
 
     /// A label colibri has no name for is shown as none, whatever an alias holds from before it, as
