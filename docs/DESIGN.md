@@ -250,6 +250,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A run copies four photos at once, since cameras and cards are bound by their I/O, and a move deletes a source only once it and its sidecars are copied.
   A move within one filesystem renames the photo and its sidecars instead, and puts back what moved if a sidecar cannot follow.
   A library whose root is gone, as on a drive since unplugged, is refused before anything is copied, since the copies would make its folders afresh under the mount point.
+- **An import into a library elsewhere** goes by the same scan, template and names, planned from what the folders it files into hold there (`Scan::plan_elsewhere`), and its four photos at once are sent where they are copied here (`import::run_by`).
+  No photo there is read, so one is a duplicate only where the file under its own name has its size and either its capture time and camera, once the index there read them, or its mtime to the second, which an import keeps.
+  Any other is copied, even one the library holds under another name, since a double is better than a lost photo.
+  A file there stands for one photo of the source and its twins, so of two shots of one second and size under a template without `{name}` the one that never arrived is still sent.
+  Nothing is ever moved off the source, so a link can cost a card nothing.
+  Two hundred photos of 24 MB took 31 and 33 s to `colibri-cli serve` on a pipe and 36 and 16 s to the WebDAV test server, where `cp` took 25 and 19 s, and this side of it held 24 MB of memory at most (AMCOMP at a load of 20 to 46, 2026-12-27).
+  The host's server took up to 490 MB beside it for the thumbnails and the analysis of the 24 MP photos, as it does where `cp` puts them there.
 - **Name templates** are text with tokens in braces, `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}` and `{seq}` or `{seq:N}`, as in `{year}/{year}-{month}-{day}/{camera}_{seq:4}`.
   A template names a file up to its extension, which every file keeps, so a RAW+JPEG pair stays a pair and its sidecars keep finding it.
   The capture time comes from EXIF or a video's boxes, or else the mtime, read once for a group, its rendered file's first, so a RAW takes its JPEG's, and `{seq}` counts the batch in capture order, or a tethered session's shots from the first free number.
@@ -406,6 +413,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   That memory is the lower of what the host has available and what the limit of a cgroup around colibri leaves, a systemd scope's or a sandbox's, read as the batch starts (`export::available_memory`).
   Files start in their order, so a large photo waits its turn and those after it wait for it, and one larger than all there is runs alone.
   Eight photos of 1.6 MP and then four of 60 MP under a limit of 3 GB were all saved with a peak of 1.2 GB, where a cap by the first photo's size had the batch killed after the eight (2026-12-26).
+  A photo of a library elsewhere is fetched into the cache only as its turn comes, one at a time (`export::export_each`), so no more of them are on their way than are being saved and the next.
+  One that cannot be fetched fails alone, while a lost link or a refused login fails the rest at once with what it said.
+  Twelve photos of 24 MP saved that way under a limit of 4 GB peaked at 1.9 GB over a pipe and at 2.0 GB over WebDAV (2026-12-27).
   Stopping it lets the files in flight finish, and the ones it never started say so.
   The phone asks `export::fits_memory` before each save, which refuses a photo by the same peak, since Android ends an app that takes more memory than there is.
   Each is named by a name template with the format's extension, `{name}` by default, and a name two sources share goes to the first.
@@ -730,7 +740,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The system `ssh` holds one ControlMaster per host (`ControlMaster=auto`, `ControlPersist=60`), so `~/.ssh/config`, ProxyJump and the agent stay ssh's job and two libraries on one host share one login.
   A library on an sshfs mount needs none of this, since it is read as a local one.
 - The host runs `colibri-cli serve <library>`, which opens the library as the app does but with `Library::open_served_at`, so its index lives in the host's `~/.cache/colibri/` and its thumbnails in the host's `~/.cache/thumbnails`.
-  The host's files and sidecars stay the truth, and the server writes nothing into the library but the sidecars `set_meta` and `edit_meta` ask for, the names a batch rename gives and the deletes Delete asks for.
+  The host's files and sidecars stay the truth, and the server writes nothing into the library but the sidecars `set_meta` and `edit_meta` ask for, the names a batch rename gives, the deletes Delete asks for and the photos an import sends.
 - **The server is uploaded** by a connection, the static musl `colibri-cli` built for the machine `uname -sm` names, to `~/.cache/colibri/server/colibri-cli-<hash>` on the host.
   The hash is the blake3 of every build's hash, so the host's copy is named before the host says what it runs, a rebuild is uploaded once, and an upload removes the older builds no process runs.
   It lands in a temp file of its own that is renamed into place only once its length checks out, so a cut upload never runs, and a host other than Linux on x86_64 or aarch64 is refused with what it runs.
@@ -757,11 +767,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A link lost unasked reaches the window as `Event::WorkerGone`, whose Reopen connects again.
   The window pings every 10 s, and a host that has been pinged ends after 90 s without a line, so a link that died without closing leaves no server behind.
   A call waits 30 s from the last byte either side read, so a long answer crossing a slow link is a busy link and not a lost one, and four threads answer on the host, so a thumbnail being made never holds up a query.
-- **The methods** are `hello`, `folders`, `tags`, `photos`, `photos_under`, `photos_at`, `rels`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `duplicates`, `set_meta`, `edit_meta`, `geotag`, `rename_plan`, `rename_run`, `delete`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name, `rename::plan`, `rename::run` and `trash::delete` among them.
+- **The methods** are `hello`, `folders`, `tags`, `photos`, `photos_under`, `photos_at`, `rels`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `duplicates`, `set_meta`, `edit_meta`, `geotag`, `rename_plan`, `rename_run`, `import_list`, `import_open`, `import_land`, `delete`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name, `rename::plan`, `rename::run` and `trash::delete` among them.
   A method that may work longer than a call's deadline, as a first find of duplicates reading every file that shares its size, sends an empty part every 10 s meanwhile, so the window takes the link for a busy one.
   `RemoteLibrary` offers them as `Library` does, so the window can hold either behind one type, which works out the stacks from the answer of `photos_under` alike for both.
   Its `thumbnail` and `read` answer the path of a local copy, as `thumb::thumbnail` does, since the core decodes from a path.
-- **Import and export stay on a library here**, since an import copies photos onto this machine and an export writes them here, and Overwrite Original needs the photo here and the result sent back.
+- **An import** asks the host once for what the folders it files into hold (`import_list`) and then sends each photo by two calls and one `cat` over the master.
+  `import_open` makes a hidden temp file in the photo's folder, the `cat` fills it with the photo and then its sidecars, and `import_land` lands them once every byte is there, synced and each renamed in without replacing, the photo last.
+  A photo cut short, stopped or finding a name taken leaves nothing there, and a session that ends takes its temp files along, while those of a killed server go as any day-old leftover of a save does.
+- **Overwrite Original stays on a library here**, since the render would have to go back over the etag of the file it replaces, and its sidecar with it.
 - **A batch rename** is planned and run on the host through `rename_plan` and `rename_run`, which send the moves alone and run them under the host's root, so its journal lies in the library's root there.
   A run a lost link or a kill stopped on its way is put back as the host's server next opens the library, by the rule of the host's machine, boot and pid namespace, and the window hears it as `Event::PutBack`.
 - **Delete** deletes for good through `delete`, since the host's server has no trash, each photo with the files `trash::files` names, a photo that stays keeping its sidecars, and the host's watcher then tells the window they are gone.
@@ -794,12 +807,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A login name may be an email address while the files lie under the user's id, so the id comes from the OCS API with the new password before the library's address is made.
 - **`list_folders`** lists the folders directly in a folder, one level a request, as the window's folder chooser walks an account a level at a time.
   It offers the reads and writes of `Library` and `RemoteLibrary` with colibri-api's errors, so a window holds any of the three behind one type.
-  The server's files and sidecars stay the truth, and nothing but the sidecars `set_meta` and `edit_meta` write and a batch rename's journal is ever written there, while Delete deletes photos with their sidecars and a batch rename gives both new names.
+  The server's files and sidecars stay the truth, and nothing but the sidecars `set_meta` and `edit_meta` write, a batch rename's journal and the photos an import sends is ever written there, while Delete deletes photos with their sidecars and a batch rename gives both new names.
 - **HTTP** is ureq 3, blocking and with no async runtime, over rustls with aws-lc-rs, the provider rustls maintains since it deprecated ring's for lacking post-quantum key exchange.
   TLS trusts the system's root certificates through `rustls-native-certs`, as GNOME's own apps do, so a server signed by the user's own CA works once the system trusts it.
   The stack adds 18 crates and about 4.1 MB to a stripped binary, where ring would have added 2.0 MB (2026-12-14).
   The login goes as HTTP Basic authentication with every request, so an `http://` address is refused unless it names this machine.
-  A request waits 10 s for its connection and 30 s for each next byte, as the ssh remote's calls wait from the last byte read.
+  A request waits 10 s for its connection and 30 s for each next byte either way, as the ssh remote's calls wait from the last byte read.
 - **The index** is the core's own SQLite file in `~/.cache/colibri/index/`, named by a hash of the address and written through the core's `index::put` as a local walk writes it.
   The walk keeps the etag of each folder it listed and of each photo it read in two tables of its own in that file, written in the same transactions as the rows, so an index the core rebuilds loses both at once.
 - **The walk** lists each folder with `PROPFIND` at `Depth: 1`, since Nextcloud refuses `infinity`, and asks for the etag, the mtime, the size, the kind and Nextcloud's `oc:fileid`.
@@ -815,6 +828,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo leaves what is coming only after its row is committed, so the window, which asks what is coming before it asks the index, finds each photo in the one or the other.
 - **The test server** (`test_server`) serves a folder as Nextcloud does, its previews and its login flow included, or as a plain WebDAV server, and the `test-server` feature lends it to the window's drills, so no test reaches the network.
   It can hold each answer back, as a distant server's comes late, which the loading drill does to see the window while the photos are on their way.
+  It can also break the link off at any write, before it is carried out or with its answer lost, and the tests of an import do both at every write there is.
 - **Against a real server** the ignored test `crates/dav/tests/nextcloud.rs` times a generated library, run by hand.
   On Nextcloud 35 in Docker on SQLite with an app password, its 68 photos took 9 s to walk first, at 80 requests, and a reopen 0.18 s, while a preview took 0.09 s and a rating 0.7 s (2026-12-14).
   A request alone took about as long as one of four at once did, so that server gained little from the four, and a first walk there costs about 0.13 s a photo.
@@ -828,7 +842,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A RAW's size is known there too where its header or that head gives it, though a NEF's or a PEF's counts the few pixels of the sensor's border, the DSC-R1's SR2 states its preview's, and a RAF gives none.
   A video is read in parts of 64 KiB where its boxes lie, 32 at most until its movie box is reached and 256 from there on, so a time stated behind the tables of many long tracks counts as it does on the disk, and the first fragment of a fragmented movie ends the read.
   Sidecars are fetched whole, and an empty placeholder is not read.
-- **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and at once after a delete or a rename, and finds the root's etag unmoved at the cost of one request.
+- **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and at once after a delete, a rename or an import, and finds the root's etag unmoved at the cost of one request.
   A walk that listed anything reports each row it wrote as `Event::Changed` or `Event::Removed` as it writes it, and then `Event::Walked`, while one that found the root's etag unmoved says nothing.
   Dropping the library ends a walk with the requests it has in flight, and the next one goes on from what it wrote.
   A walk whose link broke off is tried again at the next poll, since a link that drops for a while comes back, while a login the server refuses ends the worker with `Event::WorkerGone`.
@@ -860,9 +874,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each walk looks for a journal as it lists the root, waits for a rename of this window and lets go of a listing one crossed.
   The index takes the new names with the etags the photos had, which Nextcloud keeps, so no photo is read again.
   A journal is removed past Nextcloud's trash bin (`X-NC-Skip-Trashbin`), which would keep one of each rename otherwise.
+- **An import** (`upload`) sends each photo by a `PUT` under a hidden name in its folder, `.colibri-import-<second>-<random>` with the photo's extension, then its sidecars, and at last gives it its own name by a `MOVE` with `Overwrite: F`, so nobody sees half a photo and nothing there is replaced.
+  A missing folder is made by a `MKCOL` once for the whole import.
+  The mtime goes along as `X-OC-Mtime`, which Nextcloud keeps in whole seconds, while a plain server may drop it, and a photo without a capture time in its metadata, as a screenshot, is then sent again by a second import.
+  An upload that fails is taken back at once, and one whose link broke off as the next walk or the next plan finds the server again.
+  The hidden file goes first, and its sidecars only where it was still there and they read as they were sent, since a `MOVE` whose answer got lost may have landed the photo, which a second import then skips.
+  A hidden file left by a window that was killed goes as a walk lists its folder more than a day after its upload began, both past the trash bin.
 - **The analysis pass** does not run, since it would download every photo whole, so `unanalysed` answers 0 and the quality scan and similar photos find nothing.
   Running it from the previews is left for later, as their resampling and compression would move the sharpness measure by an amount not measured yet.
-- **Not offered yet** are import and export, as for the ssh remote, the editor's saves into the library, and duplicates, whose blake3 hashes need whole files.
+- **Not offered yet** are Overwrite Original and any save into the library, as for the ssh remote, and duplicates, whose blake3 hashes need whole files.
 
 ## Layout map
 
@@ -1340,6 +1360,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Where the template names no file, why shows under the entry in the error colour.
 - The plan lists every photo with where it goes in a `GtkListView`, a duplicate dimmed beside the file the library holds or the copy the plan makes of its twin, and a suffixed name marked Renamed, and a line under it gives the size of the copies and counts those renamed and the duplicates, as the button counts the copies.
 - Move Photos (`import_move`) deletes each source once it is copied, so its first press asks again in the dialog itself, the button turning destructive and a warning taking the place of the counts under the list, and any change takes the question back.
+  Into a library elsewhere it is not offered, so an import over a link deletes nothing, while the rest of the dialog is as here.
 - The header bar holds Cancel at its start and Import at its end, as Rename's does, in place of a close button and a button under the list (user decision 2026-12-17).
 - Import keeps the template and the mode in the config and runs on a worker under a progress bar of the bytes copied, the dialog staying up until it is done.
 - Escape, Cancel, closing the window and quitting during a run all ask first in an `AdwAlertDialog`, Stop the Import?, whose default and close response is Keep Importing (user decisions 2026-12-15).
@@ -1347,6 +1368,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A window never closes under a dialog, since libadwaita turns its close into a close attempt of the dialog in front from within the window's `close-request`, so the dialog tells the two apart by whether that emission is running (`g_signal_get_invocation_hint`).
   What the closing window asks about (Terminal) is asked after Stop and Close and before the run stops, so a Cancel there leaves the import running and the window open.
 - A toast says what was copied, skipped and failed, and the dialog closes, or stays with each failed photo listed with why in the plan's order and Close in place of Import.
+  A link that breaks off ends the run the same way, the photos that arrived counted and the others listed, and a second import skips the ones there.
 - The library's watcher sees the copies land, so the index is never told.
 
 ### Camera
@@ -1592,9 +1614,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A locked keyring is unlocked in the desktop's own prompt, which comes only as FTP Transfer is turned on or a remembered camera is picked, and a prompt dismissed counts as a keyring that refuses.
 - **What a library elsewhere does not offer** is turned off as it opens, so nothing fails late, and each item of the primary menu says why in its tooltip, set on the menu's own button for the item as a `GMenu` item holds none.
   A photo's menu hides it and the palette leaves it out, as any command that does not apply (Palette).
-  Those are Import, Camera, Overwrite Original and Apply a Preset to the Selection, which work on this machine, and over WebDAV Find Duplicates, which would download every photo, and Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
+  Those are Camera and Overwrite Original, which work on this machine, and over WebDAV Find Duplicates, which would download every photo, and Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
 - Save As saves a photo elsewhere from the copy the editor decoded into a folder here, the Pictures folder until another is picked, and writes the metadata the window holds, or its copyright alone, into a sidecar of its own beside the file, since the copy has none beside it.
   That sidecar holds colibri's own fields alone, so what another tool wrote into the original stays behind.
+  Apply a Preset to the Selection saves photos elsewhere into the same folder with the same metadata, each named from its row in the index as its file is not here yet.
 - A video elsewhere shows as its thumbnail in the loupe, since playing it would fetch it whole into the cache.
 - The window's sidecar writes are awaited before it lets go of a library for another, so a write crossing a slow link is never cut off and the main loop never waits on it.
 - Over a link of 340 ms round trip, a first connection to a host took 72 s to its grid's 62 thumbnails, 30 s of it the server's upload, and a later one 34 s, most of it the thumbnails fetched four at a time at about a second each, while a rating was in the host's sidecar about 0.2 s after its key by the two machines' clocks (2026-12-14).
