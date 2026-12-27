@@ -1048,6 +1048,18 @@ const LEGAL: &[Legal] = &[
             "The model content search downloads, changed from <a href=\"https://huggingface.co/google/siglip2-base-patch32-256\">SigLIP 2</a> to take less room, under the <a href=\"https://www.apache.org/licenses/LICENSE-2.0\">Apache License 2.0</a>.",
         ),
     ),
+    (
+        "heifer",
+        Some("© 2026 heifer contributors"),
+        gtk::License::MitX11,
+        None,
+    ),
+    (
+        "jxl",
+        Some("© the JPEG XL Project Authors"),
+        gtk::License::Bsd3,
+        None,
+    ),
     ("RTen", Some("© Robert Knight"), gtk::License::MitX11, None),
     (
         "tokenizers",

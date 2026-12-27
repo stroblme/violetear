@@ -36,7 +36,7 @@ Some other cool features include
 - Automatic light and dark theme with a Solarized option for both.
 - A slideshow, printing and video playback.
 
-Support for HEIF, AVIF and JPEG XL is on the way, and person detection will follow later.
+Person detection will follow later.
 Colibri is young and growing fast, so keep a backup of your photos and let me know if you find a bug or have a new idea.
 
 Colibri is open source under GPL-3.0-or-later.
@@ -119,12 +119,11 @@ make apk
 | Format                                      | View and cull | Edit | Save |
 | ------------------------------------------- | ------------- | ---- | ---- |
 | JPEG, PNG, TIFF                             | Yes           | Yes  | Yes  |
-| WebP, GIF                                   | Yes           | Yes  | No   |
+| WebP, GIF, HEIF, AVIF, JPEG XL              | Yes           | Yes  | No   |
 | RAW (ARW, CR2, CR3, DNG, NEF, RAF, RW2, …)  | Yes           | Yes  | No   |
-| HEIF, AVIF, JPEG XL                         | Listed only   | No   | No   |
 | Video (MP4, MOV, MKV, WebM, …)              | Yes           | No   | No   |
 
-An edited RAW, WebP or GIF is saved as a JPEG, PNG or TIFF.
+An edited photo of a format without Save is saved as a JPEG, PNG or TIFF.
 Some RAWs are not fully supported yet, so a Sigma X3F and the RAWs of some older cameras, CRWs and MRWs among them, show no picture, while a linear DNG or a monochrome sensor's RAW shows only its embedded preview.
 Tethering is tested with a Sony a7C II, and other Alphas with a PC Remote mode may work as well.
 

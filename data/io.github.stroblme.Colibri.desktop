@@ -8,7 +8,7 @@ Icon=io.github.stroblme.Colibri
 Terminal=false
 Categories=Graphics;Photography;GTK;GNOME;
 Keywords=photo;picture;image;library;album;rating;culling;editor;xmp;
-MimeType=inode/directory;image/jpeg;image/png;image/tiff;image/webp;image/gif;image/x-adobe-dng;image/x-canon-cr2;image/x-canon-cr3;image/x-fuji-raf;image/x-kodak-dcr;image/x-kodak-kdc;image/x-nikon-nef;image/x-nikon-nrw;image/x-olympus-orf;image/x-panasonic-rw2;image/x-pentax-pef;image/x-sony-arw;image/x-sony-sr2;video/mp4;video/quicktime;video/x-matroska;video/vnd.avi;video/webm;video/3gpp;
+MimeType=inode/directory;image/jpeg;image/png;image/tiff;image/webp;image/gif;image/heif;image/avif;image/jxl;image/x-adobe-dng;image/x-canon-cr2;image/x-canon-cr3;image/x-fuji-raf;image/x-kodak-dcr;image/x-kodak-kdc;image/x-nikon-nef;image/x-nikon-nrw;image/x-olympus-orf;image/x-panasonic-rw2;image/x-pentax-pef;image/x-sony-arw;image/x-sony-sr2;video/mp4;video/quicktime;video/x-matroska;video/vnd.avi;video/webm;video/3gpp;
 StartupNotify=true
 Actions=new-window;
 
