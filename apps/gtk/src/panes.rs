@@ -306,6 +306,17 @@ fn end_of(tabs: &adw::TabView, page: &adw::TabPage) -> i32 {
     }
 }
 
+/// Give `page` the keyboard on idle, unless another tab has come in front of it by then, as a busy
+/// machine may take a while to get there.
+pub(crate) fn focus_later(page: &adw::TabPage) {
+    let page = page.downgrade();
+    glib::idle_add_local_once(move || {
+        if let Some(page) = page.upgrade().filter(|p| p.is_selected()) {
+            page.child().grab_focus();
+        }
+    });
+}
+
 /// The tab menu: Split and Move Tab, each to a side, and Move to New Window.
 fn tab_menu() -> gtk::gio::Menu {
     let sides = |prefix: &str, title: &str| {
@@ -506,15 +517,9 @@ impl Window {
     /// Give the keyboard to the tab in front of `pane`, on idle, once a tab moved there is laid
     /// out.
     fn focus_pane(&self, pane: &Rc<Pane>) {
-        let Some(page) = pane.tabs.selected_page() else {
-            return;
-        };
-        let child = page.child().downgrade();
-        glib::idle_add_local_once(move || {
-            if let Some(child) = child.upgrade() {
-                child.grab_focus();
-            }
-        });
+        if let Some(page) = pane.tabs.selected_page() {
+            focus_later(&page);
+        }
     }
 
     /// The page a tab command acts on: the one whose menu is open, else the tab in front.

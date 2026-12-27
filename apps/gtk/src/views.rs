@@ -9,6 +9,7 @@ use crate::grid::Grid;
 use crate::groups::{Find, Groups};
 use crate::item::Item;
 use crate::loupe::Loupe;
+use crate::panes::focus_later;
 use crate::quality::Quality;
 use crate::source::Source;
 use crate::survey::Survey;
@@ -499,12 +500,7 @@ impl Window {
         self.bring_page(tab);
         // On idle, as a double-click's cell or a click on the key's way may take the keyboard
         // back after it.
-        let page = tab.child().downgrade();
-        glib::idle_add_local_once(move || {
-            if let Some(page) = page.upgrade() {
-                page.grab_focus();
-            }
-        });
+        focus_later(tab);
     }
 
     /// Title each loupe's tab after its photo, with the icon of its kind, and show the photo of
