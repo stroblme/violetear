@@ -9,7 +9,7 @@
 
 mod xmp;
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
@@ -30,7 +30,8 @@ const MICROSOFT: &str = "http://ns.microsoft.com/photo/1.0/";
 
 const RATING: Prop = Prop(XMP, "xmp", "Rating");
 const MICROSOFT_RATING: Prop = Prop(MICROSOFT, "MicrosoftPhoto", "Rating");
-const ACDSEE_RATING: Prop = Prop("http://ns.acdsee.com/iptc/1.0/", "acdsee", "rating");
+const ACDSEE: &str = "http://ns.acdsee.com/iptc/1.0/";
+const ACDSEE_RATING: Prop = Prop(ACDSEE, "acdsee", "rating");
 const PICK: Prop = Prop(XMP_DM, "xmpDM", "pick");
 const GOOD: Prop = Prop(XMP_DM, "xmpDM", "good");
 const PICK_LABEL: Prop = Prop(DIGIKAM, "digiKam", "PickLabel");
@@ -55,6 +56,9 @@ const CATALOG_SETS: Prop = Prop(
     "mediapro",
     "CatalogSets",
 );
+/// ACDSee's tags, an XML text of its own whose categories lie in each other, as digiKam writes it
+/// too.
+const CATEGORIES: Prop = Prop(ACDSEE, "acdsee", "categories");
 const SUBJECT: Prop = Prop(DC, "dc", "subject");
 const TITLE: Prop = Prop(DC, "dc", "title");
 const DESCRIPTION: Prop = Prop(DC, "dc", "description");
@@ -143,9 +147,12 @@ const LABELS: [(Label, &str, i64, i64); 5] = [
     (Label::Blue, "Blue", 5, 3),
     (Label::Purple, "Purple", 6, 4),
 ];
+/// digiKam's `ColorLabel` for the colours colibri has no label for, orange, gray, black and white.
+const OTHER_LABELS: [i64; 4] = [2, 7, 8, 9];
 /// `MicrosoftPhoto:Rating` for 0 to 5 stars, as digiKam writes it.
 const MICROSOFT_STARS: [&str; 6] = ["0", "1", "25", "50", "75", "99"];
-/// darktable's internal tags, which `lr:hierarchicalSubject` holds beside the user's.
+/// darktable's internal tags, which `lr:hierarchicalSubject` holds beside the user's, and which
+/// digiKam takes for the user's from there into every list of its own.
 const DARKTABLE_TAG: &str = "darktable|";
 
 /// What a new sidecar starts from.
@@ -495,14 +502,7 @@ fn edit(path: &Path, bytes: &[u8], meta: &Meta) -> Result<Option<String>> {
         let named = new
             .label
             .and_then(|l| LABELS.iter().find(|(label, ..)| *label == l));
-        // A name colibri does not know, digiKam's `Orange` or a localised Lightroom one, is not
-        // colibri's to clear.
-        let known = xmp
-            .find(LABEL)
-            .is_some_and(|f| label_named(&first(f)).is_some());
-        if named.is_some() || known {
-            xmp.set(LABEL, named.and_then(|l| text(l.1)), true);
-        }
+        xmp.set(LABEL, named.and_then(|l| text(l.1)), true);
         let digikam = named.map(|l| Value::Text(l.2.to_string()));
         xmp.set(COLOR_LABEL, digikam, false);
         let darktable = named.map(|l| Value::Array("Seq", vec![(None, l.3.to_string())]));
@@ -522,6 +522,18 @@ fn edit(path: &Path, bytes: &[u8], meta: &Meta) -> Result<Option<String>> {
         xmp.set(TAGS_LIST, array("Seq", tags.clone()), false);
         xmp.set(LAST_KEYWORD, array("Bag", tags), false);
         xmp.set(CATALOG_SETS, array("Bag", bars), false);
+        // What else ACDSee's say stays, as nothing else of colibri reads them.
+        if let Some(mut categories) = xmp.find(CATEGORIES).and_then(|f| categories(&first(f))) {
+            categories.retain(|tag| new.tags.contains(tag) || !old.tags.contains(tag));
+            categories.extend(new.tags.iter().cloned());
+            let categories = (!categories.is_empty()).then(|| {
+                Value::Text(format!(
+                    "<Categories>{}</Categories>",
+                    category(&categories)
+                ))
+            });
+            xmp.set(CATEGORIES, categories, false);
+        }
     }
     if old.title != new.title {
         xmp.set(TITLE, alt(xmp.find(TITLE), &new.title), true);
@@ -595,18 +607,25 @@ fn fields(xmp: &Xmp) -> Meta {
             _ => Flag::None,
         }
     };
-    let label = text(LABEL)
-        .and_then(|name| label_named(&name))
-        .or_else(|| int(COLOR_LABEL).and_then(|n| LABELS.iter().find(|l| l.2 == n)))
-        .or_else(|| int(COLORLABELS).and_then(|n| LABELS.iter().find(|l| l.3 == n)))
-        .map(|l| l.0);
+    // A label colibri has no name for, digiKam's `Orange` or a localised Lightroom one, reads as
+    // none, and never as the one an alias still holds from before it.
+    let digikam = int(COLOR_LABEL);
+    let label = match text(LABEL) {
+        _ if digikam.is_some_and(|n| OTHER_LABELS.contains(&n)) => None,
+        Some(name) => label_named(&name),
+        None => (digikam.and_then(|n| LABELS.iter().find(|l| l.2 == n)))
+            .or_else(|| int(COLORLABELS).and_then(|n| LABELS.iter().find(|l| l.3 == n))),
+    }
+    .map(|l| l.0);
     let tags = if let Some(found) = xmp.find(HIERARCHICAL) {
         values(Some(found))
             .filter(|t| !t.starts_with(DARKTABLE_TAG))
             .map(|t| t.replace('|', "/"))
             .collect()
     } else {
-        values(xmp.find(TAGS_LIST).or_else(|| xmp.find(SUBJECT))).collect()
+        values(xmp.find(TAGS_LIST).or_else(|| xmp.find(SUBJECT)))
+            .filter(|t| !t.replace('/', "|").starts_with(DARKTABLE_TAG))
+            .collect()
     };
     let alt_text = |p| xmp.find(p).map(alt_default).unwrap_or_default();
     let lat = text(GPS_LATITUDE).and_then(|t| coordinate(&t, 'N', 'S'));
@@ -772,6 +791,39 @@ fn label_named(name: &str) -> Option<&'static (Label, &'static str, i64, i64)> {
     LABELS
         .iter()
         .find(|l| l.1.eq_ignore_ascii_case(name.trim()))
+}
+
+/// The tags `text`, ACDSee's categories, assigns, with `/` between their levels, `None` where it
+/// does not read as such.
+fn categories(text: &str) -> Option<Vec<String>> {
+    let doc = Document::parse(text).ok()?;
+    let assigned = (doc.root_element().descendants())
+        .filter(|node| node.attribute("Assigned") == Some("1"))
+        .map(|node| {
+            let levels = node.ancestors().filter(|n| n.has_tag_name("Category"));
+            let mut names: Vec<&str> = levels.filter_map(|n| n.text()).map(str::trim).collect();
+            names.reverse();
+            names.join("/")
+        });
+    Some(assigned.collect())
+}
+
+/// `tags` as ACDSee's categories, each level inside the one above it, assigned where a tag ends.
+fn category(tags: &[String]) -> String {
+    // Sorted, so a tag follows the one it lies below and the levels they share are open still.
+    let tags: BTreeSet<Vec<&str>> = tags.iter().map(|tag| tag.split('/').collect()).collect();
+    let (mut text, mut open) = (String::new(), Vec::new());
+    for tag in &tags {
+        let shared = (open.iter().zip(tag)).take_while(|(a, b)| a == b).count();
+        text += &"</Category>".repeat(open.len() - shared);
+        open.truncate(shared);
+        for level in &tag[shared..] {
+            open.push(*level);
+            let assigned = u8::from(open == *tag);
+            text += &format!("<Category Assigned=\"{assigned}\">{}", xmp::escape(level));
+        }
+    }
+    text + &"</Category>".repeat(open.len())
 }
 
 /// The first value `found` holds.
@@ -1125,6 +1177,7 @@ mod tests {
             "digiKam:TagsList",
             "MicrosoftPhoto:LastKeywordXMP",
             "mediapro:CatalogSets",
+            "acdsee:categories",
             "dc:subject",
             "dc:title",
             "dc:description",
@@ -1199,6 +1252,84 @@ mod tests {
             !text.contains("xmp:Label") && !text.contains("ColorLabel"),
             "{text}"
         );
+    }
+
+    /// A label colibri has no name for is shown as none, whatever an alias holds from before it, as
+    /// an older digiKam leaves `xmp:Label` and darktable's list knows none of digiKam's.
+    #[test]
+    fn a_label_of_no_name_here_never_reads_as_another_and_stays() {
+        for (named, number) in [("Red", "2"), ("Orange", "1"), ("Rot", "5")] {
+            let (_dir, photo) = photo_with("digikam-labels.xmp");
+            let text = (sidecar_text(&photo))
+                .replace(r#"xmp:Label="Red""#, &format!(r#"xmp:Label="{named}""#))
+                .replace(
+                    r#"ColorLabel="1""#,
+                    &format!(
+                        r#"ColorLabel="{number}" xmlns:darktable="http://darktable.sf.net/" darktable:colorlabels="0""#
+                    ),
+                );
+            std::fs::write(path_for(&photo), text).unwrap();
+            let mut meta = read(&photo).unwrap();
+            assert_eq!(meta.label, None, "{named} {number}");
+            meta.rating = Some(4);
+            write(&photo, &meta).unwrap();
+            let text = sidecar_text(&photo);
+            assert!(text.contains(&format!(r#"xmp:Label="{named}""#)), "{text}");
+            assert!(
+                text.contains(&format!(r#"ColorLabel="{number}""#)),
+                "{text}"
+            );
+            meta.label = Some(Label::Green);
+            write(&photo, &meta).unwrap();
+            assert_eq!(read(&photo).unwrap(), meta);
+        }
+    }
+
+    /// digiKam takes darktable's own tags over from a sidecar into its list, where they are no tags
+    /// of the user's, and a write of the tags leaves them out of it.
+    #[test]
+    fn darktables_own_tags_stay_out_of_digikams_list() {
+        let (_dir, photo) = photo_with("digikam-labels.xmp");
+        let text = strip(&sidecar_text(&photo), &["lr:hierarchicalSubject"]).replacen(
+            "<rdf:li>places",
+            "<rdf:li>darktable/format/jpg</rdf:li><rdf:li>places",
+            1,
+        );
+        std::fs::write(path_for(&photo), &text).unwrap();
+        let mut meta = read(&photo).unwrap();
+        assert_eq!(meta.tags, ["places/portugal/lisbon"]);
+        meta.tags.push("trips".into());
+        write(&photo, &meta).unwrap();
+        let text = sidecar_text(&photo);
+        assert!(
+            text.contains("trips") && !text.contains("darktable"),
+            "{text}"
+        );
+    }
+
+    /// ACDSee's categories follow a change of the tags in the form digiKam writes them in, and keep
+    /// one of ACDSee's that no other list names.
+    #[test]
+    fn acdsees_categories_follow_a_tag_change_and_keep_what_else_they_say() {
+        let (_dir, photo) = photo_with("digikam-labels.xmp");
+        let held = |categories: &str| {
+            let categories = xmp::escape(&format!("<Categories>{categories}</Categories>"));
+            format!(r#"acdsee:categories="{categories}""#)
+        };
+        let lisbon = r#"<Category Assigned="0">places<Category Assigned="0">portugal<Category Assigned="1">lisbon</Category></Category></Category>"#;
+        let own = r#"<Category Assigned="1">R&amp;D</Category>"#;
+        let text = sidecar_text(&photo).replace(
+            r#"acdsee:rating="3""#,
+            &format!(r#"acdsee:rating="3" {}"#, held(&format!("{lisbon}{own}"))),
+        );
+        std::fs::write(path_for(&photo), &text).unwrap();
+        let mut meta = read(&photo).unwrap();
+        meta.tags = tags(&["places/spain", "places"]);
+        write(&photo, &meta).unwrap();
+        let spain =
+            r#"<Category Assigned="1">places<Category Assigned="1">spain</Category></Category>"#;
+        let text = sidecar_text(&photo);
+        assert!(text.contains(&held(&format!("{own}{spain}"))), "{text}");
     }
 
     #[test]

@@ -333,7 +333,7 @@ fn indent(text: &str, at: usize) -> &str {
 }
 
 /// `text` escaped for an attribute value in either quotes, or for an element's text.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     text.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
