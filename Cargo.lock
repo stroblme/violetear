@@ -804,6 +804,7 @@ dependencies = [
  "gtk4",
  "image",
  "libadwaita",
+ "libc",
  "libshumate",
  "oo7",
  "serde_json",

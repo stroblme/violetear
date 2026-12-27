@@ -44,6 +44,8 @@ futures-channel = "0.3.34"
 vte4 = { version = "0.10", features = ["v0_76"] }
 # The holder's `held` listing, one JSON object a shell, and the map's style (`map/tiles.rs`).
 serde_json = "1"
+# The end of the process, which a map's drawing threads may outlive (`main.rs`).
+libc = "0.2"
 # The quality and similar drills blur and shrink a copy of a photo, the core's own version.
 image = { version = "0.25", default-features = false, features = ["jpeg"], optional = true }
 

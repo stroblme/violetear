@@ -138,5 +138,10 @@ fn main() -> glib::ExitCode {
     // The last window has gone, so a change made in the second before would otherwise die with
     // the timer that was to write it.
     app.connect_shutdown(move |_| shell.flush());
-    app.run()
+    let code = app.run();
+    drop(app);
+    // At once, as libshumate may still draw a map's tile on a thread of its own, which crashes
+    // where pixman frees its tables on a plain exit.
+    // SAFETY: nothing of ours is left to run, and `println!` writes out each line as it ends.
+    unsafe { libc::_exit(code.get().into()) }
 }
