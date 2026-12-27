@@ -682,7 +682,8 @@ pub fn single(window: &Rc<Window>) {
 }
 
 /// Rename the photo in front of `window`, which has no library, by F2, take that back by the
-/// toast's Undo and move the photo to the Trash by Delete, which the next one takes the place of.
+/// toast's Undo, again and back by the loupe's Redo and Undo, and move the photo to the Trash by
+/// Delete, which the next one takes the place of.
 /// Neither leaves anything of colibri's own in its `folder`.
 async fn renamed(window: Rc<Window>, folder: PathBuf) {
     let win = window.window.downgrade();
@@ -729,6 +730,14 @@ async fn renamed(window: Rc<Window>, folder: PathBuf) {
     })
     .await;
     println!("bench single renamed={name} undone={photo}");
+    // The loupe's Undo and Redo walk the same steps where the photo has no edit to walk.
+    for (chord, named) in [("ctrl+shift+z", &name), ("ctrl+z", &photo)] {
+        xtest(&format!("move 300 300; focus; key {chord}")).await;
+        let why = format!("{chord} in the loupe never named the photo {named}");
+        let walked = || (shown().as_ref() == Some(named)).then_some(());
+        soon(&win, 10, "single", &why, walked).await;
+    }
+    println!("bench single redone={name} undone={photo}");
     let path = folder.join(&photo);
     let gone = [colibri_core::sidecar::path_for(&path), path];
     xtest("move 300 300; focus; key Delete").await;

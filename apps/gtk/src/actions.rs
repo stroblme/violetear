@@ -468,9 +468,14 @@ fn undo(window: &Rc<Window>, back: bool) {
 }
 
 /// Undo or redo in the view in front, as the header's pair does: the photo's edits in the loupe,
-/// the window's history of culling and metadata writes elsewhere, and nothing in a terminal.
+/// the window's history of culling and metadata writes elsewhere, and nothing in a terminal. A
+/// window with no library has no grid to walk that history in, so there it follows the photo's
+/// edits in the loupe.
 fn walk(window: &Rc<Window>, back: bool) {
+    let (undo, redo) = window.edit.can();
+    let edits = if back { undo } else { redo };
     match (window.front(), back) {
+        (Front::Loupe, _) if window.loose.get() && !edits => window.walk_history(back),
         (Front::Loupe, true) => window.edit.undo(),
         (Front::Loupe, false) => window.edit.redo(),
         (Front::Terminal, _) => {}
@@ -517,10 +522,12 @@ enum Zoom {
 impl Facts {
     fn of(window: &Window) -> Facts {
         let front = window.front();
+        let (edits, writes) = (window.edit.can(), window.history.can());
         let history = match front {
-            Front::Loupe => window.edit.can(),
+            Front::Loupe if window.loose.get() => (edits.0 || writes.0, edits.1 || writes.1),
+            Front::Loupe => edits,
             Front::Terminal | Front::None => (false, false),
-            _ => window.history.can(),
+            _ => writes,
         };
         let zoom = match front {
             Front::Map => Zoom::Map,

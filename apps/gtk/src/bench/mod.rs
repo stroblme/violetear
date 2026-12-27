@@ -620,7 +620,8 @@
 //!   second loupe and removes it, and prints `bench single removed=<rel> shown=<rel>,<rel>
 //!   title=<rel>` once both have stepped on. With the other windows closed it renames that photo
 //!   by F2 and the toast's Undo names it back, printing `bench single renamed=<name>
-//!   undone=<name>`, and Delete moves it to the Trash, printing `bench single trashed=<name>
+//!   undone=<name>`, Redo and Undo in the loupe do both again, printing `bench single
+//!   redone=<name> undone=<name>`, and Delete moves it to the Trash, printing `bench single trashed=<name>
 //!   next=<name> via=<trash|delete>` once the next photo shows, each with nothing of colibri's own
 //!   left in the folder. It exits 1 where the window offers a view of a whole library or a photo
 //!   of its folder opens elsewhere.
