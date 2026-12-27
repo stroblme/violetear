@@ -47,6 +47,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   That takes the whole library to tell, so a walk of a folder that holds a link and the watcher's news of one walk all of it, which a library without links never does.
   A photo whose name, or that of a folder it lies in, is no UTF-8 gets no row, since the index and a host's link hold names in UTF-8, so the walk of an open counts such photos and says so once (`Event::Unnamed`).
 - **A walk reports what it wrote**, every row it wrote or deleted reaching the window as `Event::Changed` or `Event::Removed` before `Event::Walked`, since the watcher's news of the same change then finds the row up to date.
+  Another process on the same index, as `colibri-cli meta set`, brings the row up to date itself before the watcher's news of its write arrives.
+  The worker therefore keeps the stat it last knew of each photo and says `Event::Changed` of one whose row has moved on without it, while a write of the window's own (`set_meta`, `edit_meta`) tells the worker of its stat and comes back as no news.
   A folder the watcher sees made or removed comes as `Event::Folders`, since an empty one has no photo to tell of it.
   A library opened for a window elsewhere (`Library::open_served_at`) also says which photos a walk has listed and has yet to read (`Event::Coming`), reads them oldest first by their mtime and says each one's `Event::Changed` once its row is in.
   A walk of a library here says none of that, since it lands too soon to be waited for.
@@ -689,6 +691,17 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   `--set` refuses a misspelt key and a number outside its slider's range, sets an unset crop whole and unsets it with `geometry.crop=none`.
   The ranges are a copy of the Edit pane's, since the CLI links no GTK.
   A file's misspelt key is refused as well, while a preset's unknown key is passed over with a warning, as the app passes it over, since a newer colibri may have written it.
+- `mcp` serves a library to an AI agent as tools over the Model Context Protocol, on stdin and stdout with its log on stderr, through `rmcp` as accent's server does.
+  The tools are `library_overview`, `search_photos`, `read_metadata`, `view_photo`, `list_adjustments`, `change_metadata` and `edit_photos`, each calling what the command of its kind calls, and `--read-only` leaves out the last two.
+  Each call opens the library as a command does, beside an open window or with none, and one tool works at a time, since a render takes every core.
+  No tool deletes, renames or writes over a photo, and an edit's copies go into a folder that may lie anywhere but holds no file of their names yet.
+  No tool hands out or changes anything else outside the library, so a path with `..`, a hidden name, or a photo or sidecar behind a link that leads out is refused.
+  The walk still indexes what such a link leads to, as it does for the app, and a search leaves those photos out and says how many.
+  With `--read-only` too the walk brings the index up to date and removes a crashed save's old temp file, as it does before any command.
+  A photo's coordinates are named only by `read_metadata` with `full`, and the JPEG of `view_photo` holds nothing but the picture, 1024 px on its longest side by default and 2048 px at most.
+  That is the picture the loupe shows, or with adjustments the whole photo rendered as `edit` saves it and then shrunk, so an agent judges an edit before it saves one.
+  An error is the tool's answer in one line that says what to do.
+  The feature `mcp` holds all of it and adds 2 MB to the packaged binary's 27 MB (2026-12-27), while `make server` builds without the default features, so the server a connection uploads carries none.
 - `serve` is the server a remote library uploads to its host (Remote libraries).
 - `hold`, `attach`, `kill` and `held` are the holder of the app's shells (Terminal), and `attach` exits with the shell's status, with 0 when its terminal closes, with 253 when another terminal takes the shell over and with 254 when it fails on its own account.
   With `--unshown`, as a tab runs it, it leaves a shell that a terminal shows there and exits with 253 too.
