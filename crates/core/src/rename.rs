@@ -581,31 +581,53 @@ mod tests {
         }
     }
 
-    /// A file whose old name was taken since its run stopped waits in sight under its new one, and
-    /// the file of that name under its own new one in turn, until a later open in the same process
-    /// finds the name free and puts each back. A swap then has a name less than files, so one of
-    /// them stays parked, while a run whose every file came to its new name so has finished.
+    /// A photo whose old name was taken since its run stopped waits in sight under its new one with
+    /// its sidecar, and the photo of that name under its own new one in turn, until a later open in
+    /// the same process finds the name free and puts each back, a rating given meanwhile with it. A
+    /// swap then has a name less than photos, so one of them stays parked, while a run whose every
+    /// file came to its new name so has finished.
     #[test]
-    fn a_file_whose_old_name_was_taken_waits_in_sight_while_the_names_suffice() {
+    fn a_photo_whose_old_name_was_taken_waits_in_sight_with_its_sidecar_while_the_names_suffice() {
         let chain = [("a.jpg", "b.jpg"), ("b.jpg", "c.jpg"), ("d.jpg", "e.jpg")];
         let swap = [("a.jpg", "b.jpg"), ("b.jpg", "a.jpg"), ("d.jpg", "e.jpg")];
         let turned = [chain[1], chain[0], chain[2]];
         let (home, landed) = (["a.jpg", "b.jpg", "d.jpg"], ["b.jpg", "c.jpg", "d.jpg"]);
+        // The photo d has no sidecar until it is rated.
+        let rated = |name: &str| name != "d.jpg";
+        let own = |photo: &str| match photo {
+            "another's" => String::new(),
+            photo if rated(photo) => format!("{photo}'s"),
+            _ => String::new(),
+        };
         for (pairs, hidden, end) in [
             (&chain[..], 0, home),
             (&turned, 0, home),
             (&swap, 1, home),
             (&chain[..2], 0, landed),
         ] {
-            for kill in 1..5 {
+            for kill in 1..8 {
                 let lib = tempfile::tempdir().unwrap();
                 let dir = lib.path();
                 for name in home {
                     put(dir, name, name, 1000);
+                    if rated(name) {
+                        put(dir, &format!("{name}.xmp"), &own(name), 1000);
+                    }
                 }
+                let with_sidecars: Vec<(String, String)> = (pairs.iter())
+                    .flat_map(|(from, to)| {
+                        let sidecar =
+                            rated(from).then(|| (format!("{from}.xmp"), format!("{to}.xmp")));
+                        [(from.to_string(), to.to_string())]
+                            .into_iter()
+                            .chain(sidecar)
+                    })
+                    .collect();
                 let plan = Plan {
                     root: dir.to_path_buf(),
-                    moves: moves(pairs),
+                    moves: (with_sidecars.into_iter())
+                        .map(|(from, to)| Move { from, to })
+                        .collect(),
                     conflicts: Vec::new(),
                 };
                 let steps = steps(&plan, "7-0");
@@ -623,6 +645,15 @@ mod tests {
                 put(dir, "a.jpg", "another's", 3000);
                 recover(dir);
                 let said = format!("{pairs:?} after {kill}: {:?}", names(dir));
+                let photos = || {
+                    let mut photos = names(dir);
+                    photos.retain(|n| n.ends_with(".jpg"));
+                    photos
+                };
+                for name in photos() {
+                    let sidecar = read(dir, &format!("{name}.xmp"));
+                    assert_eq!(sidecar, own(&read(dir, &name)), "{name}, {said}");
+                }
                 let mut held: Vec<String> = names(dir).iter().map(|n| read(dir, n)).collect();
                 held.retain(|text| text.ends_with(".jpg") && !text.contains('\0'));
                 held.sort();
@@ -630,12 +661,31 @@ mod tests {
                 let journals = usize::from(journal.exists());
                 assert_eq!(journals, usize::from(end == home), "{said}");
                 let dotted = names(dir).iter().filter(|n| n.starts_with('.')).count();
-                assert_eq!(dotted - journals, hidden, "{said}");
+                // Its sidecar with it, which one of the two photos of a swap has.
+                assert_eq!(dotted - journals, 2 * hidden, "{said}");
 
+                // Each photo in sight is rated, the one that has no sidecar too.
+                for name in photos().iter().filter(|n| read(dir, n) != "another's") {
+                    put(
+                        dir,
+                        &format!("{name}.xmp"),
+                        &format!("{}'s", read(dir, name)),
+                        4000,
+                    );
+                }
                 std::fs::remove_file(dir.join("a.jpg")).unwrap();
                 recover(dir);
-                assert!(names(dir).iter().eq(end), "{said}");
+                let said = format!("{said}, then {:?}", names(dir));
+                let mut want: Vec<String> = (end.iter())
+                    .flat_map(|n| [n.to_string(), format!("{n}.xmp")])
+                    .collect();
+                want.sort();
+                assert!(names(dir).iter().eq(&want), "{said}");
                 assert_eq!(read(dir, end[0]), "a.jpg", "{said}");
+                for name in end {
+                    let sidecar = read(dir, &format!("{name}.xmp"));
+                    assert_eq!(sidecar, format!("{}'s", read(dir, name)), "{name}, {said}");
+                }
             }
         }
     }

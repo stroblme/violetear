@@ -24,6 +24,7 @@ use super::{Disk, Files, Move, Plan};
 use crate::Result;
 use crate::fs::Etag;
 use crate::photo::Kind;
+use crate::sidecar;
 
 const PREFIX: &str = ".colibri-rename-";
 
@@ -285,113 +286,154 @@ fn parse(text: &str) -> Option<Journal> {
         })
 }
 
-/// A file of a run that lies under one of the run's names.
+/// The names a file of a run may lie under, its old one, its new one and the one it is parked under.
+const HOME: usize = 0;
+const NEW: usize = 1;
+const PARKED: usize = 2;
+
+/// A file of a run that lies under one of its names.
 struct Found {
-    from: PathBuf,
-    to: PathBuf,
-    parked: PathBuf,
-    /// Which of the three it lies under, and which it goes to.
-    at: PathBuf,
-    goal: PathBuf,
+    names: [PathBuf; 3],
+    at: usize,
+}
+
+impl Found {
+    /// Rename it to its name `to` where it is not there, answering whether it then is.
+    fn go(&mut self, to: usize, files: &impl Files) -> bool {
+        if self.at != to && moved(&self.names[self.at], &self.names[to], files) {
+            self.at = to;
+        }
+        self.at == to
+    }
+}
+
+/// Where the files of `moves` lie, each photo with its sidecars after it, as its run listed them.
+///
+/// A parked file is known by its name and any other by its etag, but a sidecar beside its photo is
+/// that photo's whatever its etag, as the photo may have been rated since. A photo gone or written
+/// since, or one a remount gave another inode, stays where it is with the sidecars in sight.
+fn found(root: &Path, tag: &str, moves: &[(Move, Etag)], files: &impl Files) -> Vec<Vec<Found>> {
+    let is = |path: &Path, etag: &Etag| files.etag(path).ok().as_ref() == Some(etag);
+    let mut groups: Vec<Vec<Found>> = Vec::new();
+    // Where the photo of the sidecars that follow lies.
+    let mut beside: Option<usize> = None;
+    for (i, (m, etag)) in moves.iter().enumerate() {
+        let (from, to) = (root.join(&m.from), root.join(&m.to));
+        let photo = Kind::of(&from).is_some();
+        let names = [from.clone(), to, parked(&from, tag, i)];
+        let by_etag = || [HOME, NEW].into_iter().find(|&at| is(&names[at], etag));
+        let at = match beside {
+            _ if files.holds(&names[PARKED]) => Some(PARKED),
+            _ if photo => by_etag(),
+            Some(at) if at != PARKED && files.holds(&names[at]) => Some(at),
+            Some(_) => by_etag(),
+            None => None,
+        };
+        let file = at.map(|at| Found { names, at });
+        match groups.last_mut().filter(|_| !photo && beside.is_some()) {
+            Some(group) => group.extend(file),
+            None => groups.extend(file.map(|f| vec![f])),
+        }
+        if photo {
+            beside = at;
+        }
+    }
+    groups
 }
 
 /// Bring each of `moves`' files back to its old name: each one found under its new name first onto
 /// the hidden name the run `tag` parks it under, then those and the parked ones home, so a swap the
-/// run landed half or whole goes back too. A file whose old name is taken waits under its new one,
-/// and where that is another's old name, that one under its own new name in turn, so none stays
-/// hidden while the names suffice. A file gone or written since, or one a remount gave another
-/// inode, stays where it is. A run whose every file lies under its new name has finished, and stays
-/// so. Answers how many photos went back and whether every file is home or out of reach.
+/// run landed half or whole goes back too. A photo waits under its new name where its old one or
+/// one of its sidecars' is taken, its sidecars with it, and where that new name is another's old
+/// one, that photo under its own new name in turn, so none stays hidden while the names suffice.
+/// A run whose every file lies under its new name has finished, and stays so. Answers how many
+/// photos went back and whether every file is home or out of reach.
 fn put_back(root: &Path, tag: &str, moves: &[(Move, Etag)], files: &impl Files) -> (usize, bool) {
-    let is = |path: &Path, etag: &Etag| files.etag(path).ok().as_ref() == Some(etag);
-    if (moves.iter()).all(|(m, etag)| is(&root.join(&m.to), etag)) {
+    let mut groups = found(root, tag, moves, files);
+    let whole = groups.iter().flatten().count() == moves.len();
+    let landed = |groups: &[Vec<Found>]| whole && groups.iter().flatten().all(|f| f.at == NEW);
+    if landed(&groups) {
         return (0, true);
     }
-    let mut found = Vec::new();
-    for (i, (m, etag)) in moves.iter().enumerate() {
-        let (from, to) = (root.join(&m.from), root.join(&m.to));
-        let parked = parked(&from, tag, i);
-        let at = if files.holds(&parked) {
-            &parked
-        } else if is(&from, etag) {
-            &from
-        } else if is(&to, etag) {
-            &to
-        } else {
-            continue;
-        };
-        found.push(Found {
-            at: at.clone(),
-            goal: from.clone(),
-            from,
-            to,
-            parked,
-        });
+    for group in &mut groups {
+        // One first rated where it waits has a sidecar that its run did not list.
+        let at = group[0].at;
+        let names = group[0]
+            .names
+            .each_ref()
+            .map(|name| sidecar::path_for(name));
+        let listed = group.iter().any(|f| f.names[HOME] == names[HOME]);
+        if Kind::of(&group[0].names[HOME]).is_some() && !listed {
+            let mut held = [PARKED, at].into_iter().filter(|&at| at != HOME);
+            let at = held.find(|&at| files.holds(&names[at]));
+            group.extend(at.map(|at| Found { names, at }));
+        }
     }
 
-    let ours: HashSet<PathBuf> = found.iter().map(|f| f.at.clone()).collect();
-    let taken = |name: &Path| files.holds(name) && !ours.contains(name);
-    let by_old: HashMap<PathBuf, usize> = (found.iter().enumerate())
-        .map(|(i, f)| (f.from.clone(), i))
+    let mut goals = vec![HOME; groups.len()];
+    let ours: HashSet<&PathBuf> = groups.iter().flatten().map(|f| &f.names[f.at]).collect();
+    let taken = |name: &PathBuf| files.holds(name) && !ours.contains(name);
+    let by_old: HashMap<&PathBuf, usize> = (groups.iter().enumerate())
+        .flat_map(|(g, group)| group.iter().map(move |f| (&f.names[HOME], g)))
         .collect();
-    for i in 0..found.len() {
-        if !taken(&found[i].from) {
+    for (g, group) in groups.iter().enumerate() {
+        if group[0].at == HOME || !group.iter().any(|f| taken(&f.names[HOME])) {
             continue;
         }
-        // The files that make room for one another, from this one up to a name that is free.
-        let (mut row, mut last) = (vec![i], i);
-        let free = loop {
-            // Longer than the files are is a circle, which only a journal no run wrote has here.
-            if taken(&found[last].to) || row.len() > found.len() {
-                break false;
+        // The photos that make room for one another, from this one on up to names that are free.
+        let (mut row, mut free, mut last) = (vec![g], true, 0);
+        while let Some(&at) = row.get(last) {
+            free &= !taken(&groups[at][0].names[NEW]);
+            for next in groups[at].iter().filter_map(|f| by_old.get(&f.names[NEW])) {
+                if !row.contains(next) {
+                    row.push(*next);
+                }
             }
-            match by_old.get(&found[last].to) {
-                Some(&next) => last = next,
-                None => break true,
-            }
-            row.push(last);
-        };
-        // Up to a taken name they have a name less than they are, so one that is parked stays so.
-        let parked = row.iter().position(|&j| found[j].at == found[j].parked);
-        let moving = if free { row.len() } else { parked.unwrap_or(0) };
-        for &j in &row[..moving] {
-            found[j].goal = found[j].to.clone();
+            last += 1;
         }
-        if let Some(&j) = row.get(moving) {
-            found[j].goal = found[j].at.clone();
+        // Up to a taken name they have a name less than they are, so one that is parked stays so.
+        let parked = row.iter().position(|&at| groups[at][0].at == PARKED);
+        let moving = if free { row.len() } else { parked.unwrap_or(0) };
+        for &at in &row[..moving] {
+            goals[at] = NEW;
+        }
+        if let Some(&at) = row.get(moving) {
+            goals[at] = groups[at][0].at;
         }
     }
 
-    for f in &mut found {
-        if f.at != f.goal && f.at != f.parked {
-            match moved(&f.at, &f.parked, files) {
-                true => f.at = f.parked.clone(),
-                false => f.goal = f.at.clone(),
+    for (group, goal) in groups.iter_mut().zip(&mut goals) {
+        for at in 0..group.len() {
+            let file = &mut group[at];
+            // One that does not move keeps the rest of its photo's files beside it.
+            if file.at != *goal && file.at != PARKED && !file.go(PARKED, files) {
+                *goal = file.at;
             }
         }
     }
     let mut photos = 0;
-    for f in &mut found {
-        if f.at != f.goal {
-            // A name taken this moment leaves it the other one.
-            let other = if f.goal == f.from { &f.to } else { &f.from };
-            if let Some(name) = [&f.goal, other]
-                .into_iter()
-                .find(|n| moved(&f.at, n, files))
-            {
-                f.at = name.clone();
-                photos += usize::from(f.at == f.from && Kind::of(&f.from).is_some());
-            }
+    for (group, goal) in groups.iter_mut().zip(goals) {
+        let photo = &mut group[0];
+        let was = photo.at;
+        // A name taken this moment leaves it the other one.
+        if goal != PARKED && !photo.go(goal, files) {
+            photo.go(HOME + NEW - goal, files);
+        }
+        let went = was != HOME && photo.at == HOME && Kind::of(&photo.names[HOME]).is_some();
+        photos += usize::from(went);
+        let beside = photo.at;
+        for sidecar in &mut group[1..] {
+            sidecar.go(beside, files);
         }
     }
     // With every file under its new name the run has finished after all.
-    if found.len() == moves.len() && found.iter().all(|f| f.at == f.to) {
+    if landed(&groups) {
         return (photos, true);
     }
-    let waiting: Vec<&Found> = found.iter().filter(|f| f.at != f.from).collect();
+    let waiting: Vec<&Found> = groups.iter().flatten().filter(|f| f.at != HOME).collect();
     for f in waiting.iter().filter(|_| files.stayed()) {
-        let (at, from) = (f.at.display(), f.from.display());
-        tracing::warn!("{at} waits for its old name {from}, which a later start may find free");
+        let (at, home) = (f.names[f.at].display(), f.names[HOME].display());
+        tracing::warn!("{at} waits for its old name {home}, which a later start may find free");
     }
     (photos, waiting.is_empty())
 }
