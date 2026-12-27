@@ -414,3 +414,303 @@ fn a_shell_stays_where_it_is_shown_and_comes_back_in_its_folder() {
     assert!(fresh.is_some() && fresh != first, "{first:?} {fresh:?}");
     assert_eq!((over.code(), told.code()), (Some(0), Some(253)));
 }
+
+/// An agent's end of `colibri-cli mcp`, one JSON-RPC message a line.
+#[cfg(feature = "mcp")]
+struct Agent {
+    server: std::process::Child,
+    requests: std::process::ChildStdin,
+    answers: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+    asked: u64,
+}
+
+#[cfg(feature = "mcp")]
+impl Agent {
+    fn new(scratch: &Scratch, args: &[&str]) -> Agent {
+        use std::io::BufRead;
+        let mut server = (scratch.command(&[&["mcp"], args].concat()))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let answers = std::io::BufReader::new(server.stdout.take().unwrap()).lines();
+        let mut agent = Agent {
+            requests: server.stdin.take().unwrap(),
+            server,
+            answers,
+            asked: 0,
+        };
+        let hello = serde_json::json!({
+            "protocolVersion": "2025-11-25", "capabilities": {},
+            "clientInfo": { "name": "test", "version": "1" },
+        });
+        let answer = agent.ask("initialize", hello);
+        assert_eq!(answer["serverInfo"]["name"], "colibri");
+        let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
+        writeln!(agent.requests, "{ready}").unwrap();
+        agent
+    }
+
+    /// The result of `method`, every line up to it being a message of the protocol.
+    fn ask(&mut self, method: &str, params: serde_json::Value) -> serde_json::Value {
+        self.asked += 1;
+        let request = serde_json::json!({
+            "jsonrpc": "2.0", "id": self.asked, "method": method, "params": params,
+        });
+        writeln!(self.requests, "{request}").unwrap();
+        loop {
+            let line = self.answers.next().unwrap().unwrap();
+            let mut answer: serde_json::Value = serde_json::from_str(&line).unwrap();
+            assert_eq!(answer["jsonrpc"], "2.0");
+            if answer["id"] == self.asked {
+                return answer["result"].take();
+            }
+        }
+    }
+
+    fn tools(&mut self) -> Vec<String> {
+        let tools = self.ask("tools/list", serde_json::json!({}));
+        let names = tools["tools"].as_array().unwrap().iter();
+        names
+            .map(|t| t["name"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    fn call(&mut self, tool: &str, args: serde_json::Value) -> serde_json::Value {
+        let call = serde_json::json!({ "name": tool, "arguments": args });
+        self.ask("tools/call", call)
+    }
+
+    /// What `tool` answers, its text alone.
+    fn told(&mut self, tool: &str, args: serde_json::Value) -> String {
+        let answer = self.call(tool, args);
+        assert_ne!(answer["isError"], true, "{answer}");
+        answer["content"][0]["text"].as_str().unwrap().to_string()
+    }
+
+    /// The one line `tool` refuses `args` with.
+    fn refused(&mut self, tool: &str, args: serde_json::Value) -> String {
+        let answer = self.call(tool, args.clone());
+        assert_eq!(answer["isError"], true, "{tool} {args}: {answer}");
+        let why = answer["content"][0]["text"].as_str().unwrap().to_string();
+        assert_eq!(why.lines().count(), 1, "{why}");
+        why
+    }
+
+    /// The JPEG `view_photo` answers `args` with.
+    fn shown(&mut self, args: serde_json::Value) -> Vec<u8> {
+        use base64::Engine;
+        let answer = self.call("view_photo", args);
+        assert_eq!(answer["content"][0]["mimeType"], "image/jpeg", "{answer}");
+        let data = answer["content"][0]["data"].as_str().unwrap();
+        base64::prelude::BASE64_STANDARD.decode(data).unwrap()
+    }
+}
+
+/// An agent finds, looks at, rates and edits photos through the tools, beside a window that has the
+/// library open, and none of them leads out of the library, writes over a file or names a place
+/// unasked.
+#[cfg(feature = "mcp")]
+#[test]
+fn an_agent_works_on_a_library_and_stays_in_it() {
+    use colibri_core::{Event, sidecar, testing};
+    use serde_json::json;
+    use std::os::unix::fs::symlink;
+
+    let scratch = Scratch::new();
+    let library = scratch.path("library");
+    if !testing::generate(&library) {
+        return;
+    }
+    let library = library.join("2025");
+    let cache = scratch.path("XDG_CACHE_HOME/colibri");
+    let (app, events) = Library::open_at(&library, &cache).unwrap();
+    testing::wait(&events, |event| *event == Event::Walked);
+    let mut agent = Agent::new(&scratch, &[library.to_str().unwrap()]);
+
+    let reading = [
+        "library_overview",
+        "list_adjustments",
+        "read_metadata",
+        "search_photos",
+        "view_photo",
+    ];
+    let all = [
+        &["change_metadata", "edit_photos"][..],
+        &reading, // as the tools come sorted by their names
+    ]
+    .concat();
+    assert_eq!(agent.tools(), all);
+    let mut reader = Agent::new(&scratch, &[library.to_str().unwrap(), "--read-only"]);
+    assert_eq!(reader.tools(), reading);
+    let rated = json!({ "photos": ["a.jpg"], "change": { "rating": 1 } });
+    let answer = reader.call("change_metadata", rated);
+    assert!(answer.is_null(), "a tool left out is none: {answer}");
+
+    // The place is told on request alone, and a search says what its limit left out.
+    let photos = app.photos_under("", &Query::default()).unwrap();
+    let placed = |p: &&colibri_core::Photo| p.exif.gps.is_some() && p.meta.rating.is_none();
+    let rel = photos.iter().find(placed).unwrap().rel.clone();
+    let named = json!({ "photos": [rel] });
+    let overview = agent.told("library_overview", json!({}));
+    assert!(overview.contains(r#""2025-03 Lisbon":"#), "{overview}");
+    let listed = agent.told("search_photos", json!({ "query": "", "limit": 2 }));
+    assert!(listed.contains("the limit left out"), "{listed}");
+    assert_eq!(listed.lines().count(), 3);
+    let whole = agent.told("search_photos", json!({ "query": "", "limit": 500 }));
+    assert_eq!(whole.lines().count(), 1 + photos.len());
+    let brief = agent.told("read_metadata", named.clone());
+    for said in [&overview, &whole, &brief] {
+        assert!(
+            !said.contains("latitude") && !said.contains("gps"),
+            "{said}"
+        );
+    }
+    let full = agent.told("read_metadata", json!({ "photos": [rel], "full": true }));
+    assert!(full.contains(r#""latitude":"#), "{full}");
+    let none = agent.told("search_photos", json!({ "query": "rating:lots" }));
+    assert!(none.contains("read as words") && none.contains("rating:lots"));
+
+    // A picture holds pixels alone, and with adjustments those of the edit.
+    let light = |jpeg: &[u8]| {
+        let file = scratch.path("shown.jpg");
+        std::fs::write(&file, jpeg).unwrap();
+        brightness(&file)
+    };
+    let plain = agent.shown(json!({ "photo": rel, "size": 200 }));
+    let brighter = json!({ "exposure": 1.0, "tone": { "shadows": 0.2 } });
+    let edited = json!({ "photo": rel, "size": 200, "adjustments": { "set": brighter } });
+    let edited = agent.shown(edited);
+    for jpeg in [&plain, &edited] {
+        for marker in [&b"Exif"[..], b"ns.adobe.com", b"Photoshop"] {
+            assert!(!jpeg.windows(marker.len()).any(|w| w == marker));
+        }
+    }
+    assert!(light(&edited) > 1.3 * light(&plain));
+
+    // A RAW, here of the brighter picture, shows the camera's own, and with adjustments its
+    // development.
+    let taken = "2025:03:12 10:00:00";
+    let raw = testing::dng_showing(testing::Sensor::Rggb, &edited, &plain, 1, taken);
+    std::fs::write(library.join("raw.dng"), raw).unwrap();
+    let camera = agent.shown(json!({ "photo": "raw.dng" }));
+    let developed = agent.shown(json!({ "photo": "raw.dng", "adjustments": {} }));
+    assert!(light(&developed) > 1.3 * light(&camera));
+
+    // A rating lands in the sidecar beside what is there, and the window hears of it.
+    let source = library.join(&rel);
+    let original = std::fs::read(&source).unwrap();
+    let change = json!({ "rating": 4, "add_tags": ["agent/seen"] });
+    let answer = agent.told(
+        "change_metadata",
+        json!({ "photos": [rel], "change": change }),
+    );
+    assert!(answer.contains(r#""rating":4"#), "{answer}");
+    let meta = sidecar::read(&source).unwrap();
+    assert_eq!(meta.rating, Some(4));
+    assert!(meta.tags.contains(&"agent/seen".to_string()));
+    let changed = |event: &Event| matches!(event, Event::Changed(photo) if *photo == rel);
+    testing::wait(&events, changed);
+    assert_eq!(app.photo_at(&rel).unwrap().unwrap().meta.rating, Some(4));
+
+    // An edit lands in its folder with the sidecar, and never where a file is.
+    let out = scratch.path("out");
+    let edit = |folder: &str, set: serde_json::Value| {
+        let adjustments = json!({ "set": set });
+        json!({ "photos": [rel], "folder": folder, "adjustments": adjustments })
+    };
+    let once = edit(out.to_str().unwrap(), brighter.clone());
+    let answer = agent.told("edit_photos", once.clone());
+    let saved: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    let saved = PathBuf::from(saved["saved"].as_str().unwrap());
+    assert!(saved.starts_with(&out) && brightness(&saved) > 1.3 * brightness(&source));
+    assert_eq!(sidecar::read(&saved).unwrap().rating, Some(4));
+    let bytes = std::fs::read(&saved).unwrap();
+    let why = agent.refused("edit_photos", once);
+    assert!(why.contains("another folder"), "{why}");
+    assert_eq!(std::fs::read(&saved).unwrap(), bytes);
+    // A sidecar with no photo is a file too.
+    let alone = scratch.path("alone").join(saved.file_name().unwrap());
+    std::fs::create_dir(alone.parent().unwrap()).unwrap();
+    std::fs::write(sidecar::path_for(&alone), "mine").unwrap();
+    let into = alone.parent().unwrap().to_str().unwrap();
+    agent.refused("edit_photos", edit(into, json!({})));
+    assert!(!alone.exists() && std::fs::read(sidecar::path_for(&alone)).unwrap() == b"mine");
+    let answer = agent.told("edit_photos", edit("Edited", json!({})));
+    let saved: serde_json::Value = serde_json::from_str(&answer).unwrap();
+    let within = json!({ "photos": [saved["saved"]] });
+    assert!(agent.told("read_metadata", within).contains("agent/seen"));
+
+    // Neither a path nor a link leads out, whether of a folder, a photo or a sidecar.
+    let outside = scratch.path("outside");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::copy(&source, outside.join("far.jpg")).unwrap();
+    std::fs::copy(&source, library.join("near.jpg")).unwrap();
+    symlink(&outside, library.join("linked")).unwrap();
+    symlink(outside.join("far.jpg"), library.join("link.jpg")).unwrap();
+    symlink(outside.join("near.xmp"), library.join("near.jpg.xmp")).unwrap();
+    std::fs::write(outside.join("near.xmp"), "").unwrap();
+    let absolute = source.to_str().unwrap();
+    for bad in [
+        "../library/2026/2026-01 Family/IMG_0302.JPG",
+        "linked/far.jpg",
+        "link.jpg",
+        "near.jpg",
+        "gone.jpg",
+        absolute,
+        "",
+    ] {
+        agent.refused("read_metadata", json!({ "photos": [bad] }));
+        agent.refused("view_photo", json!({ "photo": bad }));
+        let change = json!({ "rating": 1 });
+        // The good one before it stays as it is too.
+        let photos = [&rel[..], bad];
+        agent.refused(
+            "change_metadata",
+            json!({ "photos": photos, "change": change }),
+        );
+        let mut into = edit(scratch.path("bad").to_str().unwrap(), json!({}));
+        into["photos"] = json!(photos);
+        agent.refused("edit_photos", into);
+    }
+    let found = agent.told("search_photos", json!({ "query": "", "limit": 500 }));
+    for hidden in ["linked/", "link.jpg", "near.jpg"] {
+        assert!(!found.contains(hidden), "{found}");
+    }
+    assert!(found.contains("behind links"), "{found}");
+    for folder in ["../out", "linked/out", "linked", "~/out", ".hidden", ""] {
+        let why = agent.refused("edit_photos", edit(folder, json!({})));
+        assert!(why.contains("whole path"), "{why}");
+    }
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 2);
+    assert_eq!(std::fs::read(outside.join("near.xmp")).unwrap(), b"");
+    assert!(!scratch.path("bad").exists());
+    assert_eq!(sidecar::read(&source).unwrap().rating, Some(4));
+
+    // What an argument gets wrong is said, never passed over.
+    for (set, word) in [
+        (json!({ "tone.contrst": 0.2 }), "list_adjustments"),
+        (json!({ "exposure": 9 }), "from -5 to 5"),
+    ] {
+        let why = agent.refused("edit_photos", edit("Bad", set));
+        assert!(why.contains(word), "{why}");
+    }
+    for change in [json!({ "rating": 9 }), json!({}), json!({ "stars": 3 })] {
+        agent.refused(
+            "change_metadata",
+            json!({ "photos": [rel], "change": change }),
+        );
+    }
+    assert!(!library.join("Bad").exists());
+    assert_eq!(std::fs::read(&source).unwrap(), original);
+
+    let Agent {
+        mut server,
+        requests,
+        ..
+    } = agent;
+    drop(requests);
+    assert!(server.wait().unwrap().success(), "it ends with stdin");
+    drop(reader.requests);
+    reader.server.wait().unwrap();
+}

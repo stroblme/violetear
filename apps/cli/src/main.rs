@@ -6,10 +6,13 @@
 //! Each command prints a table, or one JSON object a line with `--json`. An error exits with 1
 //! and a line on stderr, and a usage error with 2, as clap does. `serve` is the server a window
 //! on another machine uploads over ssh, answering JSON-RPC on stdin and stdout, and `hold` and
-//! `attach` keep the app's terminal shells alive across its windows.
+//! `attach` keep the app's terminal shells alive across its windows. `mcp` hands the same library to
+//! an AI agent as tools.
 
 mod edit;
 mod hold;
+#[cfg(feature = "mcp")]
+mod mcp;
 
 use std::ffi::OsString;
 use std::io::Write;
@@ -20,6 +23,8 @@ use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use colibri_core::develop::{Params, looks};
 use colibri_core::{Flag, Label, Library, Meta, Photo, Query};
+#[cfg(feature = "mcp")]
+use rmcp::schemars;
 use serde::Serialize;
 
 #[derive(Parser)]
@@ -76,6 +81,17 @@ enum Cmd {
         /// The library's root folder.
         library: PathBuf,
     },
+    /// Serve a library to an AI agent as tools over the Model Context Protocol, on stdin and
+    /// stdout. It ends when stdin closes, and logs to stderr only.
+    #[cfg(feature = "mcp")]
+    Mcp {
+        /// The library's root folder, which may be left out where `$COLIBRI_LIBRARY` names one, as
+        /// in a colibri terminal.
+        library: Option<PathBuf>,
+        /// Leave out every tool that writes.
+        #[arg(long)]
+        read_only: bool,
+    },
     /// Hold the app's terminal shells, one holder a user and machine. It leaves after the last
     /// shell, or after ten idle seconds where none was started.
     Hold,
@@ -122,9 +138,15 @@ enum MetaCmd {
 
 /// What `meta set` changes, each field left as it is where its flag is not given.
 #[derive(clap::Args)]
+#[cfg_attr(
+    feature = "mcp",
+    derive(Default, PartialEq, serde::Deserialize, schemars::JsonSchema),
+    serde(default, deny_unknown_fields)
+)]
 struct Change {
     /// 1 to 5 stars, or 0 for none. Stars lift a reject.
     #[arg(long, value_parser = clap::value_parser!(u8).range(0..=5))]
+    #[cfg_attr(feature = "mcp", schemars(range(max = 5)))]
     rating: Option<u8>,
     /// A reject takes the stars.
     #[arg(long, value_enum)]
@@ -133,9 +155,11 @@ struct Change {
     label: Option<LabelArg>,
     /// Add a tag, nested with `/` as in `places/beach`.
     #[arg(long)]
+    #[cfg_attr(feature = "mcp", serde(rename = "add_tags"))]
     tag: Vec<String>,
     /// Take a tag away.
     #[arg(long)]
+    #[cfg_attr(feature = "mcp", serde(rename = "remove_tags"))]
     untag: Vec<String>,
     #[arg(long)]
     title: Option<String>,
@@ -184,16 +208,35 @@ impl Change {
             meta.copyright.clone_from(copyright);
         }
     }
+
+    /// Write the change into the sidecars of `photo` and its row.
+    fn write(&self, library: &Library, photo: &Photo) -> Result<()> {
+        let mut meta = photo.meta.clone();
+        self.apply(&mut meta);
+        (library.edit_meta(&photo.rel, &photo.meta, &meta))
+            .with_context(|| format!("cannot write the metadata of {}", photo.rel))?;
+        Ok(())
+    }
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+#[cfg_attr(
+    feature = "mcp",
+    derive(serde::Deserialize, schemars::JsonSchema),
+    serde(rename_all = "lowercase")
+)]
 enum FlagArg {
     None,
     Pick,
     Reject,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
+#[derive(Clone, Copy, PartialEq, ValueEnum)]
+#[cfg_attr(
+    feature = "mcp",
+    derive(serde::Deserialize, schemars::JsonSchema),
+    serde(rename_all = "lowercase")
+)]
 enum LabelArg {
     None,
     Red,
@@ -227,15 +270,7 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
             let library = open(&library)?;
             let folder = folder.as_deref().unwrap_or("").trim_matches('/');
             let query = Query::parse(&query.join(" "));
-            #[cfg(feature = "content")]
-            search_by_content(&library, &query)?;
-            let photos = match library.photos_under(folder, &query) {
-                Err(colibri_core::Error::ContentOff) => bail!(
-                    "cannot search by content until it is switched on in colibri's Preferences"
-                ),
-                photos => photos.context("cannot search the library")?,
-            };
-            print_photos(&photos, json)?;
+            print_photos(&search(&library, folder, &query)?, json)?;
         }
         Cmd::Meta {
             set: None,
@@ -252,10 +287,7 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
             let (library, rels) = photos.split();
             let library = open(&library)?;
             for photo in found(&library, &rels)? {
-                let mut meta = photo.meta.clone();
-                change.apply(&mut meta);
-                (library.edit_meta(&photo.rel, &photo.meta, &meta))
-                    .with_context(|| format!("cannot write the metadata of {}", photo.rel))?;
+                change.write(&library, &photo)?;
             }
             print_photos(&found(&library, &rels)?, json)?;
         }
@@ -275,6 +307,13 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
         Cmd::Presets => print_names(json, edit::presets()?.keys().map(String::as_str))?,
         Cmd::Serve { library } => {
             colibri_api::rpc::serve(&library, std::io::stdin(), std::io::stdout())
+                .with_context(|| format!("cannot serve the library {}", library.display()))?
+        }
+        #[cfg(feature = "mcp")]
+        Cmd::Mcp { library, read_only } => {
+            let library = (library.or_else(|| env_library().map(PathBuf::from)))
+                .unwrap_or_else(|| usage("no library given, and $COLIBRI_LIBRARY names none"));
+            mcp::run(&library, read_only)
                 .with_context(|| format!("cannot serve the library {}", library.display()))?
         }
         Cmd::Hold => hold::daemon::run().context("cannot hold the shells")?,
@@ -309,7 +348,7 @@ impl Photos {
 /// only where it is that library or a folder outside it, so neither a search word nor a folder of
 /// the library reads as one.
 fn library_and(mut args: Vec<OsString>) -> (PathBuf, Vec<String>) {
-    let env = std::env::var_os("COLIBRI_LIBRARY").filter(|env| !env.is_empty());
+    let env = env_library();
     let named = match (&env, args.first()) {
         (_, None) => false,
         (None, Some(_)) => true,
@@ -322,6 +361,11 @@ fn library_and(mut args: Vec<OsString>) -> (PathBuf, Vec<String>) {
     };
     let words = args.iter().map(|a| a.to_string_lossy().into_owned());
     (library, words.collect())
+}
+
+/// The library `$COLIBRI_LIBRARY` names, as a colibri terminal sets it.
+fn env_library() -> Option<OsString> {
+    std::env::var_os("COLIBRI_LIBRARY").filter(|env| !env.is_empty())
 }
 
 /// Whether `arg` names a library beside `$COLIBRI_LIBRARY`'s `env`: that library itself, or a
@@ -344,6 +388,18 @@ fn usage(why: &str) -> ! {
 /// photo where the index was current already.
 fn open(root: &Path) -> Result<Library> {
     Library::open_once(root).with_context(|| format!("cannot open the library {}", root.display()))
+}
+
+/// The photos of `library` in `folder` and below it that `query` matches.
+fn search(library: &Library, folder: &str, query: &Query) -> Result<Vec<Photo>> {
+    #[cfg(feature = "content")]
+    search_by_content(library, query)?;
+    match library.photos_under(folder, query) {
+        Err(colibri_core::Error::ContentOff) => {
+            bail!("cannot search by content until it is switched on in colibri's Preferences")
+        }
+        photos => photos.context("cannot search the library"),
+    }
 }
 
 /// Let `library` answer a `shows:` in `query` from the vectors the app has made, where content
@@ -386,9 +442,9 @@ struct Row<'a> {
     copyright: &'a str,
 }
 
-fn print_photos(photos: &[Photo], json: bool) -> Result<()> {
-    let rows: Vec<Row> = (photos.iter())
-        .map(|p| Row {
+impl Row<'_> {
+    fn of(p: &Photo) -> Row<'_> {
+        Row {
             rel: &p.rel,
             taken: (p.exif.taken).map(|t| t.format("%Y-%m-%dT%H:%M:%S").to_string()),
             camera: p.exif.camera(),
@@ -399,8 +455,12 @@ fn print_photos(photos: &[Photo], json: bool) -> Result<()> {
             title: &p.meta.title,
             caption: &p.meta.caption,
             copyright: p.copyright(),
-        })
-        .collect();
+        }
+    }
+}
+
+fn print_photos(photos: &[Photo], json: bool) -> Result<()> {
+    let rows: Vec<Row> = photos.iter().map(Row::of).collect();
     let header = [
         "PATH",
         "TAKEN",

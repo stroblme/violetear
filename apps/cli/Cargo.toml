@@ -7,8 +7,11 @@ license.workspace = true
 
 [features]
 # Content search's model, which `make server` builds without for its size.
-default = ["content"]
+default = ["content", "mcp"]
 content = ["colibri-core/content"]
+# The tools for an AI agent (`mcp`), which `make server` leaves out as well, since a window never asks
+# its host for them.
+mcp = ["dep:rmcp", "dep:tokio", "dep:base64", "dep:jpeg-encoder"]
 
 [dependencies]
 colibri-core.workspace = true
@@ -28,6 +31,12 @@ libc = "0.2"
 vt100 = "0.16"
 # The folder a shell reports is a URL.
 percent-encoding = "2"
+# `mcp`: the Model Context Protocol over stdio, after accent, and the runtime it answers on.
+rmcp = { version = "3.5", features = ["transport-io"], optional = true }
+tokio = { version = "1", features = ["rt", "time"], optional = true }
+# The picture `mcp` hands an agent, a JPEG in base64. The core's encoder and rmcp's base64.
+jpeg-encoder = { version = "0.7", optional = true }
+base64 = { version = "0.23", optional = true }
 
 [dev-dependencies]
 colibri-core = { workspace = true, features = ["test-support"] }

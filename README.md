@@ -94,6 +94,13 @@ colibri-cli query ~/Pictures "rating:>=4 taken:2025"
 
 `colibri-cli --help` shows the other commands, and `--json` makes their output easy to read for scripts and agents.
 
+`colibri-cli mcp` hands a library to an AI agent over the [Model Context Protocol](https://modelcontextprotocol.io/), with tools to search it, look at photos, rate and tag them and save edited copies, while your originals stay as they are.
+For Claude Code you add it like this, and `--read-only` leaves out everything that writes.
+
+```sh
+claude mcp add colibri -- colibri-cli mcp ~/Pictures
+```
+
 ### Android
 
 An Android app is on its way, and for now it is a gallery over a library folder on the phone, where you rate, search, share and delete your photos.

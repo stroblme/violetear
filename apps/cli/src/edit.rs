@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
@@ -13,6 +13,8 @@ use colibri_core::Kind;
 use colibri_core::config::{Config, ConfigFile, missing};
 use colibri_core::develop::{Params, looks};
 use colibri_core::export::{self, ExportOptions, Format, NameFields};
+#[cfg(feature = "mcp")]
+use rmcp::schemars;
 use serde::Serialize;
 use toml::Value;
 
@@ -20,52 +22,71 @@ use toml::Value;
 pub struct Args {
     /// The photos to edit, in or out of a library.
     #[arg(required = true, value_name = "FILE")]
-    files: Vec<PathBuf>,
+    pub files: Vec<PathBuf>,
     /// The folder to save into, made where it is missing, each photo named after its source.
     /// Two photos saved under one name, or a photo over itself, are refused before anything is
     /// saved.
     #[arg(long, required_unless_present = "overwrite")]
-    out: Option<PathBuf>,
+    pub out: Option<PathBuf>,
     /// Write over the files of those names already in --out.
     #[arg(long, conflicts_with = "overwrite")]
-    replace: bool,
+    pub replace: bool,
     /// Save over the originals in their own formats, which needs --yes.
     #[arg(long, conflicts_with_all = ["out", "format"], requires = "yes")]
-    overwrite: bool,
+    pub overwrite: bool,
     /// Confirm --overwrite.
     #[arg(long, requires = "overwrite")]
-    yes: bool,
+    pub yes: bool,
     /// A preset from the config, as `colibri-cli presets` lists them, applied first. A key of it
     /// that no adjustment has, as a newer colibri may write, is passed over with a warning.
     #[arg(long, value_name = "NAME")]
-    preset: Option<String>,
+    pub preset: Option<String>,
     /// Adjustments as TOML in the form `colibri-cli params` prints, laid over the preset, so a
     /// key the file leaves out keeps the preset's value or else its default. A misspelt key is
     /// refused.
     #[arg(long, value_name = "FILE")]
-    params: Option<PathBuf>,
+    pub params: Option<PathBuf>,
     /// A built-in look, applied over the adjustments.
     #[arg(long, ignore_case = true,
           value_parser = PossibleValuesParser::new(looks().iter().map(|look| look.name)))]
-    look: Option<String>,
+    pub look: Option<String>,
     /// Set one adjustment last, by its dotted path in `colibri-cli params`, as in `exposure=0.5`,
     /// `tone.contrast=0.2` or `color.mixer.0.hue=0.1`, within its slider's range, from -1 to 1
     /// for most and from -5 to 5 EV for exposure. An unset crop is set whole, as in
     /// `geometry.crop={x=0.1, y=0, width=0.8, height=1}`, and `geometry.crop=none` unsets it.
     #[arg(long = "set", value_name = "KEY=VALUE", value_parser = assignment)]
-    sets: Vec<(String, String)>,
+    pub sets: Vec<(String, String)>,
     #[arg(long, value_enum, default_value_t = FormatArg::Jpeg)]
-    format: FormatArg,
+    pub format: FormatArg,
     /// The JPEG quality, from 1 to 100.
     #[arg(long, default_value_t = 90, value_parser = clap::value_parser!(u8).range(1..=100))]
-    quality: u8,
+    pub quality: u8,
 }
 
-#[derive(Clone, Copy, ValueEnum)]
-enum FormatArg {
+#[derive(Clone, Copy, Default, ValueEnum)]
+#[cfg_attr(
+    feature = "mcp",
+    derive(serde::Deserialize, schemars::JsonSchema),
+    serde(rename_all = "lowercase")
+)]
+pub enum FormatArg {
+    #[default]
     Jpeg,
     Png,
     Tiff,
+}
+
+impl Args {
+    /// The format `--out` saves in.
+    pub fn format(&self) -> Format {
+        match self.format {
+            FormatArg::Jpeg => Format::Jpeg {
+                quality: self.quality,
+            },
+            FormatArg::Png => Format::Png,
+            FormatArg::Tiff => Format::Tiff,
+        }
+    }
 }
 
 /// `key=value`, split at the first `=`.
@@ -81,35 +102,36 @@ struct Saved {
     saved: PathBuf,
 }
 
-/// Save each of `args.files` with the adjustments the flags name, and say what was saved. A
-/// photo that fails says why on stderr after the others are saved, and the exit code is 1.
-pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
+/// Save each of `args.files` with the adjustments the flags name, and answer where each went in
+/// their order. Once `stop` says so as a photo is done, no further one of a batch is started.
+pub fn save(
+    args: &Args,
+    stop: impl Fn() -> bool + Sync,
+) -> Result<Vec<colibri_core::Result<PathBuf>>> {
     // A RAW's start at its baseline, as in the Edit pane.
     let (rendered, raw) = (params(args, Kind::Image)?, params(args, Kind::Raw)?);
     let params = |file: &Path| match Kind::of(file) {
         Some(Kind::Raw) => raw.clone(),
         _ => rendered.clone(),
     };
-    let jpeg = Format::Jpeg {
-        quality: args.quality,
-    };
     let opts = |format| ExportOptions {
         format,
         overwrite: args.overwrite || args.replace,
         ..ExportOptions::default()
     };
-    let results: Vec<colibri_core::Result<PathBuf>> = match &args.out {
+    let results = match &args.out {
         Some(out) => {
-            let format = match args.format {
-                FormatArg::Jpeg => jpeg,
-                FormatArg::Png => Format::Png,
-                FormatArg::Tiff => Format::Tiff,
-            };
+            let format = args.format();
             refuse_clashes(&args.files, out, &opts(format))?;
             std::fs::create_dir_all(out)
                 .with_context(|| format!("cannot make the folder {}", out.display()))?;
             let go = AtomicBool::new(false);
-            export::export_batch(&args.files, params, out, &opts(format), &go, |_| {})
+            let done = |_| {
+                if stop() {
+                    go.store(true, Ordering::Relaxed);
+                }
+            };
+            export::export_batch(&args.files, params, out, &opts(format), &go, done)
         }
         None => (args.files.iter())
             .map(|file| {
@@ -124,6 +146,13 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
             })
             .collect(),
     };
+    Ok(results)
+}
+
+/// Save each of `args.files` with the adjustments the flags name, and say what was saved. A
+/// photo that fails says why on stderr after the others are saved, and the exit code is 1.
+pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
+    let results = save(args, || false)?;
     let mut saved = Vec::new();
     let mut failed = false;
     for (source, result) in args.files.iter().zip(results) {
@@ -181,7 +210,7 @@ fn refuse_clashes(files: &[PathBuf], out: &Path, opts: &ExportOptions) -> Result
 
 /// The adjustments the flags name for a photo of `kind`, from its baseline, the preset's in its
 /// place, then the file's over them, then the look, then each `--set`.
-fn params(args: &Args, kind: Kind) -> Result<Params> {
+pub fn params(args: &Args, kind: Kind) -> Result<Params> {
     let mut params = Params::baseline(kind);
     if let Some(name) = &args.preset {
         let preset = (presets()?.remove(name)).ok_or_else(|| {
@@ -211,7 +240,7 @@ fn params(args: &Args, kind: Kind) -> Result<Params> {
     if let Some(name) = &args.look {
         let look = (looks().iter())
             .find(|look| look.name.eq_ignore_ascii_case(name))
-            .expect("clap checks the name");
+            .ok_or_else(|| anyhow!("cannot apply the look {name}: there is no such look"))?;
         look.lay(&mut params);
     }
     for (key, value) in &args.sets {
@@ -332,7 +361,7 @@ fn in_range(key: &str, value: &Value) -> Result<()> {
 /// (`apps/gtk/src/edit/sliders.rs`), and 0 to 1 for a crop, a curve's point or a spot.
 // ponytail: a copy of the sliders' ranges, since the CLI links no GTK. A table in the core that
 // both read, once the two drift.
-fn range(key: &str) -> (f64, f64) {
+pub fn range(key: &str) -> (f64, f64) {
     match key {
         "exposure" => (-5.0, 5.0),
         "geometry.straighten" => (-45.0, 45.0),
