@@ -264,9 +264,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The journal names the machine, its boot and the pid namespace the run had, since only there does `/proc` know its pid (user decision 2026-12-17).
   The ids of the machine and of its boot stand there as blake3 hashes keyed for colibri, since a journal may lie on a server and machine-id(5) has the machine's id kept from any network, so a journal with an older colibri's plain ids counts as another machine's.
   A journal of an earlier boot of this machine is played back at once, while one this `/proc` cannot see, another machine's or one from beside a Flatpak's sandbox, waits until its ctime is a day old, as a walk's leftover temp file does, and a journal from before the machine was kept counts as this machine's.
-  A photo whose old name, or that of one of its sidecars, was taken since waits under its new one with all its sidecars, one a rating made meanwhile included, and the photo of that name under its own new one in turn, until a later open finds the old names free, and the log says which file waits for which name.
+  A photo whose old name, or that of one of its sidecars, was taken since waits under its new one with its partners, those the run had yet to move too, and all their sidecars, one a rating made meanwhile included, and the photo of that name under its own new one in turn, until a later open finds the old names free, and the log says which file waits for which name.
   In a swap or a cycle a taken name leaves one name less than there are files, so one of those parked stays hidden until then.
-  A photo of which one file does not move, as one a server holds locked, stays where that file is, and the others are planned around it.
+  A photo of which one file does not move, as one a server holds locked, stays where that file is with its partners, and the others are planned around them.
   A journal that leads out of the library is never played.
   A journal whose every file lies under its new name belongs to a run that has finished, so it goes and nothing moves.
   A journal that a run of a process still going left behind, since a file could not go back or its link broke off, is played back at the next open in that process too.
@@ -1065,6 +1065,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A zoom past the preview's pixels renders the part of an edited photo in view at full resolution through the same pipeline (Architecture), at the zoom's scale and never past one of the photo's pixels to one of the screen's, from the photo decoded whole on a worker.
   The render thread holds one pipeline for that part, which a slider's move keeps and a pan or a zoom makes anew, and the preview shows enlarged under the last part rendered meanwhile, and a zoom back to the preview lets go of the part and the whole decode, so their memory is held only while they are in view.
   The thread takes the preview's render and the part's by turns, and each part newer than the one shown lands at its own place, so a drag at 100 % shows the parts as they come with the histogram following.
+  A part of a photo just cropped or turned waits for the preview's render, as the view is laid out for the photo before until that lands.
 - A file another tool changed while the loupe holds its decode reloads at the zoom it has, and while its photo holds edits not saved a banner over the loupe asks first (`disk.rs`, user decision 2026-12-17).
   Reload decodes the new file and renders the same adjustments over it, and Keep Editing goes on with the old preview until the edit is saved or dropped, when the photo reloads, while a save meanwhile renders the file as it is on disk now with the edit, which the banner says.
   A photo's decode is stamped with its file's size and mtime, read as it is decoded, so the index's news of a change tells it apart from a rating, and an overwrite of ours is no news to ask about.
@@ -1203,6 +1204,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A write that fails puts the photo back and says why in a toast, and the window waits for the writes on their way as it closes, opens another library or quits, and stays responsive meanwhile (`Window::once_written`).
 - An edit of several photos says what it did in a toast with Undo ("Rated 12 photos 3 stars"), which writes back what each held before.
 - Every culling and metadata write is a step of the window's history (`history.rs`), a rating or a flag, a label, an Info pane edit, a place cleared, a geotag and a batch rename, which Undo and Redo walk wherever the loupe is not in front.
+  A window with no library has no grid to walk them in, so its loupe walks them too, once its photo has no edit left to undo or to redo.
   A step is the pair of writes that put the fields it changed back and forth over what the photos hold by then, so a change another tool made since to any other field stays, the same writes a toast's Undo makes, so a toast's Undo is the history's Undo of its step, and one made before others is undone with no redo, as the steps after it start from what it left.
   The history keeps a hundred steps, a new step drops those undone before it, and every step goes with the library it was made in.
 - Auto Advance (Preferences, `auto_advance` in the config, off by default) shows the next photo after a culling key in the loupe, steps compare's candidate on after one on the candidate, and moves survey's active photo on to the next (user decision 2026-12-17).
@@ -1416,8 +1418,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A closed stack keeps its partners by its top's item, so a culling key on a renamed pair still reaches its RAW.
   A thumbnail or a decode still on its way reads the file under its old name, so it is asked for again under the new one as it lands.
   An edited photo's render on its way is dropped as it lands for the same reason, so the loupe asks for it again under the new name, which its edits follow.
-- Until the watcher's news an answer from the index still holds the old names, and each is taken as its renamed item's while the file there is still that item's by size and mtime, which tells a swap's answers before and after the news apart.
-  A photo an answer leaves out is no longer waited for, since the grid lets go of its item.
+- From the moment a rename is asked for until the watcher's news of it, an answer from the index may hold the old names, the new ones or, while it reads the files again, neither.
+  Each name is taken as its renamed item's while the file there is still that item's by size and mtime, which tells a swap's answers before and after the news apart.
+  A photo missing from such an answer keeps its item, its selection and its place until the index has it under its new name or its file is gone, but for one of another folder or search, whose item the grid lets go of.
   One removed before that news is told of under its old name alone, so the views take it as the renamed one's too.
   A scan of the duplicates or quality tab takes an old name as its renamed item's in the same way.
 
@@ -1588,7 +1591,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The folder's own photos, and none of its subfolders', are read from the folder into an index held in memory (`Library::loose`), so nothing but their sidecars and a rename's journal while it runs is written to disk and the folder never becomes a library, a recent one or the one reopened at startup.
   A photo shows once there beside the file links to it, and a toast counts the photos left out for their names, as in a library.
   A watch of the folder alone, as the library's watcher watches each folder, brings in the photos another tool adds, removes or changes there as they land, and the photo in front reloads as it changes (user decision 2026-12-19).
-- The culling keys write sidecars as anywhere, and Edit, Save As, Rename and Move to Trash work, a rename with its toast's Undo and a photo moved to the Trash with the step to the next one, while the views over a whole library are not offered, the grid with its search, the Folders and Library panes with the timeline, the map, Go to Photo, the duplicates and the quality scan, and neither are Import, Geotag and the slideshow, which are offered in a library alone.
+- The culling keys write sidecars as anywhere, and Edit, Save As, Rename and Move to Trash work, a rename with an Undo in its toast and in the loupe and a photo moved to the Trash with the step to the next one, while the views over a whole library are not offered, the grid with its search, the Folders and Library panes with the timeline, the map, Go to Photo, the duplicates and the quality scan, and neither are Import, Geotag and the slideshow, which are offered in a library alone.
   A photo that a stopped rename had renamed opens under the name the opening put back.
   Escape in the loupe has no grid to go back to, closing its last tab closes the window, and the window is titled after the photo shown over its folder.
 - A photo of a library a window has open opens in that window's loupe instead, and one of the folder a window with no library shows opens there, while a photo of another folder gets a window of its own, the start screen's where one is up.
