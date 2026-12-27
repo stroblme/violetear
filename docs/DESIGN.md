@@ -297,13 +297,21 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Retouch** works right after lens correction and before any colour, so its spots stay on the content whatever the geometry does.
   They lie on the photo as it was shot, and the engine and the loupe's discs take each to where lens correction puts its content (`lens::placed`), so turning the correction or one of its switches on or off leaves every spot on what it was placed on.
   Retouching before lens correction would need no such step, but every move of a spot would then run the lens stage again.
-  A clone copies its source disc, and a heal lays the source's details over the light of the ring around the disc blurred inwards, a frequency separation that darktable's Poisson heal would improve on.
+  A clone copies its source disc, and a heal is the Poisson blending of Pérez, Gangnet and Blake that darktable and GIMP heal with, the source plus the smoothest light that takes it to the photo all around the disc's rim, so it meets a gradient or a horizon without a seam.
+  darktable solves for that light step by step, while on a disc Poisson's integral gives it at once, so a heal is a weighted mean over 128 arcs of the rim and needs no solver.
+  The largest spot the loupe draws, a quarter of the short edge, takes 21 ms on a 2048 px preview and 175 ms on 24 MP on AMCOMP at a load of 20 (2026-12-27).
+  A source whose light changes in another way, such as one from another height of a sunset, still leaves a soft tint, as with any Poisson blending.
   Red-eye pulls the red of a pixel towards the mean of its green and blue where red dominates, after GEGL's red-eye removal, and every disc fades out over one feather.
 - **Noise reduction** follows retouching in the scene's light and works in Oklab, whose lightness spaces the tones evenly enough for one noise level to fit shadows and highlights alike.
-  Luminance noise is smoothed by the guided filter of He, Sun and Tang on lightness by itself, the simplest edge-preserving filter whose cost does not grow with its radius, and colour noise by the same filter on a and b over a larger box, guided by lightness.
-  What the colour's filter takes away goes through Lee's local statistics filter (1980), which gives back the share of it above the noise's, so a red against a green of equal lightness keeps its edge and a small detail its colour, while some noise stays beside such an edge.
-  Two colours that lie as close as noise does, as two tones of skin, still bleed into each other, and noise of more than about 5 % in red, green and blue is smoothed only in part.
-  darktable's wavelet or non-local means denoising is the upgrade where either shows.
+  Luminance noise is smoothed by the guided filter of He, Sun and Tang on lightness by itself, the simplest edge-preserving filter whose cost does not grow with its radius.
+  Colour noise is smoothed on a and b by the edge-avoiding à trous wavelet that darktable's denoise (profiled) runs too, over scales twice as far apart each, where a neighbour counts the less the further its colour or its lightness lies from the pixel's.
+  The difference that still counts shrinks from scale to scale as the noise does, so two tones of skin 0.06 apart in a keep their edge under noise that spreads each pixel by 0.04.
+  What a coarse scale takes away beyond the noise it can hold comes back, since the blur alone draws a soft fade out into flat steps.
+  At the radii of a 24 MP photo that step still has over 90 % of its height four pixels from the edge, where the guided filter before it kept a quarter of it under half that noise.
+  Flat patches of two photos at ISO 6400 keep 5 to 7 % of their colour noise, where they kept 15 to 43 % before.
+  A dark patch of a third, from a one-inch sensor, keeps 14 to 35 % with its own colours among them, where it kept 46 to 56 %, and a few coloured specks stay there.
+  It takes as long as that filter did, both kinds of noise together 92 ms on a 2048 px preview on AMCOMP at a load of 20 (2026-12-27).
+  The thresholds are fixed and never measured on the photo, as darktable and RawTherapee measure theirs, since a part at 100 % would then come out unlike the whole photo.
 - **Sharpening** comes after the curves and before the display transform, darktable's unsharp mask on lightness with a threshold, and clarity adds or takes away the detail a guided filter leaves over a large box, which keeps it free of halos.
   Both reach a pixel as a gain on R, G and B, which keeps its hue and saturation.
 - **Geometry** comes last, because every stage before it is pointwise or reads only pixels close by, so moving the crop or the straighten re-runs it alone.
@@ -318,6 +326,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The EV and the roll-off lie outside the adjustments, so a RAW's baseline differs from a JPEG's identity in its contrast alone, and that baseline is no edit.
   `Params::rebased` carries an edit from one baseline to the other, the contrast moving by their difference.
 - **Each stage's output is cached** by `Pipeline`, so a change re-runs only the stages from the first one whose adjustments changed.
+  Where the spots alone changed, as one is dragged, the colour stages take only the rows that the retouching changed, up to the first stage that reads a pixel's neighbours.
+  A small spot's move shows after 76 ms in place of 102 ms that way on a straightened 2048 px preview on AMCOMP at a load of 28 (2026-12-27).
   A save keeps no stage's output and runs the stages in place on the whole photo.
 - **A part of the photo** renders through the same stages, as darktable's full-resolution preview does (`Pipeline::part`), each stage told where its pixels lie in the whole photo, so the lens's centre, the spots and the detail stages' radii are the whole photo's.
   It takes the lens profile that the preview's pipeline found, so lens correction turned on while zoomed corrects the part too.
