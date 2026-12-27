@@ -339,17 +339,21 @@ pub fn similar(window: &Rc<Window>, shot: Option<PathBuf>) {
                 if !pictured(window, shot.as_deref(), &mut waited) {
                     return false;
                 }
+                // The tab looks again behind compare where news came meanwhile, and lists nothing
+                // until that has landed.
+                let Some(group) = listed(window).and_then(|g| g.into_iter().next()) else {
+                    return false;
+                };
                 let select = compare.select_side().1.map(|i| i.rel());
                 println!(
                     "bench similar compare pool={} select={select:?}",
                     pool.len()
                 );
-                let group = listed(window).and_then(|g| g.into_iter().next());
-                if Some(pool) != group || select.as_ref() != Some(&last) {
-                    fail(
-                        "similar",
-                        "compare did not take the active photo and its group",
+                if pool != group || select.as_ref() != Some(&last) {
+                    let why = format!(
+                        "compare did not take the active photo {last} and its group {group:?} but {pool:?}"
                     );
+                    fail("similar", &why);
                 }
                 // Enough more copies that the group's row shows only some of them.
                 for i in 0..LINKS {
