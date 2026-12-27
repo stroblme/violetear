@@ -74,7 +74,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The connection is let go while the sidecars are written, so a read never waits for their fsync, and a lock of their own keeps two writes of one photo from crossing.
   Where Lightroom's sidecar fails after a RAW's own landed, the row waits for that news instead.
 - **Library and culling come first.**
-  Editing works on rendered formats (JPEG, PNG, TIFF, WebP and GIF, with HEIF, AVIF and JPEG XL waiting for a decoder each), and a RAW is developed by a decode stage in front of the same pipeline, so it is edited, saved and exported like any photo (user decision 2026-12-17).
+  Editing works on rendered formats (JPEG, PNG, TIFF, WebP, GIF, HEIF, AVIF and JPEG XL), and a RAW is developed by a decode stage in front of the same pipeline, so it is edited, saved and exported like any photo (user decision 2026-12-17).
   A file's kind is told by its extension, any case, and a `.xmp` is never a photo.
 - **Metadata lives in XMP sidecars.**
   Ratings, flags, colour labels, tags, captions, copyrights and places go into `<name>.<ext>.xmp` beside each file, RAW and video included, which digiKam and darktable read under the same name.
@@ -432,12 +432,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   libshumate 1.6 can leave the tiles of a jump unasked until the view moves again (fixed in 1.7.1), so a fit or Show on Map tells the view it changed once more a quarter of a second later.
   Natural Earth is in the public domain and asks for no credit, and the map's corner and the About dialog say "Made with Natural Earth" all the same.
   The drills draw the same world, and the map drill fails unless the fitted view's tiles are asked of the bundled source, which answers at once, so libshumate 1.7's `map-loaded` may come before the drill could hear it.
-- **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core, with no system C library, so the remote `colibri-cli` decodes the same way.
+- **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core and HEIF, AVIF and JPEG XL through decoders of their own (below), with no system C library, so the remote `colibri-cli` decodes the same way.
   Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
   A JPEG without a profile whose EXIF names Adobe RGB, by the `R03` of DCF's option files in its InteroperabilityIndex, is read in that space and saved with its profile, while an uncalibrated ColorSpace without an index names none and stays sRGB, as in darktable.
   A save of it in sRGB names sRGB's index `R98` beside the ColorSpace it sets to sRGB.
   The colour of a matrix profile is the sum of what its three channels add, so an 8-bit photo converts through a table of what each level adds, in about 6 ns a pixel where moxcms's exact way takes 58 to 92 on AMCOMP at a load of 32 (2026-12-27), and one whose profile holds a table of colours goes that way still.
-  A PNG's colour space comes from its cICP, iCCP, sRGB or gAMA with cHRM, in the order the PNG specification ranks them, while a cICP of a transfer moxcms has no curve for, as PQ's or HLG's, is passed over.
+  A PNG's colour space comes from its cICP, iCCP, sRGB or gAMA with cHRM, in the order the PNG specification ranks them.
   A grey photo converts through its grey profile, and a CMYK JPEG or TIFF through its CMYK profile into 16-bit Rec.2020, its ink read past `image`, which turns CMYK into RGB by a formula of its own.
   An sRGB profile whose curve is stored as samples, as older embedded ones are, converts as moxcms's parametric sRGB, since moxcms would take samples through tables over 1 % off in the shadows.
   A curve that is one gamma alone converts as a formula, since moxcms's power for it takes 0 to −1.7e8 under ProPhoto's 1.8.
@@ -445,8 +445,21 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The profile, the EXIF and the IPTC come back beside the pixels, the EXIF's orientation reset to upright, so a save can carry them along, and a TIFF's EXIF and IPTC are read from its own directories, as `image` hands out neither.
   A screen preview is shrunk in the file's own colours before the conversion, as a thumbnail is, so a 24 MP JPEG's preview at 2048 px took 0.6 s and 113 MB at its peak where shrinking after the conversion took 1.2 s and 560 MB, on AMCOMP at a load of 11 (2026-12-19).
   The JPEG decoder took 0.54 s of it, and zune-jpeg offers no decode scaled in the DCT.
-  HEIF, AVIF, JPEG XL and video are refused until each has a decoder of its own, while a RAW is developed.
-  A HEIF and an AVIF state their size all the same, the `ispe` of their primary picture cropped by its `clap` and turned by its `irot` in the order it names them, and lie upright whatever their EXIF says, as the format asks of a reader.
+  A video is refused, while a RAW is developed.
+- **HEIF, AVIF and JPEG XL** are read and not written (user decision 2026-12-27), the first two by `heifer` (`heif`) and the third by the libjxl project's own `jxl` (`jxl`), both in Rust.
+  These decoders are young and a photo may come from anywhere, so each is pinned to one version, holds the numbers a file claims against the 4 GiB before it allocates, and ends a damaged file as an unreadable photo even where it panics.
+  HEVC, which a HEIF is mostly coded in, sits behind the cargo feature `hevc`, on by default and in every package made here, so a distribution that keeps HEVC out builds without it, and a HEIC then shows no picture but a thumbnail GNOME made while an AVIF is still read.
+  The file turns its picture itself, by the `irot` and `imir` of a HEIF or an AVIF and by a field of the JPEG XL, so the Orientation in its EXIF counts for nothing, as the formats ask of a reader.
+  The size of a HEIF or an AVIF is the `ispe` of its primary picture cropped by its `clap` and turned by its `irot` in the order it names them.
+  Its colours are those of its ICC profile, else of its code points (`nclx`), else of the first tile of a grid that names none itself, and else sRGB, and more than 8 bits a sample reach the pipeline in 16.
+  A Sony's HEIF calls its samples limited in range in its container and full in its HEVC, and they are full, as the JPEG preview beside them shows, where the container's word stretches the contrast by a sixth.
+  A file is therefore read as full in range where its EXIF names Sony and every HEVC stream in it says full, and any other file as its container says.
+  A JPEG XL comes in the whole numbers it was made of, and as floats where it is stored in the format's own colours beside a profile the decoder cannot convert into, since whole numbers would cut those colours off at sRGB.
+  On eight cores of AMCOMP at a load of 28 to 38 (2026-12-27) a 33 MP HEIC, AVIF or JPEG XL was ready for the loupe at 2560 pixels in 0.6 to 1.1 s and one of 10 bits in 1.4 to 1.8 s, where the JPEG took 0.5 s.
+  The decoders add 7 MB to the app and to `colibri-cli`, 2 MB to the packed server and 4 MB to the phone's app for arm64 (2026-12-27).
+- **HDR**, as PQ or HLG named by code points, goes through curves of colibri's own (`color::Hdr`) that put diffuse white, 203 cd/m² by ITU-R BT.2408, at one and what is brighter above it, as a RAW's highlights lie, a PNG's cICP too.
+  HLG goes through the gamma of the 1000 cd/m² display it is graded on, on the luminance, which keeps its hues.
+  What lies above white clips on the screen as in any photo until Roll-Off brings it back, and a save is in sRGB, since 8 bits hold no space like it.
 - **A RAW's embedded picture** (`raw`) is its thumbnail and stands in for its development in the loupe, the full-size one where it holds one, else its preview, else its thumbnail, turned by the RAW's own orientation and read through `rawler` (pure Rust, LGPL-2.1, user decision 2026-12-17), which develops it too.
   rawler reads the previews of ARW, SR2, CR2, CR3, DNG, NEF, NRW, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet.
   rawler hands out neither the profile nor the EXIF of that picture, so colibri reads it as Adobe RGB where the RAW says its camera was set to that, by the ColorSpace of an ARW, CR2, CR3 or RAF, the maker note of a NEF, NRW or PEF, the PreviewColorSpace of a DNG or the EXIF of an RW2's own JPEG, and as sRGB elsewhere.
@@ -498,6 +511,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A 24 MP JPEG in Display P3 or Adobe RGB takes 6 % longer for it at 1024 px, 0.47 s in place of 0.44 on one thread, and 1 % at 256 px, on AMCOMP at a load of 32 to 39 (2026-12-27).
   A batch makes one file per core on threads of its own, apart from the global pool the engine renders on, so a slider's render never waits behind a batch.
   Where a quarter of the available memory holds fewer whole photos of 100 MB than there are cores, it makes only that many at once, which a phone needs and a desktop rarely meets.
+  A HEIF's or an AVIF's is made from the largest preview filed in it where that fills the size, which took 0.16 s for a 26 MP Sony's, while the whole photo takes 2 to 4 s on the one thread a thumbnail has, where a 33 MP JPEG takes 0.5 s (AMCOMP, load 28, 2026-12-27).
+  Made of the whole photo it takes up to 13 bytes a pixel, a JPEG XL the most, so like the RAWs' developments those wait their turn (`thumb::in_turn`).
   A RAW's is made from its embedded picture, or from its development where it holds none or one that only fills a smaller of the spec's sizes, as the 128 × 96 one of a CHDK dump does, unless the development fails or comes out smaller still.
   Of 186 CC0 RAWs that develops 13 for the size of 256 px, 25 for 512 and 30 for 1024, in 6 to 740 ms each, and none whose picture is 640 px or longer (2026-12-26).
   For a RAW or a video a larger one the cache holds stands in, the nearest first, while a smaller one stands in for a video alone, in the grid until one is made at the size its cells ask for.
@@ -702,7 +717,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo's coordinates are named only by `read_metadata` with `full`, and the JPEG of `view_photo` holds nothing but the picture, 1024 px on its longest side by default and 2048 px at most.
   That is the picture the loupe shows, or with adjustments the whole photo rendered as `edit` saves it and then shrunk, so an agent judges an edit before it saves one.
   An error is the tool's answer in one line that says what to do.
-  The feature `mcp` holds all of it and adds 2 MB to the packaged binary's 27 MB (2026-12-27), while `make server` builds without the default features, so the server a connection uploads carries none.
+  The feature `mcp` holds all of it and adds 2 MB to the packaged binary's 27 MB (2026-12-27), while `make server` builds without it, so the server a connection uploads carries none.
 - `serve` is the server a remote library uploads to its host (Remote libraries).
 - `hold`, `attach`, `kill` and `held` are the holder of the app's shells (Terminal), and `attach` exits with the shell's status, with 0 when its terminal closes, with 253 when another terminal takes the shell over and with 254 when it fails on its own account.
   With `--unshown`, as a tab runs it, it leaves a shell that a terminal shows there and exits with 253 too.
@@ -1003,7 +1018,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Thumbnails come from the shared cache for the cells GTK keeps, about thirty rows around the view with the columns held to what fits the width, asked for in batches of a thread per core, or of 64 from a host over ssh, on a worker that makes their textures too, one batch at a time, so a fast scroll leaves what it passed behind.
   Each batch takes the cells nearest the middle of the view once GTK has laid them out, so a jump fills the view before the rows around it.
   A photo of the batch on its way whose cell lets it go is dropped as its turn comes, before it is made, fetched over WebDAV or copied in a host's wave, unless a cell shows it again by then, and is asked for again once one does.
-  A cell is tinted until its thumbnail lands, and a photo without one (a RAW that neither holds a picture rawler reads nor develops, a video GTK's media shows no frame of, or a HEIC with no thumbnail GNOME made) shows the broken-image sign, a video's only until its frame lands.
+  A cell is tinted until its thumbnail lands, and a photo without one (a RAW that neither holds a picture rawler reads nor develops, a video GTK's media shows no frame of, or a damaged file) shows the broken-image sign, a video's only until its frame lands.
 - While the walk of a library elsewhere reads the photos it has listed, a tinted cell after the photos holds the place of each one the folder will show, while nothing is searched, so the grid keeps its length as each lands and its last held place goes (user decision 2026-12-17).
   The places are a store of their own after the grid's under one selection, so no view steps onto one and a click neither selects nor opens it.
   A photo lands where its capture time puts it, unknown before its EXIF is read, and one that joins a stack takes no cell of its own, so only the cells already landed may move.
@@ -1032,6 +1047,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The loupe holds those four previews at most, each about 87 MB at 2560 pixels with the linear copy the editor renders from beside its texture.
 - A photo still decoding shows a stand-in where the photo will be drawn, to the pixel, at the zoom a step kept or fitted to the view, and as the view is resized too, so the loupe never sits blank on a large photo (`standin.rs`, user decision 2026-12-19).
   A camera's JPEG shows the preview filed behind it (MPF, CIPA DC-007, 1616 × 1080 from an a7C II) as sharp as that is, turned upright and in its own colour profile or else the photo's, which a worker reads beside the decode (`decode::preview`) and which takes the place of a blurred thumbnail at once.
+  A HEIF's or an AVIF's is the largest thumbnail filed in it from 512 pixels on, 1616 × 1080 in a Sony's.
   Until that is read, and for a photo without one, the thumbnail the grid holds stands in, or else the one in the cache, which the same worker reads and never makes, drawn with a blur that fades away as the photo lands.
   A preview whose shape differs from the photo's by more than a hundredth is passed over, and so is a panorama's shot, a depth map or a gain map, which the file's index names as such.
   On eight cores of AMCOMP at a load of 13 to 31 (2026-12-26) a 24 or 33 MP JPEG opened with such a preview is clear after 0.05 to 0.2 s and one without shows its thumbnail from the cache after 0.1 s, where the view was blurred or blank for 0.7 to 1.5 s.
@@ -1452,7 +1468,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Printing
 
-- Print… (`win.print`, a photo's menu and the palette) prints the current photos through `GtkPrintOperation`, one photo a page, and leaves out HEIF and video files until they decode, while a RAW prints from its development.
+- Print… (`win.print`, a photo's menu and the palette) prints the current photos through `GtkPrintOperation`, one photo a page, and leaves out videos, while a RAW prints from its development.
 - Each page is turned to its photo's shape as its edits leave it, and the photo is fitted to the printable area and centred in it, or fills it and loses its edges with Fill the Page in the dialog's Layout tab.
 - A page is drawn once the dialog has named the printer and the paper, as `draw-page` defers its drawing while the core renders the photo whole with its unsaved edits on a worker.
   The render is shrunk to the printable area at the printer's resolution but never under 300 dpi, since an export to a PDF reports its 72 points to the inch, and it is drawn with cairo as it lands.

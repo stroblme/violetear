@@ -139,7 +139,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 - Edit puts the photo on black above one tool at a time, Auto, Looks or Crop, over a row with Undo, Redo, the tools and Save (user decision 2026-12-23).
   There is no slider table, so curves, HSL, detail, lens correction, retouching and presets stay on the desktop.
-- A bar runs over the action row while the photo is decoded for the editor, and a RAW or a format the core cannot decode is refused with its sentence.
+- A bar runs over the action row while the photo is decoded for the editor, and a RAW is refused with its sentence.
 - A finger resting on the photo shows the original until it lifts, under every tool.
 - The photo zooms under Auto and Looks as it does in Photo (user request 2026-12-25), and a finger that moves then drags it.
   Under Crop two fingers zoom and move it, while one finger stays the crop's, whose handles and lines are as large on the screen as unzoomed.
@@ -303,7 +303,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - **The FFI** is one crate, `android/ffi`, a `cdylib` alone, since adding `rlib` makes cargo skip LTO without a word, and it wraps the core directly, as only Android needs it.
   Its records hold what a screen shows and no more, so a photo crosses as its path, its partners', its capture day, its rating, its marks and its place, and Details reads the rest of the one photo it shows.
 - **Pictures** are made by Android's own decoder (`ImageDecoder`), which took 240 ms and 10 MB for a tile of a 33 MP JPEG on the emulator where the core took 620 ms and 105 MB, and 340 ms where the core took 560 ms for a full screen, both turning the photo upright and reading its colour profile.
-  A TIFF or a RAW it cannot read comes from the core's thumbnail, and a video's first frame from Android.
+  A TIFF, a RAW, a JPEG XL or a HEIC of a kind it cannot read, as a Sony's of 10 bits, comes from the core's thumbnail, and a video's first frame from Android.
   The part of a zoomed photo comes from Android's `BitmapRegionDecoder`, no larger than the screen shows it, so a 33 MP photo holds 7.6 MB more while zoomed and nothing more once it is fitted again (2026-12-26).
   That decoder turns nothing upright, so the app turns the part as `ImageDecoder` turns the whole photo, a JPEG and a WebP by their EXIF, a HEIC by its container alone and a PNG never.
   A photo it reads no part of, as an AVIF and on the emulator a HEIC stored higher than wide, is decoded whole for a zoom at 12 MP at most.
@@ -336,7 +336,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
   The job is still there after a restart of the phone, where one that was cut off may wait for the next six hours, while a forced stop of the app ends it until the app is opened again.
   Four threads at the priority of background work share one `ContentPass` over the pictures `ImageDecoder` makes, 512 pixels long or up to twice that, in sRGB and not multiplied by their alpha.
   The vectors made from them had a median cosine of 0.99 with those of the core's own decoder, for a turned JPEG, a HEIC, a PNG and a photo in a wide gamut alike, and of 0.96 for a half transparent PNG (2026-12-26).
-  A photo whose data the decoder refuses is not tried again until its file changes, while one that did not fit the memory waits for the next run.
+  A photo whose data that decoder refuses, as a JPEG XL, is looked at with the core's, and one that refuses it too is not tried again until its file changes, while one that did not fit the memory waits for the next run.
   An open search by content lists its photos again as the job goes on, once in three seconds at most.
 - **Movement** changes how layers are drawn and lays nothing out again where it can, and a photo's own page draws it all the way from its tile (`ui/Grow.kt`).
   Compose's shared elements were tried first and took the UI thread a median of 62 ms a frame, where a scroll takes 20 and this takes 1 to 5, and they drew the page stretched on the way back (2026-12-26).
