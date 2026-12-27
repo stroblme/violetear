@@ -275,13 +275,13 @@ fn head(file: &mut impl Read) -> Option<(Vec<u8>, Range<usize>)> {
 }
 
 /// A JPEG read up to its pixels, with its profile and its orientation where it names them.
-type Jpeg = (
+pub(crate) type Jpeg = (
     JpegDecoder<Cursor<Vec<u8>>>,
     Option<Vec<u8>>,
     Option<Orientation>,
 );
 
-fn jpeg_of(bytes: Vec<u8>) -> Option<Jpeg> {
+pub(crate) fn jpeg_of(bytes: Vec<u8>) -> Option<Jpeg> {
     let mut decoder = JpegDecoder::new(Cursor::new(bytes)).ok()?;
     let icc = decoder.icc_profile().ok()?;
     let exif = decoder.exif_metadata().ok()?;

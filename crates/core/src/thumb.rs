@@ -723,6 +723,25 @@ mod tests {
         let usable = held((160, 120), "IMG_0108.DNG");
         assert_eq!(usable, [(128, true), (160, true), (300, false)]);
 
+        // One whose DNG says its picture is in Adobe RGB, in the place of its light's tag, shows it
+        // as a JPEG of that profile.
+        let red = image::RgbImage::from_pixel(600, 400, image::Rgb([200, 40, 40]));
+        let mut dng = crate::testing::dng(&crate::testing::jpeg_in(&red, None), 1, "");
+        let light = [0x5A, 0xC6, 3, 0, 1, 0, 0, 0, 21];
+        let at = dng.windows(light.len()).rposition(|w| w == light).unwrap();
+        dng[at..at + light.len()].copy_from_slice(&[0x1A, 0xC7, 3, 0, 1, 0, 0, 0, 3]);
+        let (adobe, tagged) = (
+            dir.path().join("_IMG0109.DNG"),
+            dir.path().join("tagged.jpg"),
+        );
+        std::fs::write(&adobe, dng).unwrap();
+        let profile = color::adobe_rgb_profile();
+        std::fs::write(&tagged, crate::testing::jpeg_in(&red, Some(&profile))).unwrap();
+        assert_eq!(
+            pixels(&adobe, 600).unwrap().rgba,
+            pixels(&tagged, 600).unwrap().rgba
+        );
+
         let placeholder = dir.path().join("IMG_0102.CR3");
         std::fs::write(&placeholder, b"").unwrap();
         assert!(thumbnail(&root, &placeholder, 168).is_err());

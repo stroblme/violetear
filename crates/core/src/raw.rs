@@ -24,6 +24,7 @@ use chrono::{FixedOffset, NaiveDateTime};
 use image::metadata::Orientation;
 use image::{DynamicImage, Rgba32FImage};
 use rawler::decoders::{Decoder, FormatHint, RawDecodeParams, RawMetadata, WellKnownIFD};
+use rawler::formats::tiff::ifd::OffsetMode;
 use rawler::formats::tiff::reader::TiffReader as _;
 use rawler::formats::tiff::{GenericTiffReader, IFD, Rational, Value};
 use rawler::imgop::sensor::xtrans::markesteijn::XTransMarkesteijnDemosaic;
@@ -62,13 +63,15 @@ pub(crate) fn preview(path: &Path) -> Result<Option<Source>> {
     let params = RawDecodeParams::default();
     let found = read(path, |file, decoder, whole| {
         // Read first, so a head that lacks it fails before a preview is decoded for nothing.
-        let orientation = match metadata(file, decoder) {
-            Ok(meta) => meta.exif.orientation,
+        let exif = match metadata(file, decoder) {
+            Ok(meta) => meta.exif,
             // The rest of the file may hold it, as a CR3's does.
             Err(e) if !whole => return Err(e),
-            Err(_) => None,
+            Err(_) => Default::default(),
         };
-        let orientation = orientation.and_then(|o| Orientation::from_exif(u8::try_from(o).ok()?));
+        let orientation = exif
+            .orientation
+            .and_then(|o| Orientation::from_exif(u8::try_from(o).ok()?));
         let image = match decoder.full_image(file, &params)? {
             Some(image) => Some(image),
             None => match decoder.preview_image(file, &params)? {
@@ -81,17 +84,57 @@ pub(crate) fn preview(path: &Path) -> Result<Option<Source>> {
         };
         Ok(Some((
             image,
+            preview_profile(file, decoder, exif.color_space),
             orientation.unwrap_or(Orientation::NoTransforms),
         )))
     })?;
-    Ok(found.map(|(image, orientation)| Source {
+    Ok(found.map(|(image, icc, orientation)| Source {
         image,
-        icc: None,
+        icc,
         exif: None,
         xmp: None,
         iptc: None,
         orientation,
     }))
+}
+
+/// The profile of the picture `file` embeds, Adobe RGB's where its camera was set to that, `None`
+/// for sRGB, as rawler hands out neither the picture's own profile nor its EXIF. `space` is the
+/// `ColorSpace` of the RAW's EXIF.
+// ponytail: an older Pentax's DNG says it in private data and a phone's DNG may hold Display P3,
+// and both are read as sRGB.
+fn preview_profile(file: &RawSource, decoder: &dyn Decoder, space: Option<u16>) -> Option<Vec<u8>> {
+    let noted = |tag: u16, adobe| Some(notes(file)?.get_entry(tag)?.force_u16(0) == adobe);
+    let adobe = match decoder.format_hint() {
+        // These cameras offer no other space but sRGB, so uncalibrated means this one, though a
+        // CR2 names the index of sRGB beside it. A Canon's HDR PQ says so too, but holds no
+        // picture rawler reads.
+        FormatHint::ARW | FormatHint::CR2 | FormatHint::CR3 | FormatHint::RAF => {
+            matches!(space, Some(2 | 0xFFFF))
+        }
+        FormatHint::NEF | FormatHint::NRW => noted(0x1E, 2)?,
+        FormatHint::PEF => noted(0x37, 1)?,
+        FormatHint::DNG => {
+            let root = decoder.ifd(WellKnownIFD::Root).ok()??;
+            root.get_entry(DngTag::PreviewColorSpace)?.force_u16(0) == 3
+        }
+        FormatHint::RW2 => {
+            const JPEG: u16 = 0x2E;
+            let tiff = GenericTiffReader::new_with_buffer(file.buf(), 0, 0, None).ok()?;
+            let jpeg = tiff.root_ifd().get_entry(JPEG)?.get_data();
+            return crate::decode::jpeg_of(jpeg.clone())?.1;
+        }
+        _ => false,
+    };
+    adobe.then(crate::color::adobe_rgb_profile)
+}
+
+/// The maker note of a RAW built like a TIFF.
+fn notes(file: &RawSource) -> Option<IFD> {
+    let tiff = GenericTiffReader::new_with_buffer(file.buf(), 0, 0, None).ok()?;
+    let exif = tiff.find_first_ifd_with_tag(ExifTag::MakerNotes)?;
+    let notes = exif.parse_makernote(&mut file.reader(), OffsetMode::Absolute, &[]);
+    notes.ok().flatten()
 }
 
 /// How much brighter a development is than the sensor's scale, one EV, since a camera meters
