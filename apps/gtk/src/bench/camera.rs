@@ -353,11 +353,12 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
         let title = banner.title().to_string();
         (banner.is_revealed() && title.starts_with(start)).then_some(title)
     };
-    let again = || {
+    let button = move |banner: &adw::Banner| {
         within(banner.upcast_ref(), &|w| {
             w.is::<gtk::Button>() && w.is_mapped()
         })
     };
+    let again = || button(&banner);
     let asked = async |answer: &str| {
         let never = "nothing asked before the shots were lost";
         let alert = soon(&win, 10, WAITING, never, || {
@@ -396,10 +397,18 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
     let said = soon(&win, 10, WAITING, never, || says("2 shots wait")).await;
     println!("bench camera-waiting said {said:?}");
     picture_of("waiting").await;
+    // Heard as it is said, as a busy machine may come back from the click once the try is over.
+    let tried: Rc<Cell<bool>> = Rc::default();
+    let saving = tried.clone();
+    banner.connect_title_notify(move |banner| {
+        let said = banner.is_revealed() && banner.title() == "Saving 2 shots…";
+        if said && button(banner).is_none() {
+            saving.set(true);
+        }
+    });
     click(again()).await;
     let never = "the banner never said without its button that the shots are tried again";
-    let saving = || says("Saving 2 shots…").filter(|_| again().is_none());
-    soon(&win, 10, WAITING, never, saving).await;
+    soon(&win, 10, WAITING, never, || tried.get().then_some(())).await;
     let asked_at = Instant::now();
     let never = "a try in vain lost a shot, or its banner never said why it failed again";
     let failed_again = || says("2 shots wait").filter(|_| again().is_some());
