@@ -20,7 +20,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use colibri_core::fs::Etag;
-use colibri_core::{Event, Library, paths, rename, thumb, trash};
+use colibri_core::{Event, Gps, Library, paths, rename, thumb, trash};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -674,6 +674,12 @@ fn dispatch(
         "duplicates" => ok(busy(part, || library.duplicates())),
         "set_meta" => ok(library.set_meta(&arg::<String>(p, 0)?, &arg(p, 1)?)),
         "edit_meta" => ok(library.edit_meta(&arg::<String>(p, 0)?, &arg(p, 1)?, &arg(p, 2)?)),
+        // A call of many writes, a path that is none of the library's failing alone.
+        "geotag" => {
+            let planned: Vec<(String, Option<Gps>)> = arg(p, 0)?;
+            let replace: bool = arg(p, 1)?;
+            ok(Ok(busy(part, || library.geotag(&planned, replace))))
+        }
         "rename_plan" => {
             let rels: Vec<String> = arg(p, 0)?;
             for rel in &rels {

@@ -2,7 +2,7 @@
 //! bytes fetched by a local `sh` in place of ssh, on a generated library in a temp dir.
 
 use colibri_core::testing::{generate, wait};
-use colibri_core::{Event, Flag, Label, Meta, Query, sidecar};
+use colibri_core::{Event, Flag, Gps, Label, Meta, Query, sidecar};
 
 use crate::remote::RemoteLibrary;
 use crate::rpc::{self, Hello};
@@ -208,6 +208,32 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
             .iter()
             .any(|g| g.contains(&rel.to_string()) && g.contains(&other.to_string()))
     );
+
+    // The places of a run cross in one call and lie in the host's sidecars after it, a photo with a
+    // place of its own keeping that one and a path out of the library failing alone.
+    let at = |lat| {
+        Some(Gps {
+            lat,
+            lon: 8.0,
+            ele: None,
+        })
+    };
+    let unplaced = "2026/2026-01 Family/PXL_20260101_150300000.mp4";
+    let run = [
+        (rel.to_string(), at(46.5)),
+        ("../outside.jpg".to_string(), at(46.5)),
+        (unplaced.to_string(), at(46.25)),
+        (
+            library.located("", &Query::default()).unwrap()[0].0.clone(),
+            at(1.0),
+        ),
+    ];
+    let (written, failed) = library.geotag(&run, false).unwrap();
+    assert_eq!(written, [rel, unplaced]);
+    assert_eq!(failed.len(), 1, "{failed:?}");
+    assert_eq!(failed[0].0, "../outside.jpg");
+    let place = |rel: &str| sidecar::read(&root.join(rel)).unwrap().gps;
+    assert_eq!([place(rel), place(unplaced)], [at(46.5), at(46.25)]);
 
     // A rename is planned and run on the host, and the plan its report gives runs it back, while
     // a path out of the library is refused.

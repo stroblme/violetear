@@ -18,7 +18,7 @@ use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
 use colibri_core::rename::{Plan, Report};
 use colibri_core::similar::Alike;
-use colibri_core::{Event, Meta, Photo, Query};
+use colibri_core::{Event, Gps, Meta, Photo, Query};
 use serde_json::json;
 
 use crate::rpc::{Bytes, Client, Hello};
@@ -29,6 +29,9 @@ use crate::{Error, Result};
 /// How long a wave of thumbnails waits for the next to be named before its `tar` starts, so a
 /// batch the host names at once goes in one.
 const BEHIND: Duration = Duration::from_millis(50);
+
+/// The paths of the photos a geotagging wrote, and of those it could not write with why.
+pub type Geotagged = (Vec<String>, Vec<(String, Error)>);
 
 pub struct RemoteLibrary {
     /// The library's canonical root on the host.
@@ -247,6 +250,16 @@ impl RemoteLibrary {
     /// on the host, over what they read as there now, and into its index, answering what they hold.
     pub fn edit_meta(&self, rel: &str, before: &Meta, after: &Meta) -> Result<Meta> {
         self.client.call("edit_meta", json!([rel, before, after]))
+    }
+
+    /// Write each place `planned` into its photo's sidecars on the host and into its index in one
+    /// call, as `Library::geotag` writes them there, answering the paths written and those that
+    /// failed with why.
+    pub fn geotag(&self, planned: &[(String, Option<Gps>)], replace: bool) -> Result<Geotagged> {
+        type Done = (Vec<String>, Vec<(String, colibri_core::Error)>);
+        let (written, failed): Done = self.client.call("geotag", json!([planned, replace]))?;
+        let failed = failed.into_iter().map(|(rel, e)| (rel, e.into()));
+        Ok((written, failed.collect()))
     }
 
     /// Plan renaming the photos at `rels` by `template` on the host, as `rename::plan` plans it

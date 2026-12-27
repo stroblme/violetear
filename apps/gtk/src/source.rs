@@ -12,6 +12,7 @@
 //! (`Query::hiding`), as the config keeps them for the library's address, while the Folders pane's
 //! own listing of a folder's photos keeps them.
 
+use colibri_api::remote::Geotagged;
 use colibri_api::ssh::Url;
 use colibri_api::{RemoteLibrary, Result};
 use colibri_core::config::LibraryConfig;
@@ -242,20 +243,24 @@ impl Source {
     /// Write the places `planned` gives its photos, `held` being those photos in the same order as
     /// the window holds them, leaving a photo that has a place already unless `replace`, and going
     /// on past a photo it cannot write. Answers what it wrote and what failed, written through
-    /// `Library::geotag` here and photo by photo through [`edit_meta`](Self::edit_meta) elsewhere.
+    /// `Library::geotag` here and on a host, whose places cross in one call, and photo by photo
+    /// through `edit_meta` over WebDAV, whose sidecars each take a request of their own.
     pub fn geotag(
         &self,
         planned: &[(String, Option<Gps>)],
         held: &[Photo],
         replace: bool,
-    ) -> (Vec<String>, Vec<(String, colibri_api::Error)>) {
-        if let Source::Local(library) = self {
-            let (written, failed) = library.geotag(planned, replace);
-            let failed = failed.into_iter().map(|(rel, e)| (rel, e.into()));
-            return (written, failed.collect());
-        }
+    ) -> Result<Geotagged> {
+        let dav = match self {
+            Source::Local(library) => {
+                let (written, failed) = library.geotag(planned, replace);
+                let failed = failed.into_iter().map(|(rel, e)| (rel, e.into()));
+                return Ok((written, failed.collect()));
+            }
+            Source::Ssh { library, .. } => return library.geotag(planned, replace),
+            Source::Dav(library) => library,
+        };
         let (mut written, mut failed) = (Vec::new(), Vec::new());
-        // ponytail: a round trip a photo, where a `geotag` method on the server would take one.
         for ((rel, gps), photo) in planned.iter().zip(held) {
             let Some(gps) = gps.filter(|_| replace || photo.exif.gps.is_none()) else {
                 continue;
@@ -264,12 +269,12 @@ impl Source {
                 gps: Some(gps),
                 ..photo.meta.clone()
             };
-            match self.edit_meta(rel, &photo.meta, &placed) {
+            match dav.edit_meta(rel, &photo.meta, &placed) {
                 Ok(_) => written.push(rel.clone()),
                 Err(e) => failed.push((rel.clone(), e)),
             }
         }
-        (written, failed)
+        Ok((written, failed))
     }
 
     /// Plan renaming the photos at `rels` by `template` in their folders, on the host for a

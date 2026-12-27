@@ -543,10 +543,10 @@ async fn rename(window: &Rc<Window>, drill: &str, root: &Path) {
 }
 
 /// Geotag the Family folder's photos from a GPX written beside the library, which covers the first
-/// half of them, through the Geotag dialog, written through `edit_meta` photo by photo, and print
-/// `bench <drill> placed=<n> <rel> lat=<..> lon=<..>` once the first photo's sidecar holds its
-/// place. Then run the toast's Undo and print `bench <drill> undone <rel> place=none` once the
-/// place is gone from it again.
+/// half of them, through the Geotag dialog, written in one call on a host and photo by photo over
+/// WebDAV, and print `bench <drill> placed=<n> <rel> lat=<..> lon=<..>` once the first photo's
+/// sidecar holds its place. Then run the toast's Undo and print `bench <drill> undone <rel>
+/// place=none` once the place is gone from it again.
 async fn geotag(window: &Rc<Window>, drill: &str, root: &Path) {
     use super::places::{FAMILY, last_geotagged, shown_in, track};
     let win = window.window.downgrade();

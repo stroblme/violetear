@@ -633,10 +633,13 @@ impl Geotag {
             geotag.dialog.set_can_close(true);
             geotag.dialog.close();
             match written {
-                Some((written, failed)) if written.is_empty() && !failed.is_empty() => {
+                Some(Ok((written, failed))) if written.is_empty() && !failed.is_empty() => {
                     window.toast(&format!("Cannot geotag the photos: {}", failed[0].1));
                 }
-                Some((written, failed)) => geotag.placed(&window, &planned.plan, &written, &failed),
+                Some(Err(e)) => window.toast(&format!("Cannot geotag the photos: {e}")),
+                Some(Ok((written, failed))) => {
+                    geotag.placed(&window, &planned.plan, &written, &failed)
+                }
                 None => window.toast("Cannot geotag the photos: its writer stopped"),
             }
         });
