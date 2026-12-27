@@ -194,12 +194,16 @@ install: dist
 	install -Dm644 crates/core/fonts/LICENSE $(DESTDIR)$(DATADIR)/licenses/colibri/LICENSE.DejaVu
 	@# Best effort: `make server` needs a musl toolchain, and everything but a library on another
 	@# machine works without it. $(LIBDIR)/colibri is `../lib/colibri` seen from the binary in
-	@# $(BINDIR), one of the places `ssh::server_places` looks, and each server's archive and sums
-	@# go beside it.
-	-@for arch in $(SERVER_ARCHES); do for suffix in "" .xz .xz.sha256; do \
-		test ! -f $(call SERVER_BIN,$$arch)$$suffix || install -Dm644 \
+	@# $(BINDIR), one of the places `ssh::server_places` looks. Each server goes in as its archive
+	@# alone, which the app unpacks for a host without xz. A binary an older install left beside it
+	@# would name the build instead, so it goes.
+	-@for arch in $(SERVER_ARCHES); do \
+		test -f $(call SERVER_BIN,$$arch).xz.sha256 || continue; \
+		rm -f $(DESTDIR)$(LIBDIR)/colibri/colibri-cli-$$arch; \
+		for suffix in .xz .xz.sha256; do install -Dm644 \
 			$(call SERVER_BIN,$$arch)$$suffix $(DESTDIR)$(LIBDIR)/colibri/colibri-cli-$$arch$$suffix; \
-	done; done; true
+		done; \
+	done; true
 	@# Best effort: without these the launcher and icon can take a re-login to appear. Never into
 	@# a DESTDIR, whose caches would end up in a package and clash with the system's own.
 ifndef DESTDIR

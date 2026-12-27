@@ -50,7 +50,7 @@ mkdir "$stage/src" "$stage/out"
 git archive HEAD | tar -x -C "$stage/src"
 for arch in x86_64 aarch64; do
     server=${CARGO_TARGET_DIR:-target}/$arch-unknown-linux-musl/server/colibri-cli
-    install -Dt "$stage/src/target/$arch-unknown-linux-musl/server" "$server" "$server.xz" "$server.xz.sha256"
+    install -Dt "$stage/src/target/$arch-unknown-linux-musl/server" "$server.xz" "$server.xz.sha256"
 done
 
 # Root builds in the container's own copy and hands over only the packages, as files of whoever

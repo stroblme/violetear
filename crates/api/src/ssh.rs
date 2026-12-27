@@ -6,7 +6,8 @@
 //! machine uploaded to its cache by content hash where it is missing. Every one-shot command then
 //! runs in BatchMode over that master, so none of them waits on a prompt nobody sees.
 
-use std::io::{Read, Write};
+use std::borrow::Cow;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
@@ -326,28 +327,75 @@ struct Server {
 struct Build {
     /// As `uname -m` names it, one of [`SERVER_ARCHES`].
     arch: &'static str,
-    /// The binary as it was hashed, which is what an upload sends unpacked.
-    bytes: Vec<u8>,
-    /// Where it was read, beside which `make server` leaves its XZ archive and the sums that bind
-    /// the archive to it.
+    /// The SHA-256 of the binary.
+    hash: String,
+    size: usize,
+    /// The binary as it was hashed, `None` in a package, which holds its XZ archive alone.
+    bytes: Option<Vec<u8>>,
+    /// Where the binary lies or would, beside which `make server` leaves its XZ archive and the
+    /// sums that bind the archive to it.
     path: PathBuf,
 }
 
+/// The sums `make server` writes beside the server at `path`, the SHA-256 of the binary, that of
+/// its archive and the binary's length.
+fn sums(path: &Path) -> Option<(String, String, usize)> {
+    let sums = std::fs::read_to_string(path.with_extension("xz.sha256")).ok()?;
+    let [raw, packed, size] = sums.lines().collect::<Vec<_>>()[..] else {
+        return None;
+    };
+    Some((raw.to_string(), packed.to_string(), size.parse().ok()?))
+}
+
 impl Build {
+    /// The server for `arch` at `path`, the binary where there is one and otherwise the archive
+    /// beside its place.
+    fn at(arch: &'static str, path: PathBuf) -> Result<Build> {
+        let (hash, size, bytes) = match std::fs::read(&path) {
+            Ok(bytes) => (sha256(&bytes), bytes.len(), Some(bytes)),
+            Err(e) => {
+                let (raw, _, size) = (sums(&path).filter(|_| e.kind() == ErrorKind::NotFound))
+                    .ok_or_else(|| Error::Remote(format!("{}: {e}", path.display())))?;
+                (raw, size, None)
+            }
+        };
+        Ok(Build {
+            arch,
+            hash,
+            size,
+            bytes,
+            path,
+        })
+    }
+
     /// The XZ archive of the binary, where the sums beside it name both the binary and the
     /// archive, each by its SHA-256, and the binary's length. A rebuild or a cut `make server` can
     /// leave an archive of another build beside the binary, which would otherwise go out under
     /// this build's hash.
     fn archive(&self) -> Option<Vec<u8>> {
-        let sums = std::fs::read_to_string(self.path.with_extension("xz.sha256")).ok()?;
-        let [raw, packed, size] = sums.lines().collect::<Vec<_>>()[..] else {
-            return None;
-        };
-        if raw != sha256(&self.bytes) || size.parse() != Ok(self.bytes.len()) {
+        let (raw, packed, size) = sums(&self.path)?;
+        if raw != self.hash || size != self.size {
             return None;
         }
         let archive = std::fs::read(self.path.with_extension("xz")).ok()?;
         (sha256(&archive) == packed).then_some(archive)
+    }
+
+    /// The binary itself, for a host without `xz`, unpacked here where only its archive is.
+    fn binary(&self) -> Result<Cow<'_, [u8]>> {
+        if let Some(bytes) = &self.bytes {
+            return Ok(Cow::Borrowed(bytes));
+        }
+        let path = self.path.with_extension("xz");
+        let failed = |why: String| Error::Remote(format!("{}: {why}", path.display()));
+        let mut bytes = Vec::with_capacity(self.size);
+        std::fs::File::open(&path)
+            .and_then(|file| xz4rust::XzReader::new(file).read_to_end(&mut bytes))
+            .map_err(|e| failed(e.to_string()))?;
+        if sha256(&bytes) != self.hash {
+            return Err(failed("not the server it was packed from".to_string()));
+        }
+        Ok(Cow::Owned(bytes))
     }
 }
 
@@ -365,19 +413,17 @@ impl Server {
     fn find() -> Result<Server> {
         let mut builds = Vec::new();
         for arch in SERVER_ARCHES {
-            let Some(path) = server_places(arch).into_iter().find(|p| p.is_file()) else {
-                continue;
-            };
-            let bytes = std::fs::read(&path)
-                .map_err(|e| Error::Remote(format!("{}: {e}", path.display())))?;
-            builds.push(Build { arch, bytes, path });
+            let here = |p: &PathBuf| p.is_file() || p.with_extension("xz.sha256").is_file();
+            if let Some(path) = server_places(arch).into_iter().find(here) {
+                builds.push(Build::at(arch, path)?);
+            }
         }
         if builds.is_empty() {
             return Err(Error::Remote(
                 "there is no server to upload, so run `make server` first".to_string(),
             ));
         }
-        let hashes: Vec<String> = builds.iter().map(|b| hash_of(&b.bytes)).collect();
+        let hashes: Vec<&str> = builds.iter().map(|b| b.hash.as_str()).collect();
         Ok(Server {
             hash: hash_of(hashes.join(" ").as_bytes()),
             builds,
@@ -535,7 +581,7 @@ fn installed<'s>(
         ));
     };
     let build = server.for_host(&url.host, system)?;
-    Ok((size != build.bytes.len()).then_some((build, lines.next() == Some("xz"))))
+    Ok((size != build.size).then_some((build, lines.next() == Some("xz"))))
 }
 
 /// Put `build` on the host under the name `hash`, as its XZ archive where the host has `xz` to
@@ -550,10 +596,11 @@ fn upload(
 ) -> Result<()> {
     let mb = |bytes: usize| format!("{:.1}", bytes as f64 / (1024.0 * 1024.0));
     let archive = xz.then(|| build.archive()).flatten();
-    let bytes = archive.as_deref().unwrap_or(&build.bytes);
+    let packed = archive.is_some();
+    let bytes = archive.map_or_else(|| build.binary(), |a| Ok(Cow::Owned(a)))?;
     let total = bytes.len();
-    let size = build.bytes.len() as u64;
-    let argv = run(url, ctl, &install_server_cmd(hash, size, archive.is_some()));
+    let install = install_server_cmd(hash, build.size as u64, packed);
+    let argv = run(url, ctl, &install);
     let mut done = 0;
     send(&argv, &mut &bytes[..], &mut |n| {
         done += n as usize;
@@ -583,7 +630,7 @@ pub(crate) fn send(
         .map_err(no_ssh)?;
     // Dropped at the end of the block, which closes the pipe, so the host's `cat` ends there.
     let written = (|| {
-        let mut stdin = child.stdin.take().ok_or(std::io::ErrorKind::BrokenPipe)?;
+        let mut stdin = child.stdin.take().ok_or(ErrorKind::BrokenPipe)?;
         let mut chunk = Vec::new();
         loop {
             chunk.clear();
@@ -692,7 +739,9 @@ mod tests {
             hash: "0123456789abcdef".to_string(),
             builds: vec![Build {
                 arch: "x86_64",
-                bytes: Vec::new(),
+                hash: String::new(),
+                size: 0,
+                bytes: None,
                 path: PathBuf::new(),
             }],
         };
@@ -785,11 +834,7 @@ mod tests {
         let path = dir.path().join("colibri-cli");
         let build = |bytes: &[u8]| {
             std::fs::write(&path, bytes).unwrap();
-            Build {
-                arch: "x86_64",
-                bytes: bytes.to_vec(),
-                path: path.clone(),
-            }
+            Build::at("x86_64", path.clone()).unwrap()
         };
         let old = build(&[1; 1000]);
         assert_eq!(old.archive(), None);
@@ -800,9 +845,18 @@ mod tests {
             .unwrap()
             .stdout;
         std::fs::write(path.with_extension("xz"), &packed).unwrap();
-        let sums = format!("{}\n{}\n1000\n", sha256(&old.bytes), sha256(&packed));
+        let sums = format!("{}\n{}\n1000\n", sha256(&[1; 1000]), sha256(&packed));
         std::fs::write(path.with_extension("xz.sha256"), sums).unwrap();
-        assert_eq!(old.archive(), Some(packed));
+        assert_eq!(old.archive().as_ref(), Some(&packed));
         assert_eq!(build(&[2; 1000]).archive(), None);
+
+        // A package holds the archive alone, which gives the binary back for a host without `xz`
+        // unless it is damaged.
+        std::fs::remove_file(&path).unwrap();
+        let package = Build::at("x86_64", path.clone()).unwrap();
+        assert_eq!(package.archive().as_ref(), Some(&packed));
+        assert_eq!(package.binary().unwrap()[..], [1; 1000]);
+        std::fs::write(path.with_extension("xz"), &packed[..packed.len() / 2]).unwrap();
+        assert!(package.archive().is_none() && package.binary().is_err());
     }
 }

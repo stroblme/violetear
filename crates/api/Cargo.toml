@@ -23,6 +23,9 @@ blake3 = "1"
 # Checks that the server's XZ archive is the one `make server` packed from the binary beside it,
 # by the SHA-256 sums written with it, as accent does.
 sha2 = "0.11"
+# Unpacks that archive for a host without `xz`, as a package holds no binary beside it. Pure Rust,
+# the decoder alone, with the CRC64 `xz` writes.
+xz4rust = { version = "0.2", default-features = false, features = ["std", "crc64"] }
 # The temp file a fetched copy is written to before it is renamed into the cache.
 tempfile.workspace = true
 # Reads the stream a batch of thumbnails comes in from the host's `tar`, which frames each file
