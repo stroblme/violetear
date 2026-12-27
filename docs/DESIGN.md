@@ -422,6 +422,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The towns are a quiet fill a little further from the water's colour than the land, under the water, the borders and the names, and the rivers are thin lines of the water's colour.
   The renderer is told its tiles are 256 pixels, a raster tile's size the clusters and zoom levels are reckoned in, where its own is 512.
   As it reads the style it makes `~/.cache/shumate` with an empty tile database for the downloader it builds from the style's address, which colibri's data source then replaces, and libshumate offers no way around that.
+  It draws on threads of its own that nothing waits for as the app quits, and one that still draws while the process cleans up crashes it, so colibri ends its process at once after the app has shut down.
   libshumate 1.6 can leave the tiles of a jump unasked until the view moves again (fixed in 1.7.1), so a fit or Show on Map tells the view it changed once more a quarter of a second later.
   Natural Earth is in the public domain and asks for no credit, and the map's corner and the About dialog say "Made with Natural Earth" all the same.
   The drills draw the same world, and the map drill fails unless the fitted view's tiles are asked of the bundled source, which answers at once, so libshumate 1.7's `map-loaded` may come before the drill could hear it.
@@ -504,6 +505,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   At startup the shells written down for a library no longer among the recent ones are ended where no terminal shows them and forgotten, while a shell this state directory did not write down is left alone, and so is every shell while the config does not parse or lists no recent library.
 - **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
+  A drill sends its keys and clicks through the X server once the app has drawn what came before, and goes on once the window has handled them and drawn what they changed, so that a busy host slows it and does not fail it.
+  A key held down leaves that wait no turn on a busy host, so it ends after five seconds at the latest.
+  A wait of a drill's own is for the state it needs, and for a time only where the time is what it measures.
+  What the app shows only for a moment is heard by its signal, as the wait after an input may outlast it.
+  A drill that fails says why on a line of its own and what held each window's keyboard, and one that waits too long names the line of its source where it last began to wait.
   A web address the app opens there, as a Nextcloud sign-in does, is only noted in `$HEADLESS_DIR/opened`, since with no portal GIO would start the user's own browser on their profile.
   A drill that opens a terminal ends its holder with `fuser -k` on the holder's lock in `$COLIBRI_HOLD_DIR`.
 - **Tethering** (`crates/camera`) talks to a Sony Alpha through colibri's own PTP in Rust over `nusb`, with libgphoto2's Sony code as the reference, ported with its copyright lines (user decisions 2026-12-17).
