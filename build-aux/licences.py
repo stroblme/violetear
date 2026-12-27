@@ -35,7 +35,7 @@ GTK = {
     "Apache20": "Apache-2.0",
 }
 CUSTOM = {"LensFun Lens Database": "CC-BY-SA-3.0", "SigLIP 2": "Apache-2.0"}
-# The shared credits of what the desktop alone has.
+# The shared credits the phone gives in a row of its own below.
 DESKTOP = {"Map"}
 # The project behind each Maven group, Apache-2.0 by the POMs of them all. JNA's own is a choice.
 ANDROID = {
@@ -175,6 +175,7 @@ def main(out, artifacts):
     rows += [
         ("", "DejaVu Sans Bold", "Bitstream-Vera", "https://dejavu-fonts.github.io", "", [read(fonts)]),
         ("", "Material Icons", "Apache-2.0", "https://fonts.google.com/icons", "© Google", []),
+        ("", "Natural Earth", "Public domain", "https://www.naturalearthdata.com/", "Made with Natural Earth, whose map data is in the public domain.", []),
         ("", "SQLite", "Public domain", "https://sqlite.org/copyright.html", "The author disclaims copyright to this source code.", []),
     ]
     rows += [("Android libraries", name, "Apache-2.0", home, "", texts) for (name, home), texts in android.items()]
