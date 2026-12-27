@@ -786,10 +786,14 @@ fn tabs_at(window: &Window, pane: usize) -> Option<Vec<(f32, f32)>> {
     Some(tabs)
 }
 
+/// How long a tab dragged has to land where it is let go, the drag and all.
+const DROP: Duration = Duration::from_secs(20);
+
 /// The XTEST steps of a drag from `from` to `to`, out past the drag threshold first and then in
 /// ten steps, slow enough for GTK to begin the drag, after accent's drills. The pointer comes from
 /// the sidebar, as a bar a drop just landed on begins no drag before the pointer has left it, and
 /// moves once more at the end, as a drag begun by the step out of the bar has no target before.
+/// Each line waits for the app, as a button let go before it has begun the drag drops nothing.
 fn drag((x, y): (f32, f32), (tx, ty): (f32, f32)) -> String {
     let out = x + 30.0;
     let steps: String = (1..=10)
@@ -803,10 +807,11 @@ fn drag((x, y): (f32, f32), (tx, ty): (f32, f32)) -> String {
         })
         .collect();
     format!(
-        "move 150 700; sleep 0.3; move {x} {y}; sleep 0.3; down; sleep 0.1; move {} {y}; \
-         sleep 0.05; move {} {y}; \
-         sleep 0.05; move {out} {y}; sleep 0.1; {steps}sleep 0.2; move {} {ty}; sleep 0.2; up; \
-         sleep 0.8",
+        "move 150 700; sleep 0.3; move {x} {y}; sleep 0.3; down; sleep 0.1
+         move {} {y}; sleep 0.05; move {} {y}; sleep 0.05; move {out} {y}; sleep 0.1
+         {steps}sleep 0.2
+         move {} {ty}; sleep 0.2
+         up; sleep 0.8",
         x + 10.0,
         x + 20.0,
         tx - 2.0
@@ -855,6 +860,7 @@ pub fn panes(window: &Rc<Window>) {
     };
     let shots = shots();
     let mut left = String::new();
+    let mut dragged = Instant::now();
     poll(window, move |window| {
         keep_chrome(window);
         if step == 0 && ready(window, 2, "panes").is_none() {
@@ -999,10 +1005,14 @@ pub fn panes(window: &Rc<Window>) {
                 let Some((x0, y0)) = last_tab(window, 0) else {
                     return false;
                 };
+                dragged = Instant::now();
                 press(drag((x0, y0), (x1, y1)), &pressed);
             }
             9 if pressed.get() => {
                 let second = window.splits.borrow().get(1).map_or(0, |p| p.pages().len());
+                if second != 2 && dragged.elapsed() < DROP {
+                    return false;
+                }
                 println!("bench panes dragged into=middle panes={panes} second={second}");
                 if panes != 2 || second != 2 {
                     fail(
@@ -1018,10 +1028,14 @@ pub fn panes(window: &Rc<Window>) {
                 let (Some((x0, y0)), Some((x1, y1))) = (last_tab(window, 1), end) else {
                     fail("panes", "the panes show no tabs");
                 };
+                dragged = Instant::now();
                 press(drag((x0, y0), (x1, y1)), &pressed);
             }
             10 if pressed.get() => {
                 let second = window.splits.borrow().get(1).map_or(0, |p| p.pages().len());
+                if second != 1 && dragged.elapsed() < DROP {
+                    return false;
+                }
                 println!("bench panes dragged into=bar panes={panes} second={second}");
                 if panes != 2 || second != 1 {
                     fail(
