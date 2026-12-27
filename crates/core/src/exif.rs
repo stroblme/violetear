@@ -330,9 +330,9 @@ pub(crate) fn without_maker_note(tiff: Vec<u8>) -> Option<Vec<u8>> {
 
 /// Raw EXIF that says what a save of `width` × `height` pixels in the EXIF's `color_space` holds:
 /// its `ImageWidth`, `ImageLength`, `PixelXDimension`, `PixelYDimension` and `ColorSpace` set where
-/// it has them, and its IFD1 thumbnail, which shows the photo before its edits, crop and watermark,
-/// gone with its bytes. `None` for EXIF whose directories do not read, which a save then leaves out
-/// whole.
+/// it has them, an index of Adobe RGB beside a `ColorSpace` of sRGB now that of sRGB, and its IFD1
+/// thumbnail, which shows the photo before its edits, crop and watermark, gone with its bytes.
+/// `None` for EXIF whose directories do not read, which a save then leaves out whole.
 pub(crate) fn fitted(tiff: Vec<u8>, width: u32, height: u32, color_space: u32) -> Option<Vec<u8>> {
     let mut tiff = Tiff::new(tiff)?;
     let ifd0 = tiff.u32_at(4)?;
@@ -378,6 +378,17 @@ pub(crate) fn fitted(tiff: Vec<u8>, width: u32, height: u32, color_space: u32) -
                 false => tiff.set::<4>(at + 8, value)?,
             }
         }
+    }
+    // DCF's index of the space too, at the head of the directory the Exif's names.
+    if color_space == 1
+        && let Some(exif) = exif
+        && let Some(index) = (tiff.find(exif, 0xA005))
+            .and_then(|at| tiff.u32_at(at + 8))
+            .and_then(|interop| tiff.find(interop, 1))
+        && let Some(index) = tiff.bytes.get_mut(index + 8..index + 12)
+        && index == b"R03\0"
+    {
+        index.copy_from_slice(b"R98\0");
     }
     Some(tiff.bytes)
 }

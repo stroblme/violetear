@@ -676,6 +676,12 @@ mod tests {
         let saved = decode(&saved).unwrap();
         assert_eq!(saved.icc, decoded.icc);
         assert!((saved.pixels.data[0] - decoded.pixels.data[0]).abs() < 0.01);
+        // The index follows a save in sRGB, and stands beside any other space.
+        let index = |space| {
+            let exif = crate::exif::fitted(dcf(0xFFFF, b"R03\0"), 48, 32, space).unwrap();
+            [b"R03", b"R98"].map(|index| exif.windows(3).any(|w| w == index))
+        };
+        assert_eq!([index(1), index(0xFFFF)], [[false, true], [true, false]]);
     }
 
     #[test]
