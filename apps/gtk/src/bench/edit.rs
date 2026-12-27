@@ -79,14 +79,21 @@ enum Phase {
     Part {
         at: Instant,
     },
-    /// Exposure moved once a frame at 100 %, `moves` so far, `before` parts shown before them.
+    /// Exposure moved once a frame at 100 % since `at`, `moves` so far, `before` parts shown before
+    /// them.
     PartDrag {
+        moves: usize,
+        before: u32,
+        at: Instant,
+    },
+    /// That drag over, waiting for its last part.
+    PartLast {
         moves: usize,
         before: u32,
     },
 }
 
-/// How many moves the drag at 100 % makes.
+/// How many moves the drag at 100 % makes at least.
 const DRAG: usize = 30;
 
 /// What the rename leg adds to the photo's name.
@@ -114,9 +121,9 @@ fn slide(window: &Window, which: usize, n: usize) {
 /// rendered=<n>` once that render shows under its new name, so the edit drill writes into its
 /// library. Last it zooms to 100 % and prints `bench edit part <w>x<h> view <w>x<h> render <ms>
 /// wall <ms>` once the part in view has rendered at full resolution, with its picture at
-/// `<shot>.part.png`, and `bench edit part-drag moves=30 parts=<n>` once exposure has moved on
-/// each of 30 frames and the last part has landed, `n` the parts shown since the first move, two
-/// at least.
+/// `<shot>.part.png`, and `bench edit part-drag moves=<m> parts=<n>` once exposure has moved on
+/// each of `m` frames, 30 at least and until a part has landed, and the last part has landed too,
+/// `n` the parts shown since the first move, two at least.
 pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
     let shot_at = (shot_at != Path::new("1")).then_some(shot_at);
     let phase = RefCell::new(Phase::Opening);
@@ -245,23 +252,33 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                     fail("edit", "the part in view at 100 % is not the view's size");
                 }
                 let before = loupe.parts_shown();
-                *phase = Phase::PartDrag { moves: 0, before };
+                let at = Instant::now();
+                *phase = Phase::PartDrag {
+                    moves: 0,
+                    before,
+                    at,
+                };
             }
-            &Phase::PartDrag { moves, before } => {
+            &Phase::PartDrag { moves, before, at } => {
                 // Clarity's large box first, so each part takes longer than a frame, as a 24 MP
                 // photo's would, and only one shown before the next move could ask its own.
                 if moves == 0 {
                     window.edit.change("clarity", |p| p.detail.clarity = 0.5);
                     window.edit.end_step();
                 }
-                if moves < DRAG {
-                    window.edit.slide("exposure", 0.02 * (moves + 1) as f64);
-                    *phase = Phase::PartDrag {
-                        moves: moves + 1,
-                        before,
-                    };
-                    return false;
-                }
+                window
+                    .edit
+                    .slide("exposure", 0.02 * (moves % 100 + 1) as f64);
+                let moves = moves + 1;
+                // The preview may go first and, on a busy machine, outlast the 30 moves, so they go
+                // on until a part has landed, the last of them asking for one more.
+                let landed = loupe.parts_shown() > before || at.elapsed().as_secs() >= 10;
+                *phase = match moves >= DRAG && landed {
+                    true => Phase::PartLast { moves, before },
+                    false => Phase::PartDrag { moves, before, at },
+                };
+            }
+            &Phase::PartLast { moves, before } => {
                 // Each part newer than the one shown lands while the drag goes on, so once the
                 // last has landed more than it alone were shown.
                 if !loupe.part_settled() {
@@ -269,7 +286,7 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                     return false;
                 }
                 let parts = loupe.parts_shown() - before;
-                println!("bench edit part-drag moves={DRAG} parts={parts}");
+                println!("bench edit part-drag moves={moves} parts={parts}");
                 if parts < 2 {
                     fail(
                         "edit",

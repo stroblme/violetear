@@ -196,9 +196,9 @@
 //!   otherwise. Then it renames the photo while a render of it is on its way and prints `bench
 //!   edit renamed rendered=<n>` once that render shows under the new name, and last it zooms to
 //!   100 % and prints `bench edit part <w>x<h> view <w>x<h> render <ms> wall <ms>` once the part
-//!   in view has rendered at full resolution, the view's size, and `bench edit part-drag moves=30
-//!   parts=<n>` once exposure moved on each of 30 frames and the last part landed, with parts
-//!   shown meanwhile, and fails otherwise.
+//!   in view has rendered at full resolution, the view's size, and `bench edit part-drag moves=<m>
+//!   parts=<n>` once exposure moved on each of `m` frames, 30 at least, and the last part landed,
+//!   with parts shown meanwhile, and fails otherwise.
 //! - `COLIBRI_BENCH_EXPORT=1` with a folder inside `/tmp`: edits that photo with an exposure and
 //!   a crop, saves it as a JPEG into `export/` beside the library through Save As's own save,
 //!   then over the original through Overwrite's, and prints `bench export <file> <w>x<h> <ms>
