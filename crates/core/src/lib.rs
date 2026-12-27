@@ -13,6 +13,7 @@ pub mod export;
 pub mod fs;
 pub mod fuzzy;
 pub mod geotag;
+mod heif;
 pub mod import;
 pub mod index;
 pub mod library;

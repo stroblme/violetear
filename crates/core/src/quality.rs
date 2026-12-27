@@ -92,7 +92,7 @@ pub struct Suspect {
 }
 
 /// The photo at `path` as the analysis pass looks at it, an error for one that does not decode, as a
-/// video or a HEIF does not yet.
+/// video does not.
 pub(crate) fn pixels(path: &Path) -> Result<RgbaImage> {
     Ok(thumb::pixels(path, EDGE)?.rgba)
 }

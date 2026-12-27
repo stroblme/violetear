@@ -36,18 +36,9 @@ fn linear_rec2020() -> ColorProfile {
 pub(crate) fn png_profile(info: &png::Info, icc: Option<Vec<u8>>) -> Option<Vec<u8>> {
     let cicp = (info.coding_independent_code_points)
         .filter(|c| c.matrix_coefficients == 0 && c.is_video_full_range_image)
-        .and_then(|c| {
-            Some(ColorProfile::new_from_cicp(CicpProfile {
-                color_primaries: c.color_primaries.try_into().ok()?,
-                transfer_characteristics: c.transfer_function.try_into().ok()?,
-                matrix_coefficients: MatrixCoefficients::Identity,
-                full_range: true,
-            }))
-        })
-        // One of a transfer moxcms has no curve for, as PQ's or HLG's, is passed over.
-        .filter(ColorProfile::is_matrix_shaper);
-    if let Some(cicp) = cicp {
-        return encoded(&cicp).or(icc);
+        .and_then(|c| cicp_profile(c.color_primaries, c.transfer_function));
+    if cicp.is_some() {
+        return cicp;
     }
     if icc.is_some() || info.srgb.is_some() {
         return icc;
@@ -80,6 +71,80 @@ pub(crate) fn png_profile(info: &png::Info, icc: Option<Vec<u8>>) -> Option<Vec<
         *trc = Some(curve.clone());
     }
     encoded(&profile)
+}
+
+/// A profile of the code points `primaries` and `transfer` (ITU-T H.273), `None` where they name no
+/// space. It keeps them beside its curves, which tells [`hdr`] a PQ or an HLG.
+pub(crate) fn cicp_profile(primaries: u8, transfer: u8) -> Option<Vec<u8>> {
+    let profile = ColorProfile::new_from_cicp(CicpProfile {
+        color_primaries: primaries.try_into().ok()?,
+        transfer_characteristics: transfer.try_into().ok()?,
+        matrix_coefficients: MatrixCoefficients::Identity,
+        full_range: true,
+    });
+    encoded(&profile).filter(|_| profile.is_matrix_shaper())
+}
+
+/// The two curves HDR is stored in (ITU-R BT.2100).
+#[derive(Clone, Copy, PartialEq)]
+enum Hdr {
+    Pq,
+    Hlg,
+}
+
+/// The curve of the HDR profile in `icc` and that profile in linear light, `None` for any other.
+///
+/// moxcms has both curves for a display's peak at 1, where the engine wants its diffuse white and
+/// keeps what is brighter above it, as a RAW's highlights are.
+fn hdr(icc: &[u8]) -> Option<(Hdr, ColorProfile)> {
+    let cicp = ColorProfile::new_from_slice(icc).ok()?.cicp?;
+    let curve = match cicp.transfer_characteristics {
+        TransferCharacteristics::Smpte2084 => Hdr::Pq,
+        TransferCharacteristics::Hlg => Hdr::Hlg,
+        _ => return None,
+    };
+    let light = ColorProfile::new_from_cicp(CicpProfile {
+        transfer_characteristics: TransferCharacteristics::Linear,
+        ..cicp
+    });
+    Some((curve, light))
+}
+
+/// How bright diffuse white is in HDR, in cd/m², 58 % of PQ's signal and 75 % of HLG's (ITU-R
+/// BT.2408).
+const DIFFUSE: f32 = 203.0;
+
+impl Hdr {
+    /// The light `v` stands for, PQ's with diffuse white at 1 and HLG's as the camera saw it, with
+    /// its peak at 1.
+    fn light(self, v: f32) -> f32 {
+        match self {
+            Hdr::Pq => {
+                let v = v.max(0.0).powf(32.0 / 2523.0);
+                let over = (v - 3424.0 / 4096.0).max(0.0);
+                let light = (over / (2413.0 / 128.0 - 2392.0 / 128.0 * v)).powf(8192.0 / 1305.0);
+                light * 10_000.0 / DIFFUSE
+            }
+            Hdr::Hlg if v <= 0.5 => v * v.abs() / 3.0,
+            Hdr::Hlg => (((v - 0.559_910_7) / 0.178_832_77).exp() + 0.284_668_92) / 12.0,
+        }
+    }
+
+    /// Bring linear Rec.2020 `pixels` of [`light`](Self::light) to diffuse white at 1, HLG's
+    /// through the gamma of the display of 1000 cd/m² it is graded on, which works on the luminance
+    /// and so keeps the hue.
+    fn show(self, pixels: &mut [f32]) {
+        if self == Hdr::Pq {
+            return;
+        }
+        for [r, g, b, _] in pixels.as_chunks_mut::<4>().0 {
+            let luminance = 0.2627 * *r + 0.678 * *g + 0.0593 * *b;
+            let by = luminance.max(0.0).powf(0.2) * 1000.0 / DIFFUSE;
+            for v in [r, g, b] {
+                *v *= by;
+            }
+        }
+    }
 }
 
 /// `profile` as moxcms encodes it but as libpng accepts it, its PCS illuminant exactly the D50
@@ -410,17 +475,26 @@ fn linear<T: Copy + Sync>(
     unit: impl Fn(T) -> f32 + Sync,
 ) -> Vec<f32> {
     let rec2020 = linear_rec2020();
-    let transform = from_file(icc, |p| {
-        p.create_transform_f32(layout, &rec2020, Layout::Rgba, options(true))
-    });
+    let into =
+        |p: &ColorProfile| p.create_transform_f32(layout, &rec2020, Layout::Rgba, options(true));
+    let hdr = icc.as_deref().and_then(hdr);
+    let made = hdr.as_ref().and_then(|(_, light)| into(light).ok());
+    let transform = made.unwrap_or_else(|| from_file(icc, into));
     let channels = layout.channels();
     let mut out = vec![0.0; samples.len() / channels * 4];
     out.par_chunks_mut(BAND)
         .zip(samples.par_chunks(BAND / 4 * channels))
         .for_each(|(out, samples)| {
-            let src: Vec<f32> = samples.iter().map(|&v| unit(v)).collect();
+            let mut src: Vec<f32> = samples.iter().map(|&v| unit(v)).collect();
+            if let Some((curve, _)) = &hdr {
+                let colours = src.chunks_exact_mut(channels).flat_map(|px| &mut px[..3]);
+                colours.for_each(|v| *v = curve.light(*v));
+            }
             // Bands are whole pixels, the only thing a transform checks.
             transform.transform(&src, out).expect("whole pixels");
+            if let Some((curve, _)) = &hdr {
+                curve.show(out);
+            }
         });
     out
 }

@@ -1,9 +1,9 @@
 //! A photo's embedded EXIF: capture time, camera, lens, exposure, GPS and orientation.
 //!
 //! `kamadak-exif` reads it from JPEG, TIFF and the TIFF-based raws, PNG, WebP and HEIF, and
-//! `rawler` from a RAW it cannot read, as a CR3, a RAF, an ORF or an RW2. A video says the same of
-//! itself in its boxes (`video`). A file none of them reads, a placeholder among them, has no EXIF,
-//! which is no error.
+//! `rawler` from a RAW it cannot read, as a CR3, a RAF, an ORF or
+//! an RW2. A video says the same of itself in its boxes (`video`). A file none of them reads, a
+//! placeholder among them, has no EXIF, which is no error.
 
 mod dimensions;
 
@@ -89,10 +89,17 @@ pub fn read_head(head: &[u8]) -> (Exif, bool) {
     (out, cut)
 }
 
-/// Give `exif` the size the header of `file` declares wherever it says none itself, and a HEIF's
-/// and an AVIF's always, which the file turns upright and not its EXIF (ISO/IEC 23008-12).
+/// The size the HEIF or the AVIF in `file` declares, upright as it turns itself,
+/// `None` for any other file.
+pub(crate) fn turned(file: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
+    dimensions::heif(file)
+}
+
+/// Give `exif` the size the header of `file` declares wherever it says none itself, and a HEIF's,
+/// an AVIF's always, which the file turns upright and not its EXIF (ISO/IEC
+/// 23008-12).
 fn size(exif: &mut Exif, file: &mut (impl Read + Seek)) {
-    if let Some((width, height)) = dimensions::heif(file) {
+    if let Some((width, height)) = turned(file) {
         (exif.width, exif.height, exif.orientation) = (width, height, 1);
     } else if exif.width == 0 || exif.height == 0 {
         (exif.width, exif.height) = dimensions::read(file).unwrap_or_default();
@@ -119,6 +126,13 @@ pub(crate) fn subject_distance(tiff: Vec<u8>) -> Option<f32> {
     let exif = in_part(reader().read_raw(tiff)).ok()?;
     let metres = *reals(&exif, Tag::SubjectDistance)?.first()? as f32;
     (metres > 0.0).then_some(metres)
+}
+
+/// The maker raw EXIF, a TIFF structure, names, empty where it names none.
+#[cfg(feature = "hevc")]
+pub(crate) fn make(tiff: Vec<u8>) -> String {
+    let exif = in_part(reader().read_raw(tiff));
+    (exif.ok().and_then(|exif| text(&exif, Tag::Make))).unwrap_or_default()
 }
 
 /// Whether raw EXIF, a TIFF structure, says its photo is in Adobe RGB, which has no `ColorSpace`

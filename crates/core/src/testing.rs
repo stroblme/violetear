@@ -441,6 +441,46 @@ pub fn orf(taken: &str) -> Vec<u8> {
     out
 }
 
+/// The EXIF, a TIFF structure, of a camera by `make` that took its photo at `taken` (`YYYY:MM:DD
+/// HH:MM:SS`) and says to turn it a quarter clockwise.
+pub fn camera(make: &str, taken: &str) -> Vec<u8> {
+    let mut out = b"II*\0\x08\0\0\0".to_vec();
+    let said = |exif| vec![ascii(0x010F, make), short(0x0112, &[6]), long(0x8769, exif)];
+    ifd(&mut out, said(0));
+    let exif = out.len() as u32;
+    out.truncate(8);
+    ifd(&mut out, said(exif));
+    ifd(&mut out, vec![ascii(0x9003, taken)]);
+    out
+}
+
+/// `bytes` with the byte `at` behind the start of each `found` in it set to `to`, one at least.
+#[cfg(test)]
+pub(crate) fn replaced(bytes: &[u8], found: &[u8], at: usize, to: u8) -> Vec<u8> {
+    let mut out = bytes.to_vec();
+    let starts = (0..bytes.len()).filter(|&start| bytes[start..].starts_with(found));
+    assert!(starts.map(|start| out[start + at] = to).count() > 0);
+    out
+}
+
+/// Have `read` read `whole` cut short at a few places and scribbled over at more, which it has to
+/// come back from.
+#[cfg(test)]
+pub(crate) fn damaged(whole: &[u8], mut read: impl FnMut(&[u8])) {
+    (0..16).for_each(|n| read(&whole[..whole.len() * n / 16]));
+    let mut next = 1u32;
+    for _ in 0..200 {
+        let mut bytes = whole.to_vec();
+        for _ in 0..4 {
+            // A linear congruential generator, so each run scribbles alike.
+            next = next.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let at = (next >> 8) as usize % bytes.len();
+            bytes[at] = next as u8;
+        }
+        read(&bytes);
+    }
+}
+
 /// A HEIF, or an AVIF where `brand` says so, without a picture in it, whose primary item is
 /// 4032 × 3024 and shown as the two boxes of `shown` say in turn, beside a thumbnail that is not.
 pub fn heif(brand: &[u8; 4], shown: [&[u8]; 2]) -> Vec<u8> {

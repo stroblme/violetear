@@ -114,7 +114,7 @@ server:
 	@# name the new archive.
 	@for arch in $(SERVER_ARCHES); do \
 		bin=$(call SERVER_BIN,$$arch); \
-		$(CARGO) zigbuild -p colibri-cli --no-default-features --profile server \
+		$(CARGO) zigbuild -p colibri-cli --no-default-features --features hevc --profile server \
 			--target "$$arch-unknown-linux-musl" && \
 		xz -6 -c "$$bin" > "$$bin.xz.part" && mv -f "$$bin.xz.part" "$$bin.xz" && \
 		{ sha256sum < "$$bin"; sha256sum < "$$bin.xz"; wc -c < "$$bin"; } | sed 's/ .*//' \
@@ -326,10 +326,12 @@ fmt-check:
 
 ## clippy: lint everything, warnings are errors
 #
-# The desktop app twice: without its drills, as it ships, and with them.
+# The desktop app twice: without its drills, as it ships, and with them. The core once more as a
+# package without HEVC has it.
 clippy:
 	$(CARGO) clippy --workspace --all-targets --locked -- -D warnings
 	$(CARGO) clippy -p colibri --all-targets --locked --features bench -- -D warnings
+	$(CARGO) clippy -p colibri-core --all-targets --locked --no-default-features -- -D warnings
 
 ## check: the pre-flight gate
 check: fmt-check clippy test drills

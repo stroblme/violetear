@@ -21,7 +21,7 @@ use crate::decode::{self, Decoded, Rgba32F, Source};
 use crate::develop::{self, Params, Pipeline};
 use crate::export::available_memory;
 use crate::photo::Kind;
-use crate::{Error, Result, color, raw};
+use crate::{Error, Result, color, heif, raw};
 
 /// The spec's sizes, each a folder of thumbnails no longer than it either way.
 const SIZES: [(&str, u32); 4] = [
@@ -123,7 +123,7 @@ pub fn failed(root: &Path, path: &Path) -> bool {
 /// Where colibri notes its failures under the cache's root, as the spec has each app note its own.
 /// Raise the last number where a decoder comes to read files it could not, which are tried again
 /// then.
-const FAILED: &str = concat!("fail/colibri-", env!("CARGO_PKG_VERSION"), "-2");
+const FAILED: &str = concat!("fail/colibri-", env!("CARGO_PKG_VERSION"), "-3");
 
 /// Note at `failed` that the photo `keys` name has no thumbnail, in an empty PNG holding them as
 /// the spec's failures do. A note that cannot be written only means the photo is tried again.
@@ -365,13 +365,27 @@ pub struct Picture {
 /// `path` upright in sRGB no longer than `edge` either way, as a thumbnail holds it, shrunk in
 /// the file's own colours before they are converted.
 ///
-/// A RAW is its largest embedded picture, which stands in for its development in the loupe too.
-/// One that holds none rawler reads, as an ORF, or one too small for `edge` is developed at half
-/// its size in its place, or whole for an `edge` of `u32::MAX`, and rendered as the loupe renders
-/// an untouched RAW.
+/// A HEIF is the largest preview filed in it where that is no smaller than `edge`, which takes a
+/// tenth of the time the photo does. A RAW is its largest embedded picture, which stands in for its
+/// development in the loupe too. One that holds none rawler reads, as an ORF, or one too small for
+/// `edge` is developed at half its size in its place, or whole for an `edge` of `u32::MAX`, and
+/// rendered as the loupe renders an untouched RAW.
 pub fn pixels(path: &Path, edge: u32) -> Result<Picture> {
     if Kind::of(path) != Some(Kind::Raw) {
-        return of(decode::read(path)?, edge);
+        // On one thread, as a batch has other photos for the others.
+        let read = || decode::read_on(path, 1);
+        let size = || crate::exif::turned(&mut std::fs::File::open(path).ok()?);
+        let source = match heif::preview(path, edge, 1) {
+            Some(preview) => preview,
+            None => match size() {
+                Some((w, h)) => {
+                    let peak = (u64::from(w) * u64::from(h)).saturating_mul(PIXEL);
+                    in_turn(peak.min(decode::MAX_ALLOC), read)?
+                }
+                None => read()?,
+            },
+        };
+        return of(source, edge);
     }
     let shown = match raw::preview(path) {
         Ok(Some(source)) => of(source, edge)?,
@@ -441,9 +455,12 @@ fn developed(path: &Path, edge: u32) -> Result<Picture> {
 /// but the smallest.
 const PEAK: u64 = 18;
 
-/// Run `develop`, which takes `bytes` of memory, once the developments running leave it room in a
-/// quarter of the memory available, or alone where none leaves that much, so a grid of RAWs that
-/// hold no picture never holds more of them at once than the machine takes.
+/// The memory a HEIF or an AVIF takes at its peak for each of its pixels, the most measured, where [`WHOLE`] has a JPEG's three bytes.
+const PIXEL: u64 = 13;
+
+/// Run `develop`, which takes `bytes` of memory, once those running leave it room in a quarter
+/// of the memory available, or alone where none leaves that much, so a grid of RAWs that hold no
+/// picture or of large HEIFs never holds more of them at once than the machine takes.
 ///
 /// It runs on a thread of its own, as a thumbnail thread waiting for its rows would take up
 /// another photo meanwhile (`capped`), whose wait here would then keep the first from ending.

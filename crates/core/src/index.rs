@@ -36,9 +36,10 @@ pub use vectors::{Vector, content_path_in, put_hash, put_vector};
 /// reads when a video was filmed, 9 the copyright notice, 10 measures the RAWs that hold no
 /// preview, 11 reads when an MKV, a WebM and an AVI were filmed, names a RAW's camera as its file
 /// does and reads the size of a HEIF, an AVIF and a RAW, 12 keeps when a photo counts as taken and
-/// reads the size a HEIF or an AVIF is cropped to, and 13 reads what a CRW's records say and the
-/// size of a RAW whose photosites are not square.
-const SCHEMA_VERSION: i64 = 13;
+/// reads the size a HEIF or an AVIF is cropped to, 13 reads what a CRW's records say and the size of
+/// a RAW whose photosites are not square, and 14 came with the decoding of HEIF and AVIF,
+/// which the analysis pass had left unmeasured.
+const SCHEMA_VERSION: i64 = 14;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.

@@ -22,6 +22,9 @@ path = "src/bin/uniffi-bindgen.rs"
 required-features = ["cli"]
 
 [features]
+default = ["hevc"]
+# HEVC, for a HEIF (colibri-core's feature of the name).
+hevc = ["colibri-core/hevc"]
 cli = ["uniffi/cli"]
 
 [dependencies]

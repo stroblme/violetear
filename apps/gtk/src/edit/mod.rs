@@ -450,7 +450,7 @@ impl Edit {
         let Some((settings, from)) = self.clipboard.borrow().clone() else {
             return;
         };
-        // Video and HEIF wait for decoders of their own.
+        // A video has no pixels to edit.
         let items: Vec<Item> = (items.iter())
             .filter(|i| colibri_core::decode::decodes(i.rel().as_ref()))
             .cloned()

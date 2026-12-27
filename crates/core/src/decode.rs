@@ -1,9 +1,10 @@
 //! A photo's pixels in linear light, the input of the editing pipeline.
 //!
-//! `image` decodes the rendered formats and hands out the ICC profile and EXIF it finds, the
-//! pixels are turned upright by the EXIF orientation, and [`crate::color`] converts them into
-//! linear Rec.2020.
+//! `image` decodes the rendered formats and hands out the ICC profile and EXIF it finds, as
+//! [`heif`] does of a HEIF and an AVIF. The pixels are turned upright by
+//! the EXIF orientation, and [`crate::color`] converts them into linear Rec.2020.
 
+use std::ffi::OsStr;
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::Path;
@@ -14,7 +15,7 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgba32FImage};
 
 use crate::photo::Kind;
-use crate::{Error, Result, color, raw};
+use crate::{Error, Result, color, heif, raw};
 
 /// Linear Rec.2020 RGBA in f32, four values a pixel, row by row from the top left.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -32,8 +33,8 @@ pub struct Decoded {
     /// The photo's upright size whole, which a decode shrunk for the screen is smaller than.
     pub size: (u32, u32),
     /// The profile the file's pixels are in, its embedded ICC profile, one made of a PNG's cICP or
-    /// gAMA, Adobe RGB's for a JPEG whose EXIF alone names it, or Rec.2020's for CMYK ink converted
-    /// into it, `None` for a file read as sRGB.
+    /// gAMA or of the code points of a HEIF or an AVIF, Adobe RGB's for a JPEG whose EXIF alone
+    /// names it, or Rec.2020's for CMYK ink converted into it, `None` for a file read as sRGB.
     pub icc: Option<Vec<u8>>,
     /// The file's raw EXIF, a TIFF structure, its Orientation reset to upright as the pixels are.
     pub exif: Option<Vec<u8>>,
@@ -50,7 +51,7 @@ impl Decoded {
     }
 }
 
-/// The rendered formats decoded so far, HEIF, AVIF and JPEG XL to come. A RAW is developed.
+/// The rendered formats `image` decodes. A RAW is developed.
 const FORMATS: [ImageFormat; 5] = [
     ImageFormat::Jpeg,
     ImageFormat::Png,
@@ -62,7 +63,7 @@ const FORMATS: [ImageFormat; 5] = [
 /// The most a decoder may allocate, 4 GiB, which a 16-bit RGBA photo of 536 MP takes, more than
 /// any camera's 400 MP pixel-shift composite. `image`'s own 512 MiB refuses a 16-bit RGB TIFF from
 /// 90 MP up, and a TIFF decoder takes as much of it as the photo's pixels need.
-const MAX_ALLOC: u64 = 4 << 30;
+pub(crate) const MAX_ALLOC: u64 = 4 << 30;
 
 /// Decode `path`, upright as its orientation says, into linear light.
 pub fn decode(path: &Path) -> Result<Decoded> {
@@ -117,11 +118,15 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
 }
 
 /// Whether [`decode`] reads a file of `path`'s name, a rendered format it has a decoder for or a
-/// RAW, told by the extension alone so a list of photos is sorted without opening any.
+/// RAW, told by the extension alone so a list of photos is sorted without opening any. A HEIF is
+/// HEVC but for a few, so without that decoder it counts as none.
 pub fn decodes(path: &Path) -> bool {
+    let heif = |ext: &OsStr| (["heic", "heif", "hif"].iter()).any(|e| ext.eq_ignore_ascii_case(e));
+    let jxl = |ext: &OsStr| ext.eq_ignore_ascii_case("jxl");
     match Kind::of(path) {
         Some(Kind::Raw) => true,
-        Some(Kind::Image) => ImageFormat::from_path(path).is_ok_and(|f| FORMATS.contains(&f)),
+        Some(Kind::Image) if path.extension().is_some_and(jxl) => false,
+        Some(Kind::Image) => cfg!(feature = "hevc") || !path.extension().is_some_and(heif),
         _ => false,
     }
 }
@@ -149,7 +154,19 @@ pub(crate) struct Source {
 
 /// Decode `path` as it is stored, the first frame of an animation.
 pub(crate) fn read(path: &Path) -> Result<Source> {
+    read_on(path, 0)
+}
+
+/// [`read`] on at most `threads` threads, or as many as it finds where that is 0, which only the
+/// decoder of HEIF and AVIF works on more than one of.
+pub(crate) fn read_on(path: &Path, threads: usize) -> Result<Source> {
     let opened = |e| Error::io(path.display(), e);
+    let mut head = Vec::new();
+    let file = std::fs::File::open(path).map_err(opened)?;
+    file.take(12).read_to_end(&mut head).map_err(opened)?;
+    if decodes(path) && heif::is(&head) {
+        return heif::read(path, threads);
+    }
     let mut reader = ImageReader::open(path)
         .map_err(opened)?
         .with_guessed_format()
@@ -208,30 +225,30 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
     })
 }
 
-/// The largest preview a camera filed after the JPEG at `path` as it is stored, in the photo's
-/// profile and orientation where it names none of its own, `None` for a photo without one. One of
-/// another shape than the photo or larger than it is none. Only the photo's head and the preview
-/// are read.
+/// The shortest a HEIF's preview may be on its longer side to stand in for its photo in a view, as
+/// a phone files one of 320 pixels where the thumbnail that stands in otherwise has 512.
+const SHORTEST: u32 = 512;
+
+/// The largest preview a camera filed after the JPEG at `path` or in the HEIF there as it is
+/// stored, in the photo's profile and orientation where it names none of its own, `None` for a
+/// photo without one that [`stands_in`] for it. Only a JPEG's head and the preview are read.
 pub(crate) fn preview(path: &Path) -> Option<Source> {
+    if let Some(preview) = heif::preview(path, SHORTEST, 0) {
+        return Some(preview);
+    }
     let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let (head, index) = head(&mut file)?;
     let previews = crate::exif::previews(head[index.clone()].to_vec());
     let (photo, photo_icc, turned) = jpeg_of(head)?;
     let turned = turned.unwrap_or(Orientation::NoTransforms);
-    let (width, height) = upright(photo.dimensions(), turned);
+    let size = upright(photo.dimensions(), turned);
     previews.into_iter().find_map(|(at, len)| {
         file.seek(SeekFrom::Start(index.start as u64 + at)).ok()?;
         let mut jpeg = Vec::new();
         file.by_ref().take(len).read_to_end(&mut jpeg).ok()?;
         let (preview, icc, own) = jpeg_of(jpeg)?;
         let orientation = own.unwrap_or(turned);
-        let (w, h) = upright(preview.dimensions(), orientation);
-        // A camera rounds the shorter side, as 1616 × 1080 of 7008 × 4672.
-        let (a, b) = (
-            u64::from(w) * u64::from(height),
-            u64::from(h) * u64::from(width),
-        );
-        if w > width || a.abs_diff(b) * 100 > b {
+        if !stands_in(upright(preview.dimensions(), orientation), size) {
             return None;
         }
         Some(Source {
@@ -243,6 +260,17 @@ pub(crate) fn preview(path: &Path) -> Option<Source> {
             orientation,
         })
     })
+}
+
+/// Whether a preview of `w` × `h` shows a photo of `width` × `height`, both upright, and not one
+/// cropped otherwise or a larger picture. A camera rounds the shorter side, as 1616 × 1080 of
+/// 7008 × 4672.
+pub(crate) fn stands_in((w, h): (u32, u32), (width, height): (u32, u32)) -> bool {
+    let (a, b) = (
+        u64::from(w) * u64::from(height),
+        u64::from(h) * u64::from(width),
+    );
+    w <= width && a.abs_diff(b) * 100 <= b
 }
 
 /// The JPEG `file` up to its image data, and where in it the index of the pictures filed after it
@@ -455,9 +483,10 @@ mod tests {
         for (name, decoded) in [
             ("a.JPG", true),
             ("a.webp", true),
-            ("a.heic", false),
-            ("a.HIF", false),
-            ("a.avif", false),
+            ("a.heic", cfg!(feature = "hevc")),
+            ("a.HIF", cfg!(feature = "hevc")),
+            ("a.avif", true),
+            ("a.jxl", false),
             ("a.CR3", true),
             ("a.mp4", false),
         ] {

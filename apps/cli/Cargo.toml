@@ -7,8 +7,10 @@ license.workspace = true
 
 [features]
 # Content search's model, which `make server` builds without for its size.
-default = ["content", "mcp"]
+default = ["content", "hevc", "mcp"]
 content = ["colibri-core/content"]
+# HEVC, for a HEIF (colibri-core's feature of the name).
+hevc = ["colibri-core/hevc"]
 # The tools for an AI agent (`mcp`), which `make server` leaves out as well, since a window never asks
 # its host for them.
 mcp = ["dep:rmcp", "dep:tokio", "dep:base64", "dep:jpeg-encoder"]

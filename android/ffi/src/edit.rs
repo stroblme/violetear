@@ -770,16 +770,11 @@ mod tests {
     }
 
     #[test]
-    fn a_raw_a_video_and_a_format_without_a_decoder_are_refused() {
+    fn a_raw_and_a_video_are_refused() {
         let (dir, photo) = photo();
         let dng =
             colibri_core::testing::dng(&std::fs::read(photo).unwrap(), 1, "2026:12:24 10:00:00");
-        let heic = b"\0\0\0\x18ftypheic\0\0\0\0mif1heic";
-        for (name, bytes) in [
-            ("raw.DNG", &dng[..]),
-            ("clip.mp4", b"video"),
-            ("phone.heic", heic),
-        ] {
+        for (name, bytes) in [("raw.DNG", &dng[..]), ("clip.mp4", b"video")] {
             let path = dir.path().join(name);
             std::fs::write(&path, bytes).unwrap();
             let ext = name.split('.').next_back().unwrap().to_uppercase();

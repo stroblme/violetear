@@ -16,7 +16,7 @@ license = "GPL-3.0-or-later"
 repository = "https://github.com/stroblme/colibri"
 
 [workspace.dependencies]
-colibri-core = { path = "crates/core" }
+colibri-core = { path = "crates/core", default-features = false }
 colibri-api = { path = "crates/api" }
 colibri-dav = { path = "crates/dav" }
 colibri-camera = { path = "crates/camera" }

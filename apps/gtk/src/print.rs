@@ -60,8 +60,8 @@ pub fn run(window: &Window, op: &gtk::PrintOperation, action: gtk::PrintOperatio
 }
 
 /// The operation that prints `items`, one a page, filling each page with `fill` or as the last
-/// print did, which says how it went in `done`. RAW, HEIF and video files are left out, and with
-/// nothing left there is none.
+/// print did, which says how it went in `done`. Videos and what does not decode are left out, and
+/// with nothing left there is none.
 pub fn operation(
     window: &Rc<Window>,
     items: &[Item],
@@ -73,7 +73,7 @@ pub fn operation(
     if printable.is_empty() {
         window.toast(match items.is_empty() {
             true => "Select the photos to print first",
-            false => "Cannot print RAW, HEIF or video files yet",
+            false => "Cannot print videos",
         });
         return None;
     }

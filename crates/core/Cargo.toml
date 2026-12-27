@@ -6,6 +6,10 @@ rust-version.workspace = true
 license.workspace = true
 
 [features]
+default = ["hevc"]
+# HEVC, which a HEIF from a phone or a camera is coded in and which patents cover, so a package for
+# a distribution that ships no such decoder leaves it out. AVIF is read without it.
+hevc = ["heifer/heic", "dep:heifer-hevc-dec"]
 # `testing`, the generated library and the event wait that the tests of colibri-api, colibri-dav
 # and colibri-cli share, turned on by their dev-dependencies alone.
 test-support = []
@@ -46,6 +50,12 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 # (`decode`). The copies `image` pulls in.
 zune-jpeg = "0.5"
 zune-core = "0.5"
+# HEIF and AVIF (`heif`), pure Rust without unsafe code. Pinned with the two crates of its own that
+# colibri asks past it, its container's properties and its HEVC stream's parameters, whose
+# interfaces it promises less of, as the project is a few months old.
+heifer = { version = "=1.11.0", default-features = false, features = ["avif"] }
+heifer-isobmff = "=1.11.0"
+heifer-hevc-dec = { version = "=1.11.0", optional = true }
 # Colour conversion, exact in f32 with `extended_range` (`color`). 0.8 shares the copy `image` pulls in.
 moxcms = { version = "0.8", features = ["extended_range"] }
 # Previews and thumbnails shrunk on several threads, straight from a `DynamicImage`.
@@ -88,6 +98,8 @@ tokenizers = { version = "1", default-features = false, features = ["bpe"], opti
 anyhow = "1"
 # The generator's EXIF, written into the JPEGs it encoded.
 little_exif = "0.6"
+# The HEIFs and the AVIFs the tests write, which no build ships.
+heifer = { version = "=1.11.0", default-features = false, features = ["avif-encoder"] }
 
 # Repo tooling, not a library target (see the example's own docs).
 [[example]]
