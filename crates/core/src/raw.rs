@@ -32,7 +32,7 @@ use rawler::imgop::sensor::{Demosaic, SensorType};
 use rawler::imgop::{Dim2, Point, Rect};
 use rawler::lens::LensDescription;
 use rawler::pixarray::PixF32;
-use rawler::rawimage::RawPhotometricInterpretation;
+use rawler::rawimage::{BlackLevel, RawPhotometricInterpretation};
 use rawler::rawsource::RawSource;
 use rawler::tags::{DngTag, ExifTag, TiffCommonTag};
 use rawler::{CFA, RawImage, RawImageData};
@@ -192,6 +192,11 @@ pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
             && let Some(cfa) = mosaic(&file)
         {
             config.cfa = cfa;
+        }
+        if hint == FormatHint::ORF
+            && let Some(black) = olympus_black(&file)
+        {
+            raw.blacklevel = black;
         }
         let meta = metadata(&file, decoder.as_ref()).ok();
         // The metadata's, as the embedded preview is turned by.
@@ -504,6 +509,20 @@ fn mosaic(file: &RawSource) -> Option<CFA> {
     };
     let bayer = colors.len() == 4 && colors.iter().all(|&color| color < 3);
     bayer.then(|| CFA::new_from_tag(&Value::Byte(colors.to_vec())))
+}
+
+/// The black level the ORF in `file` notes, counted in the 12 bits rawler reads it in, for a sensor
+/// of fewer, `None` for any other, which keeps rawler's. An E-10 and an E-20 note 32 of 10 bits,
+/// so 128, where rawler's table says 64 and 0, which left an E-10's hazy.
+fn olympus_black(file: &RawSource) -> Option<BlackLevel> {
+    const LEVELS: u16 = 0x1012;
+    const VALID_BITS: u16 = 0x102C;
+    let notes = notes(file)?;
+    let bits = notes.get_entry(VALID_BITS)?.force_u32(0);
+    let short = 12u32.checked_sub(bits).filter(|&short| short > 0)?;
+    let levels = notes.get_entry(LEVELS)?;
+    let levels = [0, 1, 2, 3].map(|i| levels.force_u32(i) << short);
+    Some(BlackLevel::new(&levels, 2, 2, 1))
 }
 
 /// The matrix from the camera's white-balanced colours to linear Rec.2020, from its D65 colour
