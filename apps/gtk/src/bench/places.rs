@@ -547,6 +547,9 @@ async fn scroll_over(window: &Window, spins: &[gtk::SpinButton]) -> Vec<Scrolled
 async fn narrow(window: &Window, spin: &gtk::SpinButton) {
     let (width, height) = (window.window.width(), window.window.height());
     super::loupe::xtest("move 200 5; resize 360 760; sleep 0.8").await;
+    let (win, why) = (window.window.downgrade(), "the window never narrowed");
+    let narrowed = || (window.window.width() <= 360).then_some(());
+    super::soon(&win, 10, "geotag", why, narrowed).await;
     let page = (spin.ancestor(gtk::ScrolledWindow::static_type()))
         .and_downcast::<gtk::ScrolledWindow>()
         .and_then(|page| Some((page.child()?, page.width())));
