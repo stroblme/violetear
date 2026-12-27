@@ -260,8 +260,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The journal names the machine, its boot and the pid namespace the run had, since only there does `/proc` know its pid (user decision 2026-12-17).
   The ids of the machine and of its boot stand there as blake3 hashes keyed for colibri, since a journal may lie on a server and machine-id(5) has the machine's id kept from any network, so a journal with an older colibri's plain ids counts as another machine's.
   A journal of an earlier boot of this machine is played back at once, while one this `/proc` cannot see, another machine's or one from beside a Flatpak's sandbox, waits until its ctime is a day old, as a walk's leftover temp file does, and a journal from before the machine was kept counts as this machine's.
-  A file whose old name was taken since stays under its new one, so nothing in sight is hidden, and the journal waits for a later open, while one that leads out of the library is never played.
-  A journal whose every file lies under its new name belongs to a run that finished before its journal went, so it goes and nothing moves.
+  A file whose old name was taken since waits under its new one, and the file of that name under its own new one in turn, until a later open finds the old name free, and the log says which file waits for which name.
+  In a swap or a cycle a taken name leaves one name less than there are files, so one of those parked stays hidden until then.
+  A journal that leads out of the library is never played.
+  A journal whose every file lies under its new name belongs to a run that has finished, so it goes and nothing moves.
   A journal that a run of a process still going left behind, since a file could not go back or its link broke off, is played back at the next open in that process too.
   It returns the reverse plan, so an Undo is one more run.
   The plan, the run and the journal reach the files through `rename::Files`, which the disk and a WebDAV server each answer, so both go by the same rules (Nextcloud).
@@ -804,6 +806,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each writing of a journal holds a number of its own, so its etag moves on a server too whose etags are hashes of the content.
   sabre/dav, which Nextcloud builds on, goes by that header for every method, and a server that does not is told by one write that has to be refused, before anything moves, and gets no rename.
   Once an answer is missing nothing more is asked, since what the server did is unknown, and the next walk puts every file back or finds the run finished, and says so as `Event::PutBack`.
+  A journal that waits for a taken name is played back once and then lies there until colibri starts next, or for a day where another machine finds it, so the walks in between move nothing on the server.
   Each walk looks for a journal as it lists the root, waits for a rename of this window and lets go of a listing one crossed.
   The index takes the new names with the etags the photos had, which Nextcloud keeps, so no photo is read again.
   A journal is removed past Nextcloud's trash bin (`X-NC-Skip-Trashbin`), which would keep one of each rename otherwise.

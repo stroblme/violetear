@@ -88,6 +88,8 @@ struct Shared {
     etags: Mutex<Etags>,
     /// After how many more writes the link is gone, and whether the last of them is carried out.
     severed: Mutex<Option<(usize, bool)>>,
+    /// Names another tool takes once so many more writes are carried out.
+    planted: Mutex<Option<(usize, Vec<String>)>>,
     /// Whether it goes by a request's `If`.
     heeds_if: Mutex<bool>,
     /// The kind its previews say they are.
@@ -116,6 +118,7 @@ impl Dav {
             cut: Mutex::default(),
             etags: Mutex::new(Etags::Strong),
             severed: Mutex::default(),
+            planted: Mutex::default(),
             heeds_if: Mutex::new(true),
             previews: Mutex::new("image/jpeg"),
         });
@@ -179,6 +182,13 @@ impl Dav {
         *self.shared.severed.lock().unwrap() = at;
     }
 
+    /// Put a file at each of `rels` once the `n`th write from now is carried out, as another tool
+    /// would.
+    pub fn plant(&self, n: usize, rels: &[&str]) {
+        let rels = rels.iter().map(|rel| rel.to_string()).collect();
+        *self.shared.planted.lock().unwrap() = Some((n, rels));
+    }
+
     /// Go by the `If` of a request from now on, as RFC 4918 has it, or by none.
     pub fn heed_if(&self, heeds: bool) {
         *self.shared.heeds_if.lock().unwrap() = heeds;
@@ -225,8 +235,8 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     shared.requests.lock().unwrap().push(request.clone());
     let slow = *shared.slow.lock().unwrap();
     std::thread::sleep(slow);
+    let writes = matches!(method, "PUT" | "MOVE" | "DELETE");
     if let Some((left, lands)) = shared.severed.lock().unwrap().as_mut() {
-        let writes = matches!(method, "PUT" | "MOVE" | "DELETE");
         *left -= usize::from(writes && *left > 0);
         if *left == 0 {
             // The one it broke off at alone, and nothing after it.
@@ -238,6 +248,17 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     }
 
     let (status, headers, body) = respond(shared, &request, &body);
+    let mut planted = shared.planted.lock().unwrap();
+    if let Some((left, rels)) = planted.as_mut().filter(|_| writes) {
+        *left -= 1;
+        if *left == 0 {
+            for rel in rels {
+                std::fs::write(shared.root.join(rel), "another's")?;
+            }
+            *planted = None;
+        }
+    }
+    drop(planted);
     let mut out = stream;
     write!(out, "HTTP/1.1 {status} {}\r\n", reason(status))?;
     for (name, value) in headers {

@@ -334,15 +334,17 @@ pub fn run_in(plan: &Plan, files: &impl Files) -> Result<Report> {
     for (from, to) in steps(plan, &tag) {
         if let Err(e) = files.rename(&from, &to) {
             // A file that did not go back is left to the journal, which the next open plays back.
-            match files.stayed() && move_back_in(&done, files) {
-                true => journal.forget(files),
-                false => journal.leave(),
+            let back = files.stayed() && move_back_in(&done, files);
+            if !(back && journal.forget(files)) {
+                journal.leave();
             }
             return Err(e);
         }
         done.push((from, to));
     }
-    journal.forget(files);
+    if !journal.forget(files) {
+        journal.leave();
+    }
     let undo = Plan {
         root: plan.root.clone(),
         moves: (plan.moves.iter())
@@ -575,6 +577,65 @@ mod tests {
                     ("older".into(), "last".into())
                 ),
                 false => assert_eq!(after, before, "killed after {kill} steps"),
+            }
+        }
+    }
+
+    /// A file whose old name was taken since its run stopped waits in sight under its new one, and
+    /// the file of that name under its own new one in turn, until a later open in the same process
+    /// finds the name free and puts each back. A swap then has a name less than files, so one of
+    /// them stays parked, while a run whose every file came to its new name so has finished.
+    #[test]
+    fn a_file_whose_old_name_was_taken_waits_in_sight_while_the_names_suffice() {
+        let chain = [("a.jpg", "b.jpg"), ("b.jpg", "c.jpg"), ("d.jpg", "e.jpg")];
+        let swap = [("a.jpg", "b.jpg"), ("b.jpg", "a.jpg"), ("d.jpg", "e.jpg")];
+        let turned = [chain[1], chain[0], chain[2]];
+        let (home, landed) = (["a.jpg", "b.jpg", "d.jpg"], ["b.jpg", "c.jpg", "d.jpg"]);
+        for (pairs, hidden, end) in [
+            (&chain[..], 0, home),
+            (&turned, 0, home),
+            (&swap, 1, home),
+            (&chain[..2], 0, landed),
+        ] {
+            for kill in 1..5 {
+                let lib = tempfile::tempdir().unwrap();
+                let dir = lib.path();
+                for name in home {
+                    put(dir, name, name, 1000);
+                }
+                let plan = Plan {
+                    root: dir.to_path_buf(),
+                    moves: moves(pairs),
+                    conflicts: Vec::new(),
+                };
+                let steps = steps(&plan, "7-0");
+                journal::write(&plan, "7-0", &Disk).unwrap();
+                for (from, to) in steps.iter().take(kill) {
+                    crate::fs::rename_new(from, to).unwrap();
+                }
+                let journal = dir.join(".colibri-rename-7-0.journal");
+                let text = std::fs::read_to_string(&journal).unwrap();
+                let rest = text.split_once('\0').unwrap().1;
+                std::fs::write(&journal, format!("4194304\0{rest}")).unwrap();
+                if kill >= steps.len() || dir.join("a.jpg").exists() {
+                    continue;
+                }
+                put(dir, "a.jpg", "another's", 3000);
+                recover(dir);
+                let said = format!("{pairs:?} after {kill}: {:?}", names(dir));
+                let mut held: Vec<String> = names(dir).iter().map(|n| read(dir, n)).collect();
+                held.retain(|text| text.ends_with(".jpg") && !text.contains('\0'));
+                held.sort();
+                assert_eq!(held, home, "{said}");
+                let journals = usize::from(journal.exists());
+                assert_eq!(journals, usize::from(end == home), "{said}");
+                let dotted = names(dir).iter().filter(|n| n.starts_with('.')).count();
+                assert_eq!(dotted - journals, hidden, "{said}");
+
+                std::fs::remove_file(dir.join("a.jpg")).unwrap();
+                recover(dir);
+                assert!(names(dir).iter().eq(end), "{said}");
+                assert_eq!(read(dir, end[0]), "a.jpg", "{said}");
             }
         }
     }

@@ -791,6 +791,83 @@ fn a_rename_cut_short_at_any_write_is_put_back_by_the_next_walk() {
     }
 }
 
+/// A file whose old name was taken since its run stopped, on a link that broke off or on another
+/// name taken on the way, waits in sight under its new one. The next walk plays the journal back
+/// once, no later one of this process writes anything, and colibri's next start puts the file back
+/// once its name is free.
+#[test]
+fn a_rename_that_waits_for_a_taken_name_comes_to_rest_until_the_next_start() {
+    for (nextcloud, cut) in [(true, true), (true, false), (false, true), (false, false)] {
+        let scratch = tempfile::tempdir_in("/tmp").unwrap();
+        let root = scratch.path().join("library");
+        let files = swapped(&root);
+        let dav = Dav::start(&root, nextcloud);
+        let cache = scratch.path().join("cache");
+        let (library, events) =
+            DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+        wait(&events, |e| *e == Event::Walked);
+        let before = files();
+        let moves = [
+            ("p2.jpg", "p1.jpg"),
+            ("p2.jpg.xmp", "p1.jpg.xmp"),
+            ("p1.jpg", "q.jpg"),
+            ("c.jpg", "d.jpg"),
+        ];
+        let plan = colibri_core::rename::Plan {
+            root: "".into(),
+            moves: (moves.iter())
+                .map(|(from, to)| colibri_core::rename::Move {
+                    from: from.to_string(),
+                    to: to.to_string(),
+                })
+                .collect(),
+            conflicts: Vec::new(),
+        };
+        // The journal, the write that asks for the `If`, p2 parked and the three straight on, after
+        // which only p2 has yet to land.
+        let taken: &[&str] = if cut {
+            &["c.jpg"]
+        } else {
+            &["c.jpg", "p1.jpg"]
+        };
+        match cut {
+            true => dav.sever(Some((6, true))),
+            false => dav.plant(6, taken),
+        }
+        library.rename(&plan).unwrap_err();
+        if cut {
+            std::fs::write(root.join("c.jpg"), "another's").unwrap();
+            dav.sever(None);
+        }
+        library.walk().unwrap();
+        dav.forget();
+        for _ in 0..2 {
+            library.walk().unwrap();
+        }
+        let mut wrote = dav.requests();
+        wrote.retain(|r| matches!(r.method.as_str(), "PUT" | "MOVE" | "DELETE"));
+        assert!(wrote.is_empty(), "{nextcloud} {cut}: {wrote:?}");
+        let now = files();
+        let (journals, shown): (Vec<_>, Vec<_>) = now.iter().partition(|(n, _)| n.starts_with('.'));
+        let [(journal, text)] = journals[..] else {
+            panic!("{nextcloud} {cut}: a file is hidden: {now:?}");
+        };
+        for text in before.values() {
+            assert!(shown.iter().any(|(_, t)| *t == text), "{now:?}");
+        }
+        assert_eq!(now["d.jpg"], "c.jpg", "it waits under its new name");
+
+        // The next start, whose pid is another, finds the names free.
+        for name in taken {
+            std::fs::remove_file(root.join(name)).unwrap();
+        }
+        let rest = text.split_once('\0').unwrap().1;
+        std::fs::write(root.join(journal), format!("4194304\0{rest}")).unwrap();
+        library.walk().unwrap();
+        assert_eq!(files(), before, "{nextcloud} {cut}");
+    }
+}
+
 /// A rename that ran shows in the index at once, where a rating finds the photo under its new name,
 /// and is refused before anything moves on a name taken since its plan or by a server that ignores
 /// the condition its journal rests on.

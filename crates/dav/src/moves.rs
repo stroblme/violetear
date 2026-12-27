@@ -247,6 +247,10 @@ impl Files for Moves<'_> {
 
     fn remove(&self, journal: &Path) -> Result<()> {
         self.linked()?;
-        self.server.forget(&rel(journal)).map_err(to_core)
+        self.server.forget(&rel(journal)).map_err(|e| match e {
+            Error::Lost(_) => self.lose(e),
+            // Refused, which the next walk would be too.
+            e => to_core(e),
+        })
     }
 }

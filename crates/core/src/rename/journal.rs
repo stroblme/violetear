@@ -13,6 +13,7 @@
 //! anew as its own ([`Files::take_over`]), and every rename is sent on the condition that the
 //! journal is still the one its run wrote, so one held up on the way never lands after it.
 
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -26,8 +27,8 @@ use crate::photo::Kind;
 
 const PREFIX: &str = ".colibri-rename-";
 
-/// What the journals say that a run or a playing back of this process left behind, which are not
-/// going any more though the process is.
+/// What the journals say that a run or a playing back of this process left to be played back, which
+/// are not going any more though the process is.
 static LEFT: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 /// How long a journal from a run this process cannot see lies untouched before it is played back,
@@ -46,13 +47,14 @@ pub(super) struct Kept {
 }
 
 impl Kept {
-    /// Remove the journal of a run whose every file is where it belongs.
-    pub fn forget(self, files: &impl Files) {
-        if let Err(e) = files.remove(&self.path) {
+    /// Remove the journal of a run whose every file is where it belongs, answering whether it went.
+    pub fn forget(&self, files: &impl Files) -> bool {
+        let gone = files.remove(&self.path);
+        if let Err(e) = &gone {
             let path = self.path.display();
             tracing::warn!("Cannot remove the rename journal {path}: {e}");
-            self.leave();
         }
+        gone.is_ok()
     }
 
     /// Leave the journal to the next open or walk, this process's own too.
@@ -166,9 +168,11 @@ pub fn recover_in<F: Files>(root: &Path, files: &F) -> usize {
         }
         let (back, home) = put_back(root, tag, &journal.moves, files);
         photos += back;
-        match home {
-            true => kept.forget(files),
-            false => kept.leave(),
+        // One that waits for a taken name is this process's own from here on, so a server's next
+        // walks let it lie until colibri starts anew. On the disk it still says what its run wrote,
+        // and the next open plays it back.
+        if !(home && kept.forget(files)) && !files.stayed() {
+            kept.leave();
         }
     }
     photos
@@ -281,43 +285,115 @@ fn parse(text: &str) -> Option<Journal> {
         })
 }
 
-/// Bring each of `moves`' files back to its old name: each one parked or found under its new name
-/// first onto the hidden name the run `tag` parks it under, then each of those home, so a swap the
-/// run landed half or whole goes back too. A file whose old name is taken goes to its new one
-/// instead, so nothing found in sight is left hidden. A file gone or written since, or one a
-/// remount gave another inode, stays where it is. A run whose every file lies under its new name
-/// had finished before its journal went, and stays so. Answers how many photos went back and
-/// whether every file is home or out of reach.
+/// A file of a run that lies under one of the run's names.
+struct Found {
+    from: PathBuf,
+    to: PathBuf,
+    parked: PathBuf,
+    /// Which of the three it lies under, and which it goes to.
+    at: PathBuf,
+    goal: PathBuf,
+}
+
+/// Bring each of `moves`' files back to its old name: each one found under its new name first onto
+/// the hidden name the run `tag` parks it under, then those and the parked ones home, so a swap the
+/// run landed half or whole goes back too. A file whose old name is taken waits under its new one,
+/// and where that is another's old name, that one under its own new name in turn, so none stays
+/// hidden while the names suffice. A file gone or written since, or one a remount gave another
+/// inode, stays where it is. A run whose every file lies under its new name has finished, and stays
+/// so. Answers how many photos went back and whether every file is home or out of reach.
 fn put_back(root: &Path, tag: &str, moves: &[(Move, Etag)], files: &impl Files) -> (usize, bool) {
-    let landed = |(m, etag): &(Move, Etag)| files.etag(&root.join(&m.to)).ok() == Some(*etag);
-    if moves.iter().all(landed) {
+    let is = |path: &Path, etag: &Etag| files.etag(path).ok().as_ref() == Some(etag);
+    if (moves.iter()).all(|(m, etag)| is(&root.join(&m.to), etag)) {
         return (0, true);
     }
-    let mut away = Vec::new();
-    let mut home = true;
+    let mut found = Vec::new();
     for (i, (m, etag)) in moves.iter().enumerate() {
         let (from, to) = (root.join(&m.from), root.join(&m.to));
         let parked = parked(&from, tag, i);
-        let at = |path: &Path| files.etag(path).ok() == Some(*etag);
-        if files.holds(&parked) {
-            away.push((parked, from, to));
-        } else if !at(&from) && at(&to) {
-            match moved(&to, &parked, files) {
-                true => away.push((parked, from, to)),
-                false => home = false,
+        let at = if files.holds(&parked) {
+            &parked
+        } else if is(&from, etag) {
+            &from
+        } else if is(&to, etag) {
+            &to
+        } else {
+            continue;
+        };
+        found.push(Found {
+            at: at.clone(),
+            goal: from.clone(),
+            from,
+            to,
+            parked,
+        });
+    }
+
+    let ours: HashSet<PathBuf> = found.iter().map(|f| f.at.clone()).collect();
+    let taken = |name: &Path| files.holds(name) && !ours.contains(name);
+    let by_old: HashMap<PathBuf, usize> = (found.iter().enumerate())
+        .map(|(i, f)| (f.from.clone(), i))
+        .collect();
+    for i in 0..found.len() {
+        if !taken(&found[i].from) {
+            continue;
+        }
+        // The files that make room for one another, from this one up to a name that is free.
+        let (mut row, mut last) = (vec![i], i);
+        let free = loop {
+            // Longer than the files are is a circle, which only a journal no run wrote has here.
+            if taken(&found[last].to) || row.len() > found.len() {
+                break false;
+            }
+            match by_old.get(&found[last].to) {
+                Some(&next) => last = next,
+                None => break true,
+            }
+            row.push(last);
+        };
+        // Up to a taken name they have a name less than they are, so one that is parked stays so.
+        let parked = row.iter().position(|&j| found[j].at == found[j].parked);
+        let moving = if free { row.len() } else { parked.unwrap_or(0) };
+        for &j in &row[..moving] {
+            found[j].goal = found[j].to.clone();
+        }
+        if let Some(&j) = row.get(moving) {
+            found[j].goal = found[j].at.clone();
+        }
+    }
+
+    for f in &mut found {
+        if f.at != f.goal && f.at != f.parked {
+            match moved(&f.at, &f.parked, files) {
+                true => f.at = f.parked.clone(),
+                false => f.goal = f.at.clone(),
             }
         }
     }
     let mut photos = 0;
-    for (parked, from, to) in away {
-        if moved(&parked, &from, files) {
-            photos += usize::from(Kind::of(&from).is_some());
-        } else {
-            home = false;
-            moved(&parked, &to, files);
+    for f in &mut found {
+        if f.at != f.goal {
+            // A name taken this moment leaves it the other one.
+            let other = if f.goal == f.from { &f.to } else { &f.from };
+            if let Some(name) = [&f.goal, other]
+                .into_iter()
+                .find(|n| moved(&f.at, n, files))
+            {
+                f.at = name.clone();
+                photos += usize::from(f.at == f.from && Kind::of(&f.from).is_some());
+            }
         }
     }
-    (photos, home)
+    // With every file under its new name the run has finished after all.
+    if found.len() == moves.len() && found.iter().all(|f| f.at == f.to) {
+        return (photos, true);
+    }
+    let waiting: Vec<&Found> = found.iter().filter(|f| f.at != f.from).collect();
+    for f in waiting.iter().filter(|_| files.stayed()) {
+        let (at, from) = (f.at.display(), f.from.display());
+        tracing::warn!("{at} waits for its old name {from}, which a later start may find free");
+    }
+    (photos, waiting.is_empty())
 }
 
 /// Rename `from` to `to` unless something holds `to`, answering whether it did and logging why
