@@ -1244,6 +1244,59 @@ fn a_save_keeps_the_space_of_its_original() {
     }
 }
 
+/// What is read and not written is saved as another format and keeps all a JPEG would.
+#[test]
+fn a_heif_an_avif_and_a_jpeg_xl_save_with_all_they_carry() {
+    let dir = tempfile::tempdir().unwrap();
+    let exif = crate::testing::camera("Canon", "2026:12:27 10:00:00");
+    let samples = [200u16, 40, 40, 255].repeat(64 * 32);
+    let image = heifer::Image::new(64, 32, 8, false, samples.clone());
+    let said = (heifer::Metadata::new().with_exif(exif.clone())).with_xmp(XMP.into());
+    let coded = |codec| {
+        let options = (heifer::EncodeOptions::new().with_codec(codec)).with_nclx(12, 13, 6);
+        heifer::encode_with_metadata(&image, &said, &options).unwrap()
+    };
+    let rgb: Vec<u8> = (samples.chunks(4).flatten().enumerate())
+        .filter_map(|(i, &v)| (i % 4 != 3).then_some(v as u8))
+        .collect();
+    let config = (jixel::EncodeConfig::default())
+        .with_color_encoding(jixel::ColorEncoding::display_p3())
+        .with_exif(exif)
+        .with_xmp(XMP.into());
+    for (name, bytes) in [
+        #[cfg(feature = "hevc")]
+        ("a.heic", coded(heifer::EncodeCodec::Hevc)),
+        ("a.avif", coded(heifer::EncodeCodec::Av1)),
+        ("a.jxl", jixel::encode_image(&rgb, 64, 32, &config).unwrap()),
+    ] {
+        let source = dir.path().join(name);
+        std::fs::write(&source, bytes).unwrap();
+        std::fs::write(sidecar::path_for(&source), XMP).unwrap();
+        assert_eq!(Format::over(&source), None, "{name}");
+        let dest = dir.path().join(format!("{name}.jpg"));
+        export(
+            &source,
+            &Params::default(),
+            &dest,
+            &ExportOptions::default(),
+        )
+        .unwrap();
+
+        let (icc, size) = icc_and_size(&dest);
+        assert_eq!(size, (64, 32), "{name}");
+        assert_eq!(icc, decode::decode(&source).unwrap().icc, "{name}");
+        let red = image::open(&dest).unwrap().into_rgb8().get_pixel(9, 9).0[0];
+        assert!(red.abs_diff(200) < 4, "{name}: {red}");
+        let saved = decode::decode(&dest).unwrap();
+        let xmp = String::from_utf8(saved.xmp.unwrap()).unwrap();
+        assert!(xmp.contains("Rating=\"4\""), "{name}: {xmp}");
+        let exif = crate::exif::read(&dest).unwrap();
+        assert_eq!((exif.make.as_str(), exif.orientation), ("Canon", 1));
+        assert!(exif.taken.is_some(), "{name}");
+        assert!(sidecar::path_for(&dest).exists(), "{name}");
+    }
+}
+
 /// An edited photo shows the same on an sRGB screen once saved in its own space.
 #[test]
 fn a_save_in_its_own_space_shows_as_the_edit_did() {
