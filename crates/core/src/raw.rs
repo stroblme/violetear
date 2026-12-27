@@ -145,7 +145,12 @@ pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
             .and_then(|m| m.exif.orientation)
             .unwrap_or_else(|| raw.orientation.to_u16());
         let exif = meta.as_ref().and_then(|m| exif_of(m, &raw));
-        Ok::<_, String>((developed(raw, curves, half)?, orientation, exif))
+        let scale = raw.camera.default_scale.0;
+        let (pixels, size) = developed(raw, curves, half)?;
+        let (width, height) = squared((pixels.width, pixels.height), scale);
+        let pixels = crate::decode::resized(pixels, width, height, false);
+        let pixels = pixels.map_err(|e| e.to_string())?;
+        Ok::<_, String>(((pixels, squared(size, scale)), orientation, exif))
     }));
     let ((pixels, size), orientation, exif) = match developed {
         Ok(developed) => developed.map_err(failed)?,
@@ -547,7 +552,14 @@ fn sized(file: &RawSource) -> Option<(u32, u32)> {
 /// uncompressed one, which the crop may reach past, and panics on such a pair.
 fn size_of(raw: &RawImage) -> (u32, u32) {
     let size = (raw.crop_area.or(raw.active_area)).map_or(raw.dim(), |area| area.d);
-    (size.w as u32, size.h as u32)
+    squared((size.w as u32, size.h as u32), raw.camera.default_scale.0)
+}
+
+/// The size in pixels, which are square, of a picture of `size` photosites, which are not on a
+/// Nikon D1X, twice as tall as wide, and on a Kodak DC120, half again as wide as tall. rawler has
+/// the `scale` that gives each the size of its camera's own JPEGs.
+fn squared((width, height): (u32, u32), [across, down]: [[u32; 2]; 2]) -> (u32, u32) {
+    (width * across[0] / across[1], height * down[0] / down[1])
 }
 
 /// What the RAW at `path` says of itself as rawler reads it, a CR3 from its first 64 KiB where
@@ -1023,6 +1035,10 @@ mod tests {
         raw.active_area = Some(Rect::new(Point::zero(), Dim2::new(50, 48)));
         raw.crop_area = Some(Rect::new(Point::new(2, 2), Dim2::new(60, 40)));
         assert_eq!(size_of(&raw), (60, 40));
+        // A Nikon D1X's, whose photosites are twice as tall as wide.
+        raw.crop_area = Some(Rect::new(Point::zero(), Dim2::new(4012, 1308)));
+        raw.camera.default_scale.0 = [[3, 4], [3, 2]];
+        assert_eq!(size_of(&raw), (3009, 1962));
     }
 
     #[test]
