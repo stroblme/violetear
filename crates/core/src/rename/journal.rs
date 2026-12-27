@@ -5,9 +5,9 @@
 //! Its name tags the run, `.colibri-rename-<pid>-<n>.journal`, and it holds the start of the
 //! run's process beside its pid, so a run still going in another window or in `colibri-cli` is
 //! told from one whose pid a later process took, and the machine, boot and pid namespace it ran
-//! in, since only there does `/proc` know its pid. Each move keeps its file's etag, which tells its
-//! file under its new name, while a parked name is its move's own by the run's tag and the move's
-//! number. The fields are separated by NULs, which no name holds.
+//! in, the first two as hashes, since only there does `/proc` know its pid. Each move keeps its
+//! file's etag, which tells its file under its new name, while a parked name is its move's own by
+//! the run's tag and the move's number. The fields are separated by NULs, which no name holds.
 //!
 //! On a server, whose files outlive the link to them, whoever plays a journal back first writes it
 //! anew as its own ([`Files::take_over`]), and every rename is sent on the condition that the
@@ -15,6 +15,7 @@
 
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -79,12 +80,15 @@ pub(super) fn write<F: Files>(plan: &Plan, tag: &str, files: &F) -> Result<Kept>
     }
 }
 
-/// What the journal of `moves` says while this process runs them or brings them back.
+/// What the journal of `moves` says while this process runs them or brings them back, another
+/// number each time, so taking one over moves its etag on a server that hashes the content too.
 fn text(moves: &[(Move, Etag)]) -> String {
+    static WRITTEN: AtomicU64 = AtomicU64::new(0);
     let pid = std::process::id();
     let Host { machine, boot, ns } = Host::here();
     let mut fields = vec![pid.to_string(), started(pid).unwrap_or(0).to_string()];
     fields.extend([machine, boot, ns]);
+    fields.push(WRITTEN.fetch_add(1, Ordering::Relaxed).to_string());
     for (m, etag) in moves {
         fields.extend([
             etag.mtime_ns.to_string(),
@@ -183,7 +187,9 @@ struct Journal {
 }
 
 /// Where a run ran: the machine, its boot and the pid namespace, which together say whether this
-/// process's `/proc` knows the run's pid. Each is empty where it does not read.
+/// process's `/proc` knows the run's pid. Each is empty where it does not read, and the first two are
+/// hashes keyed for colibri, since a journal may lie on a server and machine-id(5) has the id kept
+/// from any network.
 #[derive(Clone, Debug, PartialEq)]
 struct Host {
     machine: String,
@@ -194,16 +200,18 @@ struct Host {
 impl Host {
     /// This process's.
     fn here() -> Host {
-        let read = |path| {
-            std::fs::read_to_string(path)
-                .unwrap_or_default()
-                .trim()
-                .to_string()
+        let hashed = |path| match std::fs::read_to_string(path).unwrap_or_default().trim() {
+            "" => String::new(),
+            id => {
+                let key =
+                    blake3::derive_key("colibri 2026-12-27 rename journal host", id.as_bytes());
+                blake3::Hash::from_bytes(key).to_string()
+            }
         };
         let ns = std::fs::read_link("/proc/self/ns/pid").unwrap_or_default();
         Host {
-            machine: read("/etc/machine-id"),
-            boot: read("/proc/sys/kernel/random/boot_id"),
+            machine: hashed("/etc/machine-id"),
+            boot: hashed("/proc/sys/kernel/random/boot_id"),
             ns: ns.display().to_string(),
         }
     }
@@ -230,12 +238,17 @@ fn live(journal: &Journal, here: &Host, age: Duration) -> bool {
 /// The journal a file holds as `text`.
 fn parse(text: &str) -> Option<Journal> {
     let fields: Vec<&str> = text.split('\0').collect();
-    // Five fields before the moves, or two before the host was kept.
-    let header = if fields.len() % 5 == 2 { 2 } else { 5 };
+    // Six fields before the moves, five before a writing had its number, or two before the host was
+    // kept.
+    let header = match fields.len() % 5 {
+        2 => 2,
+        0 => 5,
+        _ => 6,
+    };
     let (head, fields) = fields.split_at_checked(header)?;
     let pid = head[0].parse().ok()?;
     let start = head[1].parse().ok()?;
-    let host = (header == 5).then(|| Host {
+    let host = (header > 2).then(|| Host {
         machine: head[2].to_string(),
         boot: head[3].to_string(),
         ns: head[4].to_string(),
@@ -449,6 +462,22 @@ mod tests {
         }
         let before = Journal { host: None, ..gone };
         assert!(!live(&before, &here, fresh));
+    }
+
+    /// A journal may lie on a server, so it holds neither the machine's id nor its boot's, and no two
+    /// writings of one say the same, as a server's etag may be a hash of what they say. One from
+    /// before the writings were numbered still reads.
+    #[test]
+    fn a_journal_holds_no_raw_id_and_says_something_else_each_time() {
+        let said = text(&[]);
+        for id in ["/etc/machine-id", "/proc/sys/kernel/random/boot_id"] {
+            let id = std::fs::read_to_string(id).unwrap_or_default();
+            assert!(id.trim().is_empty() || !said.contains(id.trim()));
+        }
+        assert_ne!(text(&[]), said);
+        let before = parse("7\x000\0machine\0boot\0ns\x001\x002\x003\0a.jpg\0b.jpg").unwrap();
+        assert_eq!(before.host.unwrap().machine, "machine");
+        assert_eq!(before.moves.len(), 1);
     }
 
     #[test]

@@ -258,6 +258,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The next open plays back a journal whose process has gone, told by its pid and that process's start, and puts every file back where it was before the run, sidecars included, a parked one known by its name and one under its new name by its etag, before the walk lists them.
   A window with no library plays back the one in its folder in the same way, and a library also plays back those its first walk comes across in the folders below its root, each of which it then walks again.
   The journal names the machine, its boot and the pid namespace the run had, since only there does `/proc` know its pid (user decision 2026-12-17).
+  The ids of the machine and of its boot stand there as blake3 hashes keyed for colibri, since a journal may lie on a server and machine-id(5) has the machine's id kept from any network, so a journal with an older colibri's plain ids counts as another machine's.
   A journal of an earlier boot of this machine is played back at once, while one this `/proc` cannot see, another machine's or one from beside a Flatpak's sandbox, waits until its ctime is a day old, as a walk's leftover temp file does, and a journal from before the machine was kept counts as this machine's.
   A file whose old name was taken since stays under its new one, so nothing in sight is hidden, and the journal waits for a later open, while one that leads out of the library is never played.
   A journal whose every file lies under its new name belongs to a run that finished before its journal went, so it goes and nothing moves.
@@ -800,6 +801,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Its journal lies in the library's root on the server as `.colibri-rename-<pid>-<n>.dav-journal`, so whichever machine walks the library next finds it, and the other ending keeps a folder a sync client holds of the library from playing it back.
   A file is told by its `oc:fileid`, which Nextcloud keeps through a rename, and on a server without one by its size and mtime.
   A `MOVE` whose answer got lost may still reach the server, so each carries an `If` that names the journal at the etag its run wrote it at, and whoever plays the journal back first writes it anew under `If-Match`, after which the server refuses what is left of the run.
+  Each writing of a journal holds a number of its own, so its etag moves on a server too whose etags are hashes of the content.
   sabre/dav, which Nextcloud builds on, goes by that header for every method, and a server that does not is told by one write that has to be refused, before anything moves, and gets no rename.
   Once an answer is missing nothing more is asked, since what the server did is unknown, and the next walk puts every file back or finds the run finished, and says so as `Event::PutBack`.
   Each walk looks for a journal as it lists the root, waits for a rename of this window and lets go of a listing one crossed.
