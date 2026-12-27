@@ -37,6 +37,7 @@ mod scene;
 mod tone;
 
 use std::borrow::Cow;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::OnceLock;
 
@@ -293,16 +294,31 @@ impl Stage {
                 retouch::apply(&placed, frame, dst);
             }
             Stage::Denoise => detail::denoise(&params.detail, short, src, dst, planes),
-            Stage::Scene => map(data, &mut dst.data, scene::prepare(params)),
-            Stage::Tone => map(data, &mut dst.data, tone::prepare(params.tone)),
-            Stage::Color => color::run(&params.color, data, &mut dst.data),
-            Stage::Curve => map(data, &mut dst.data, curve::prepare(&params.curves)),
             Stage::Sharpen => detail::sharpen(&params.detail, short, src, dst, planes),
-            Stage::Display => map(data, &mut dst.data, display::prepare(params.rolloff)),
             Stage::Geometry => match src {
                 Some(src) => geometry::apply(&params.geometry, frame, src, dst),
                 None => geometry::apply_in_place(&params.geometry, frame, dst),
             },
+            _ => self.run_by_pixel(params, data, &mut dst.data),
+        }
+    }
+
+    /// Whether the stage makes each pixel of the one it was alone.
+    fn is_by_pixel(self) -> bool {
+        use Stage::{Color, Curve, Display, Scene, Tone};
+        matches!(self, Scene | Tone | Color | Curve | Display)
+    }
+
+    /// Run a stage that [is by pixel](Self::is_by_pixel) from the pixels `src` into `dst`, or on
+    /// `dst` in place.
+    fn run_by_pixel(self, params: &Params, src: Option<&[f32]>, dst: &mut [f32]) {
+        match self {
+            Stage::Scene => map(src, dst, scene::prepare(params)),
+            Stage::Tone => map(src, dst, tone::prepare(params.tone)),
+            Stage::Color => color::run(&params.color, src, dst),
+            Stage::Curve => map(src, dst, curve::prepare(&params.curves)),
+            Stage::Display => map(src, dst, display::prepare(params.rolloff)),
+            _ => unreachable!("{self:?} reads a pixel's neighbours"),
         }
     }
 }
@@ -498,6 +514,9 @@ pub struct Pipeline {
     params: Option<Params>,
     /// Each stage's output, `None` for a stage at its identity, which passes its input on.
     outputs: [Option<Rgba32F>; STAGES.len()],
+    /// The retouching's output before the last change of the spots alone, which tells what of the
+    /// photo that change reached.
+    retouched: Option<Rgba32F>,
     /// The detail stages' planes and what they kept of their last run, for the next render.
     planes: detail::Planes,
     /// The stages each render ran, for the cache's test.
@@ -523,6 +542,7 @@ impl Pipeline {
             profile: OnceLock::new(),
             params: None,
             outputs: Default::default(),
+            retouched: None,
             planes: detail::Planes::keeping(),
             #[cfg(test)]
             runs: Vec::new(),
@@ -628,6 +648,15 @@ impl Pipeline {
                 .unwrap_or(STAGES.len()),
             None => 0,
         };
+        // Where the spots alone changed, as while one is dragged, the stages by pixel take only the
+        // rows that came out of the retouching otherwise, up to the first stage that reads a
+        // pixel's neighbours. Those are the values `changed`, all of them where it is `None`.
+        let spots_alone = STAGES.get(first) == Some(&Stage::Retouch)
+            && (self.params.as_ref()).is_some_and(|last| {
+                let mut after = STAGES[first + 1..].iter();
+                after.all(|stage| stage.same(last, params, profile))
+            });
+        let mut changed = None;
         for (i, stage) in STAGES.iter().enumerate().skip(first) {
             let identity = stage.is_identity(params, profile, &self.frame);
             // A stage's input changed where one before it ran again, and what the stage kept of
@@ -641,18 +670,32 @@ impl Pipeline {
             }
             let (before, rest) = self.outputs.split_at_mut(i);
             let src = before.iter().rev().flatten().next().unwrap_or(&self.input);
+            if spots_alone && i == first {
+                std::mem::swap(&mut rest[0], &mut self.retouched);
+            }
             let dst = rest[0].get_or_insert_with(|| Rgba32F {
                 data: vec![0.0; src.data.len()],
                 ..*src
             });
-            stage.run(
-                params,
-                profile,
-                &self.frame,
-                Some(src),
-                dst,
-                &mut self.planes,
-            );
+            changed = changed.filter(|_| stage.is_by_pixel());
+            match changed.clone() {
+                Some(rows) => {
+                    let src = &src.data[Range::clone(&rows)];
+                    stage.run_by_pixel(params, Some(src), &mut dst.data[rows]);
+                }
+                None => stage.run(
+                    params,
+                    profile,
+                    &self.frame,
+                    Some(src),
+                    dst,
+                    &mut self.planes,
+                ),
+            }
+            if spots_alone && i == first {
+                let last = self.retouched.as_ref().unwrap_or(src);
+                changed = Some(changed_rows(last, dst));
+            }
             #[cfg(test)]
             self.runs.push(*stage);
         }
@@ -664,6 +707,17 @@ impl Pipeline {
             .next()
             .unwrap_or(&self.input)
     }
+}
+
+/// The values of the rows from the first to the last that `a` and `b`, of one size, differ in.
+fn changed_rows(a: &Rgba32F, b: &Rgba32F) -> Range<usize> {
+    let row = 4 * a.width as usize;
+    let rows = || a.data.par_chunks(row).zip(b.data.par_chunks(row));
+    let first = rows().position_first(|(a, b)| a != b);
+    let last = rows().position_last(|(a, b)| a != b);
+    first
+        .zip(last)
+        .map_or(0..0, |(first, last)| first * row..(last + 1) * row)
 }
 
 /// A function of a value from 0 to 16, sampled at even steps of its square root and read by
@@ -1152,6 +1206,40 @@ mod tests {
             change(&mut params);
             let fresh = Pipeline::new(input.clone()).render(&params).clone();
             assert_eq!(pipeline.render(&params), &fresh);
+        }
+    }
+
+    /// A spot that comes, moves, grows or goes re-runs the stages by pixel on the rows it changed
+    /// alone, which leaves the photo as a fresh render has it, with a stage that reads a pixel's
+    /// neighbours among them or not.
+    #[test]
+    fn a_moved_spot_renders_as_a_fresh_pipeline_does() {
+        let input = paint(120, 80, |x, y| {
+            [0.3 + 0.1 * noise(x, y, 1), 0.4, 0.2 + 0.1 * noise(x, y, 2)]
+        });
+        for detail in [Detail::default(), busy().detail] {
+            let mut params = Params {
+                detail,
+                retouch: Retouch::default(),
+                ..busy()
+            };
+            let mut pipeline = Pipeline::new(input.clone());
+            pipeline.render(&params);
+            let moves: [fn(&mut Vec<Spot>); 6] = [
+                |spots| spots.push(heal(0.3)),
+                |spots| spots[0].dst.centre = [0.4, 0.7],
+                |spots| spots.push(heal(0.1)),
+                |spots| spots[1].dst.radius = 0.1,
+                |spots| {
+                    spots.remove(0);
+                },
+                |spots| spots.clear(),
+            ];
+            for change in moves {
+                change(&mut params.retouch.spots);
+                let fresh = Pipeline::new(input.clone()).render(&params).clone();
+                assert_eq!(pipeline.render(&params), &fresh);
+            }
         }
     }
 
