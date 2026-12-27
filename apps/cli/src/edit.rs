@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
 use clap::builder::PossibleValuesParser;
 use colibri_core::Kind;
-use colibri_core::config::{Config, ConfigFile};
+use colibri_core::config::{Config, ConfigFile, missing};
 use colibri_core::develop::{Params, looks};
 use colibri_core::export::{self, ExportOptions, Format, NameFields};
 use serde::Serialize;
@@ -199,7 +199,7 @@ fn params(args: &Args, kind: Kind) -> Result<Params> {
         params = (tree.try_into())
             .map_err(|e: toml::de::Error| anyhow!("{}: {}", cannot(), e.message()))?;
         // A misspelt key is refused, as `--set` refuses one.
-        let unknown = unknown(&file, &Value::try_from(&params)?, "");
+        let unknown = missing(&file, &Value::try_from(&params)?, "");
         if !unknown.is_empty() {
             bail!(
                 "{}: the adjustments have no {}",
@@ -242,7 +242,7 @@ pub fn presets() -> Result<BTreeMap<String, Params>> {
     let raw: toml::Table = toml::from_str(&text)?;
     for (name, preset) in &config.presets {
         if let Some(given) = raw.get("presets").and_then(|presets| presets.get(name)) {
-            for key in unknown(given, &Value::try_from(preset)?, "") {
+            for key in missing(given, &Value::try_from(preset)?, "") {
                 let file = ConfigFile::default();
                 let path = file.path().display();
                 eprintln!(
@@ -252,27 +252,6 @@ pub fn presets() -> Result<BTreeMap<String, Params>> {
         }
     }
     Ok(config.presets)
-}
-
-/// The dotted keys of `given` missing from `kept`, which is `given` read as `Params` and written
-/// back, so the keys `Params` has no field for and serde passed over.
-fn unknown(given: &Value, kept: &Value, key: &str) -> Vec<String> {
-    let at = |k: String| match key {
-        "" => k,
-        key => format!("{key}.{k}"),
-    };
-    match (given, kept) {
-        (Value::Table(given), Value::Table(kept)) => (given.iter())
-            .flat_map(|(k, v)| match kept.get(k) {
-                Some(kept) => unknown(v, kept, &at(k.clone())),
-                None => vec![at(k.clone())],
-            })
-            .collect(),
-        (Value::Array(given), Value::Array(kept)) => (given.iter().zip(kept).enumerate())
-            .flat_map(|(i, (given, kept))| unknown(given, kept, &at(i.to_string())))
-            .collect(),
-        _ => Vec::new(),
-    }
 }
 
 /// `e` in `text` after `what`, its message and line alone, without the snippet of the file that
@@ -309,19 +288,19 @@ fn set(params: &Params, key: &str, value: &str) -> Result<Params> {
         params.geometry.crop = None;
         return Ok(params);
     }
-    let missing = |key: &str| anyhow!("cannot set {key}: the adjustments have no such key");
+    let no_key = |key: &str| anyhow!("cannot set {key}: the adjustments have no such key");
     let value = (toml::from_str::<toml::Table>(&format!("v = {value}")).ok())
         .and_then(|mut t| t.remove("v"))
         .unwrap_or_else(|| Value::String(value.to_string()));
     let mut tree = Value::try_from(params)?;
-    *at(&mut tree, key, true).ok_or_else(|| missing(key))? = value.clone();
+    *at(&mut tree, key, true).ok_or_else(|| no_key(key))? = value.clone();
     let params: Params = (tree.try_into())
         .map_err(|e: toml::de::Error| anyhow!("cannot set {key}: {}", e.message()))?;
     // Serde passes over a key `Params` does not have, so a misspelt one would set nothing.
     let mut kept = Value::try_from(&params)?;
-    let kept = at(&mut kept, key, false).ok_or_else(|| missing(key))?;
-    if let Some(inner) = unknown(&value, kept, key).first() {
-        return Err(missing(inner));
+    let kept = at(&mut kept, key, false).ok_or_else(|| no_key(key))?;
+    if let Some(inner) = missing(&value, kept, key).first() {
+        return Err(no_key(inner));
     }
     // Checked as given, since the f32 it became may lie a hair outside a range's end.
     in_range(key, &value)?;

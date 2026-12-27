@@ -461,7 +461,7 @@ impl ConfigFile {
 
 /// The keys of `given` that `kept` lacks, down through its tables and arrays, each by its path
 /// from `at`, quoted where it is no bare TOML key.
-fn missing(given: &toml::Value, kept: &toml::Value, at: &str) -> Vec<String> {
+pub fn missing(given: &toml::Value, kept: &toml::Value, at: &str) -> Vec<String> {
     use toml::Value::{Array, Table};
     let path = |key: &str| {
         let bare = (key.chars()).all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
