@@ -358,7 +358,7 @@ internal fun Modifier.picture(selected: Boolean, shows: Float, picture: () -> Bi
     val (accent, empty) = MaterialTheme.colorScheme.run { primary to outlineVariant }
     return drawBehind {
         drawRect(if (back > 0f) accent else empty)
-        picture()?.let { cropped(it, 8.dp.toPx() * back, shows) }
+        picture()?.let { cropped(it, 6.dp.toPx() * back, shows) }
     }
 }
 
