@@ -113,20 +113,24 @@ pub fn zoom(window: &Rc<Window>, shot: PathBuf) {
             viewer.set_zoom(leg.from, None);
             glib::timeout_future(Duration::from_millis(300)).await;
             let Some((x, y)) = viewer.spot(leg.at) else {
-                std::process::exit(1);
+                fail("zoom", "the photo is not laid out");
             };
             let (sx, sy) = win.upgrade().map_or((0.0, 0.0), |w| w.surface_transform());
             xtest(&format!("move {:.0} {:.0}; sleep 0.3", x + sx, y + sy)).await;
+            let under = || {
+                viewer.under_pointer().unwrap_or_else(|| {
+                    let (pointer, photo) = (viewer.pointer(), viewer.placed());
+                    let why = format!("the pointer {pointer:?} is not over the photo {photo:?}");
+                    fail("zoom", &format!("{}: {why}", leg.name))
+                })
+            };
             let steps = match leg.pinch.len() {
                 0 => NOTCHES * 2,
                 n => n,
             };
             let mut worst: f64 = 0.0;
             for step in 0..steps {
-                let Some([before, _, _]) = viewer.under_pointer() else {
-                    eprintln!("bench zoom: the pointer is not over the photo");
-                    std::process::exit(1);
-                };
+                let [before, _, _] = under();
                 match leg.pinch.get(step) {
                     Some(&zoom) => {
                         viewer.set_zoom(Some(zoom), viewer.pointer());
@@ -140,10 +144,9 @@ pub fn zoom(window: &Rc<Window>, shot: PathBuf) {
                         .await;
                     }
                 }
-                let (Some(zoom), Some([after, drawn, view])) =
-                    (viewer.zoom_now(), viewer.under_pointer())
-                else {
-                    std::process::exit(1);
+                let [after, drawn, view] = under();
+                let Some(zoom) = viewer.zoom_now() else {
+                    fail("zoom", "the photo went as it was zoomed");
                 };
                 // Only a side the photo fills can keep its point, as a shorter one is centred.
                 let drift = |axis: usize| {
@@ -164,8 +167,7 @@ pub fn zoom(window: &Rc<Window>, shot: PathBuf) {
             failed |= worst > SLACK;
         }
         if failed {
-            eprintln!("bench zoom: the point under the pointer moved");
-            std::process::exit(1);
+            fail("zoom", "the point under the pointer moved");
         }
         if let Some(window) = weak.upgrade() {
             zoom_kept(&window, &shot).await;
@@ -724,16 +726,19 @@ fn shown() -> u32 {
 
 /// Look every 10 ms until `ready` answers, giving up after ten seconds: finer than `super::soon`,
 /// as the loading drill times its spinners by it.
-async fn soon<T>(ready: impl Fn() -> Option<T>) -> T {
-    let start = Instant::now();
-    loop {
-        if let Some(found) = ready() {
-            return found;
+#[track_caller]
+fn soon<T>(ready: impl Fn() -> Option<T>) -> impl Future<Output = T> {
+    let (start, at) = (Instant::now(), std::panic::Location::caller());
+    async move {
+        loop {
+            if let Some(found) = ready() {
+                return found;
+            }
+            if start.elapsed() > Duration::from_secs(10) {
+                fail("loading", &format!("{NEVER} ({at})"));
+            }
+            glib::timeout_future(Duration::from_millis(10)).await;
         }
-        if start.elapsed() > Duration::from_secs(10) {
-            fail("loading", NEVER);
-        }
-        glib::timeout_future(Duration::from_millis(10)).await;
     }
 }
 

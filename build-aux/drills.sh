@@ -13,14 +13,18 @@ shift 2
 repo=$(cd "$(dirname "$0")/.." && pwd)
 
 # expect <pattern> <failure> <command…>: shows what the command prints and fails, saying
-# <failure>, unless it exits 0 having printed a line starting <pattern>, a grep regex. The output
-# is kept first, since a pipe into grep would hide the command's own exit status.
+# <failure> and its exit status, 124 being the time limit's, unless it exits 0 having printed a
+# line starting <pattern>, a grep regex. The output is kept first, since a pipe into grep would
+# hide the command's own exit status.
 expect() {
-	pattern=$1 failure=$2
+	pattern=$1 failure=$2 status=0
 	shift 2
-	out=$("$@") || { echo "$out"; echo "drills: $failure"; return 1; }
+	out=$("$@") || status=$?
 	echo "$out"
-	echo "$out" | grep -q "^$pattern" || { echo "drills: $failure"; return 1; }
+	if [ $status != 0 ] || ! echo "$out" | grep -q "^$pattern"; then
+		echo "drills: $failure (exit status $status)"
+		return 1
+	fi
 }
 
 # The launches below run in a `sh -c` of their own, without this script's `set -e`, so a step that
@@ -539,6 +543,10 @@ else
 	[ $# -gt 0 ] || set -- $(sed -n 's/^drill_\([a-z_]*\)() {$/\1/p' "$0")
 	for drill; do
 		echo "drill $drill"
-		"$repo/build-aux/headless.sh" "$0" "$colibri" "$library" "$drill"
+		"$repo/build-aux/headless.sh" "$0" "$colibri" "$library" "$drill" || {
+			status=$?
+			echo "drills: $drill failed, its launch's exit status $status"
+			exit $status
+		}
 	done
 fi

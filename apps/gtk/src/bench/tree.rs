@@ -87,7 +87,7 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         })
         .await;
         let Some(window) = weak.upgrade() else {
-            std::process::exit(1);
+            fail("tree", "the window went");
         };
         // The longest the main loop went without a turn meanwhile, by a tick every 2 ms.
         let (last, stall) = (

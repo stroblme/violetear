@@ -2,7 +2,7 @@
 //! `COLIBRI_BENCH_IMPORT_STOP`, `COLIBRI_BENCH_OPEN_IMPORT` and `COLIBRI_BENCH_RENAME`, which drive
 //! each dialog through its own code and poll for what its work and the watcher make of the library.
 
-use super::{WALKED, only_in_tmp, quit};
+use super::{WALKED, fail, only_in_tmp, quit};
 use crate::item::Item;
 use crate::views::Front;
 use crate::window::Window;
@@ -140,7 +140,7 @@ pub fn import_close(window: &Rc<Window>, source: PathBuf, window_closes: bool) {
             let open = window.window.is_visible();
             println!("bench {drill} closed open={open} temp={}", temps(&root));
             if !open {
-                std::process::exit(1);
+                fail(drill, "the window closed with the dialog");
             }
             quit(&window.window.downgrade());
             return glib::ControlFlow::Break;
@@ -524,7 +524,9 @@ pub fn renamed(window: &Window, undo: rename::Plan) {
 /// Run `drill` every 20 ms until it says it is done, then quit. Unlike `after_paint` it runs
 /// whether or not a frame is painted, as a drill waiting for the watcher may change nothing on
 /// screen.
+#[track_caller]
 pub(super) fn poll(window: &Rc<Window>, mut drill: impl FnMut(&Rc<Window>) -> bool + 'static) {
+    super::WAITS.set(Some(std::panic::Location::caller()));
     let window = Rc::downgrade(window);
     glib::timeout_add_local(Duration::from_millis(20), move || {
         let Some(window) = window.upgrade() else {

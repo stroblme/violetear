@@ -138,7 +138,7 @@ pub fn compare(window: &Rc<Window>, shot: PathBuf) {
                 }
                 // Stars the candidate does not hold yet, as a write of what it holds is none.
                 let Some(candidate) = compare.active_item() else {
-                    std::process::exit(1);
+                    fail("compare", "compare has no candidate");
                 };
                 let stars = match candidate.meta().rating {
                     Some(2) => 3,

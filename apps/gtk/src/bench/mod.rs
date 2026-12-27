@@ -815,6 +815,7 @@ use adw::prelude::*;
 use colibri_core::Event;
 use gtk::{gdk, glib};
 use std::cell::Cell;
+use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -822,9 +823,21 @@ use std::time::{Duration, Instant};
 thread_local! {
     /// Whether the library's walk has reached the window.
     static WALKED: Cell<bool> = const { Cell::new(false) };
+    /// Where the drill last began to wait.
+    static WAITS: Cell<Option<&'static Location<'static>>> = const { Cell::new(None) };
 }
 
 pub fn install_bench_hooks(window: &Rc<Window>) {
+    // A drill its launch's time limit ends has said where it waited by then.
+    let mut before = None;
+    glib::timeout_add_seconds_local(10, move || {
+        let at = WAITS.get();
+        if let Some(at) = at.filter(|_| at == before) {
+            eprintln!("bench: still waiting at {at}");
+        }
+        before = at;
+        glib::ControlFlow::Continue
+    });
     if std::env::var_os("COLIBRI_BENCH_SMOKE").is_some() {
         let first = Cell::new(true);
         return after_paint(window, move |window| {
@@ -1095,40 +1108,48 @@ fn only_in_tmp(drill: &str, root: &Path) {
 }
 
 /// Wait until `ready` answers, looking every 20 ms.
-async fn until<T>(
+#[track_caller]
+fn until<T>(
     window: &glib::WeakRef<adw::ApplicationWindow>,
     ready: impl Fn() -> Option<T>,
-) -> T {
-    loop {
-        if window.upgrade().is_none() {
-            std::process::exit(1);
+) -> impl Future<Output = T> {
+    let at = Location::caller();
+    async move {
+        WAITS.set(Some(at));
+        loop {
+            if window.upgrade().is_none() {
+                eprintln!("bench failed: the window went as the drill waited at {at}");
+                std::process::exit(1);
+            }
+            if let Some(found) = ready() {
+                return found;
+            }
+            glib::timeout_future(Duration::from_millis(20)).await;
         }
-        if let Some(found) = ready() {
-            return found;
-        }
-        glib::timeout_future(Duration::from_millis(20)).await;
     }
 }
 
 /// What a wait for nothing in particular says when it gives up.
 const NEVER: &str = "what it waited for never came";
 
-/// Wait at most `secs` seconds for `ready`, then fail `drill` saying `why`.
-async fn soon<T>(
+/// Wait at most `secs` seconds for `ready`, then fail `drill` saying `why` and where it waited.
+#[track_caller]
+fn soon<T>(
     window: &glib::WeakRef<adw::ApplicationWindow>,
     secs: u64,
     drill: &str,
     why: &str,
     ready: impl Fn() -> Option<T>,
-) -> T {
-    let start = Instant::now();
-    until(window, || {
-        if start.elapsed() > Duration::from_secs(secs) {
-            fail(drill, why);
-        }
-        ready()
+) -> impl Future<Output = T> {
+    let (start, at) = (Instant::now(), Location::caller());
+    until(window, move || {
+        ready().or_else(|| {
+            if start.elapsed() > Duration::from_secs(secs) {
+                fail(drill, &format!("{why} ({at})"));
+            }
+            None
+        })
     })
-    .await
 }
 
 /// The library's root once its walk has landed with at least `n` photos in the grid, which must
@@ -1143,9 +1164,19 @@ fn ready(window: &Window, n: u32, drill: &str) -> Option<PathBuf> {
     Some(root)
 }
 
-/// Exit 1 saying why `drill` failed.
+/// Exit 1 saying why `drill` failed, and for each window whether it is the active one, what holds
+/// its keyboard and whether a dialog is over it.
 fn fail(drill: &str, why: &str) -> ! {
     eprintln!("bench {drill} failed: {why}");
+    let windows = gtk::is_initialized_main_thread().then(gtk::Window::list_toplevels);
+    for window in windows.into_iter().flatten() {
+        if let Ok(window) = window.downcast::<adw::ApplicationWindow>() {
+            let keyboard = GtkWindowExt::focus(&window)
+                .map(|w| format!("{} {:?}", w.type_().name(), w.css_classes()));
+            let (active, dialog) = (window.is_active(), window.visible_dialog().is_some());
+            eprintln!("bench {drill} window active={active} keyboard={keyboard:?} dialog={dialog}");
+        }
+    }
     std::process::exit(1);
 }
 
@@ -1179,11 +1210,13 @@ fn settled(window: &Window) -> bool {
 }
 
 /// Run `drill` after each painted frame until it says it is done, then quit.
+#[track_caller]
 fn after_paint(window: &Rc<Window>, drill: impl Fn(&Rc<Window>) -> bool + 'static) {
     let Some(clock) = window.window.frame_clock() else {
         eprintln!("bench: the window has no frame clock");
         std::process::exit(1);
     };
+    WAITS.set(Some(Location::caller()));
     let (window, done) = (Rc::downgrade(window), Cell::new(false));
     clock.connect_after_paint(move |_| {
         let Some(window) = window.upgrade().filter(|_| !done.get()) else {
