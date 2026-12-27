@@ -75,8 +75,29 @@ pub(crate) fn walk(
     tell: Option<&Sender<Event>>,
     stop: &AtomicBool,
 ) -> Result<Walked> {
+    walk_in(index, root, dir, false, watch, tell, stop)
+}
+
+/// [`walk`] the folder `root` alone and none below it, as a loose library lists its photos.
+pub(crate) fn walk_alone(index: &mut Index, root: &Path) -> Result<Walked> {
+    // One that does not list fails here, before its photos read as removed.
+    std::fs::read_dir(root).map_err(|e| Error::io(root.display(), e))?;
+    let stop = AtomicBool::new(false);
+    walk_in(index, root, "", true, &mut |_| {}, None, &stop)
+}
+
+fn walk_in(
+    index: &mut Index,
+    root: &Path,
+    dir: &str,
+    alone: bool,
+    watch: &mut dyn FnMut(&Path),
+    tell: Option<&Sender<Event>>,
+    stop: &AtomicBool,
+) -> Result<Walked> {
     let mut listing = Listing {
         root,
+        alone,
         canonical_root: root.canonicalize().unwrap_or_else(|_| root.to_path_buf()),
         followed: Vec::new(),
         folders: Vec::new(),
@@ -373,6 +394,8 @@ fn unnamed(path: &Path) -> usize {
 /// A walk's listing as it goes.
 struct Listing<'a> {
     root: &'a Path,
+    /// Whether it lists the root's own photos and no folder below it, removing nothing there.
+    alone: bool,
     canonical_root: PathBuf,
     /// The targets of the links followed so far, each walked once.
     followed: Vec<PathBuf>,
@@ -409,7 +432,9 @@ impl Listing<'_> {
         let mut entries: Vec<_> = entries
             .filter_map(|e| {
                 let Ok(name) = e.file_name().into_string() else {
-                    self.unnamed += unnamed(&e.path());
+                    if !(self.alone && e.path().is_dir()) {
+                        self.unnamed += unnamed(&e.path());
+                    }
                     return None;
                 };
                 if !rel.is_empty() && crate::rename::is_journal::<crate::rename::Disk>(&name) {
@@ -418,7 +443,7 @@ impl Listing<'_> {
                 let link = e.file_type().ok()?.is_symlink();
                 // Following a link, whose target is what the walk lists.
                 let meta = std::fs::metadata(e.path()).ok()?;
-                if !link && crate::fs::left_behind(&name, &meta, now) {
+                if !link && !self.alone && crate::fs::left_behind(&name, &meta, now) {
                     tracing::info!("Removing {}, which a crash left behind", e.path().display());
                     let _ = std::fs::remove_file(e.path());
                 }
@@ -440,7 +465,7 @@ impl Listing<'_> {
                 _ => format!("{rel}/{name}"),
             };
             if meta.is_dir() {
-                if !link || self.admit(&path.join(name)) {
+                if !self.alone && (!link || self.admit(&path.join(name))) {
                     below.push(child);
                 }
             } else if let Some(kind) = Kind::of(Path::new(name)).filter(|_| meta.is_file()) {
@@ -634,6 +659,7 @@ pub(crate) mod tests {
         }
         let list = |now| {
             let mut listing = Listing {
+                alone: false,
                 root: root.path(),
                 canonical_root: root.path().to_path_buf(),
                 followed: Vec::new(),

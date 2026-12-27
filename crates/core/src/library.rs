@@ -270,9 +270,13 @@ impl Library {
         }
         put_back(dir, &events);
         let mut listed = index.lock().unwrap_or_else(PoisonError::into_inner);
-        walk::sync(&mut listed, dir, &own_photos(dir)?, &AtomicBool::new(false))?;
+        let walked = walk::walk_alone(&mut listed, dir)?;
         drop(listed);
+        if walked.unnamed > 0 {
+            let _ = events.send(Event::Unnamed(walked.unnamed));
+        }
         let _ = events.send(Event::Walked);
+        let mut links = walked.links.unwrap_or_default();
         let (root, shared) = (dir.to_path_buf(), index.clone());
         std::thread::Builder::new()
             .name("colibri-loose".to_string())
@@ -287,7 +291,7 @@ impl Library {
                         Msg::Content(_) => continue,
                         Msg::Stop => break,
                     };
-                    match take_loose(&shared, &root, news) {
+                    match take_loose(&shared, &root, news, &mut links) {
                         Ok(walked) => report(&events, walked),
                         Err(e) => tracing::warn!("indexing {}: {e}", root.display()),
                     }
@@ -914,44 +918,34 @@ fn put_back(root: &Path, events: &Sender<Event>) {
     }
 }
 
-/// The names of the photos directly in the folder `dir`, as a loose library lists them.
-fn own_photos(dir: &Path) -> Result<Vec<String>> {
-    let listed = std::fs::read_dir(dir).map_err(|e| Error::io(dir.display(), e))?;
-    Ok((listed.flatten())
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| !name.starts_with('.') && Kind::of(Path::new(name)).is_some())
-        .collect())
-}
-
 /// Bring the `index` of the loose folder `dir` up to what its watch heard: the photos it names
-/// directly in the folder, by themselves or by their sidecars, or every photo the folder or the
-/// index holds where the kernel dropped news.
+/// directly in the folder, by themselves or by their sidecars, or the whole folder where the kernel
+/// dropped news or it names one of the folder's `links`, which may hide or show another.
 // ponytail: the index is held while the files read, so a read of the window's waits that long;
 // read them first and write after if a folder of large RAWs makes that felt.
-fn take_loose(index: &Mutex<Index>, dir: &Path, news: News) -> Result<Walked> {
+fn take_loose(
+    index: &Mutex<Index>,
+    dir: &Path,
+    news: News,
+    links: &mut Vec<String>,
+) -> Result<Walked> {
     let mut index = index.lock().unwrap_or_else(PoisonError::into_inner);
-    let rels: Vec<String> = match news {
-        News::Rescan => {
-            let held = index.photos("", true, &Query::default())?;
-            own_photos(dir)?
-                .into_iter()
-                .chain(held.into_iter().map(|p| p.rel))
-                .collect()
+    if let News::Paths(paths) = news {
+        let mut listed = HashMap::new();
+        let mut rels: Vec<String> = (paths.iter().filter_map(|path| rel_of(dir, path)))
+            .filter(|rel| !rel.contains('/'))
+            .flat_map(|rel| photos_of(dir, rel, &mut listed))
+            .collect();
+        rels.sort_unstable();
+        rels.dedup();
+        let linked = |rel: &String| links.contains(rel) || dir.join(rel).is_symlink();
+        if !rels.iter().any(linked) {
+            return walk::sync(&mut index, dir, &rels, &AtomicBool::new(false));
         }
-        News::Paths(paths) => {
-            let mut listed = HashMap::new();
-            (paths.iter().filter_map(|path| rel_of(dir, path)))
-                .filter(|rel| !rel.contains('/'))
-                .flat_map(|rel| photos_of(dir, rel, &mut listed))
-                .collect()
-        }
-    };
-    let mut seen = HashSet::new();
-    let rels: Vec<String> = rels
-        .into_iter()
-        .filter(|r| seen.insert(r.clone()))
-        .collect();
-    walk::sync(&mut index, dir, &rels, &AtomicBool::new(false))
+    }
+    let mut walked = walk::walk_alone(&mut index, dir)?;
+    *links = walked.links.take().unwrap_or_default();
+    Ok(walked)
 }
 
 /// The photos whose rows a change at `rel` may touch: the photo itself, the photo of its
@@ -1106,6 +1100,31 @@ mod tests {
         let photo = loose.photo_at("IMG_0101.JPG").unwrap().unwrap();
         assert_eq!(photo.meta.rating, Some(4));
         assert!(!root.path().join(":memory:").exists() && !Path::new(":memory:").exists());
+    }
+
+    /// A loose folder shows a photo once beside a link to it, and the link once it leads elsewhere,
+    /// and says how many of its own photos it leaves out for their names.
+    #[test]
+    fn a_loose_folder_shows_a_linked_photo_once_and_says_what_it_leaves_out() {
+        use std::os::unix::ffi::OsStrExt as _;
+        let root = library();
+        let alps = root.path().join("2025/2025-08 Alps");
+        let raw = |name: &[u8]| alps.join(std::ffi::OsStr::from_bytes(name));
+        fs::write(raw(b"\xff.jpg"), "x").unwrap();
+        fs::create_dir(raw(b"\xfe")).unwrap();
+        fs::write(raw(b"\xfe").join("a.jpg"), "x").unwrap();
+        fs::copy(alps.join("IMG_0101.JPG"), root.path().join("away.jpg")).unwrap();
+        std::os::unix::fs::symlink("IMG_0101.JPG", alps.join("best.jpg")).unwrap();
+        let (loose, events) = Library::loose(&alps).unwrap();
+        let heard = until(&events, &Event::Walked);
+        assert_eq!(heard, [Event::Unnamed(1), Event::Walked]);
+        let shown = |rel: &str| loose.photo_at(rel).unwrap().is_some();
+        assert!(shown("IMG_0101.JPG") && !shown("best.jpg"));
+
+        fs::remove_file(alps.join("best.jpg")).unwrap();
+        std::os::unix::fs::symlink("../../away.jpg", alps.join("best.jpg")).unwrap();
+        until(&events, &Event::Changed("best.jpg".to_string()));
+        assert!(shown("best.jpg"));
     }
 
     /// A loose folder's watch brings in a photo another tool adds, changes and removes there, and
