@@ -30,7 +30,7 @@ use colibri_api::transfer::{self, Cache};
 use colibri_api::{Error, Result, ssh};
 use colibri_core::fs::Etag;
 use colibri_core::index::{Index, Timeline};
-use colibri_core::{Event, Kind, Meta, Photo, Query, library, paths, sidecar, thumb};
+use colibri_core::{Coming, Event, Kind, Meta, Photo, Query, library, paths, sidecar, thumb};
 
 use crate::http::{PREVIEWS, Server};
 use crate::walk::Sidecars;
@@ -38,14 +38,6 @@ use crate::walk::Sidecars;
 /// How often the worker asks the server whether the library changed, one request when it has
 /// not, since WebDAV tells a client of no change. The Nextcloud desktop client asks as often.
 pub const POLL: Duration = Duration::from_secs(30);
-
-/// The photos the walk under way has listed and has yet to read, and how many it listed, so the
-/// window can hold their places until each lands as [`Event::Changed`].
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
-pub struct Coming {
-    pub photos: Vec<String>,
-    pub listed: usize,
-}
 
 pub struct DavLibrary {
     server: Arc<Server>,

@@ -587,7 +587,7 @@ impl Window {
 
     /// Fill the operation bar of an opening by how much of `coming` has landed, once the walk
     /// has listed what it reads.
-    pub(crate) fn fill_loading(&self, coming: &colibri_dav::Coming) {
+    pub(crate) fn fill_loading(&self, coming: &colibri_core::Coming) {
         if let Some(loading) = self.loading.borrow().as_ref().filter(|_| coming.listed > 0) {
             loading.fill(1.0 - coming.photos.len() as f64 / coming.listed as f64);
         }

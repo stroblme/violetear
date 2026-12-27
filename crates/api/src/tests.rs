@@ -2,7 +2,7 @@
 //! bytes fetched by a local `sh` in place of ssh, on a generated library in a temp dir.
 
 use colibri_core::testing::{generate, wait};
-use colibri_core::{Event, Flag, Gps, Label, Meta, Query, sidecar};
+use colibri_core::{Coming, Event, Flag, Gps, Label, Meta, Query, sidecar};
 
 use crate::remote::RemoteLibrary;
 use crate::rpc::{self, Hello};
@@ -378,4 +378,42 @@ fn a_long_answer_comes_in_parts_and_reads_whole() {
     let answer: Vec<u32> = client.call("photos_under", serde_json::json!([])).unwrap();
     assert_eq!(answer, (0..2500).collect::<Vec<u32>>());
     assert_eq!(server.join().unwrap(), 2500usize.div_ceil(rpc::PART));
+}
+
+/// What the host's events say is coming goes photo by photo as each lands, starts anew with the
+/// next walk and goes whole with one cut short, before the window hears of any of it.
+#[test]
+fn what_a_host_says_is_coming_goes_as_it_lands() {
+    use std::io::Write;
+    let (_server_in, client_out) = std::io::pipe().unwrap();
+    let (client_in, mut server_out) = std::io::pipe().unwrap();
+    let (events, heard) = std::sync::mpsc::channel();
+    let client = rpc::Client::new(
+        Box::new(client_out),
+        Box::new(client_in),
+        events,
+        String::new(),
+    );
+    let coming = |rels: &str| {
+        rels.split_whitespace()
+            .map(String::from)
+            .collect::<Vec<_>>()
+    };
+    let landed = |rel: &str| Event::Changed(rel.to_string());
+    for (event, photos, listed) in [
+        (Event::Coming(coming("a b")), "a b", 2),
+        (Event::Coming(coming("c")), "a b c", 3),
+        (landed("a"), "b c", 3),
+        (landed("rated-meanwhile"), "b c", 3),
+        (landed("b"), "c", 3),
+        (landed("c"), "", 3),
+        (Event::Coming(coming("d")), "d", 1),
+        (Event::Coming(coming("")), "", 0),
+    ] {
+        let note = serde_json::json!({"jsonrpc": "2.0", "method": "event", "params": event});
+        writeln!(server_out, "{note}").unwrap();
+        assert_eq!(heard.recv().unwrap(), event);
+        let photos = coming(photos);
+        assert_eq!(client.coming(), Coming { photos, listed });
+    }
 }

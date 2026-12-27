@@ -578,7 +578,10 @@
 //!   `bench dav-loading landing photos=<m> places=<n> rows=<k> bar=<shown>` once some have landed
 //!   with the operation bar up, and `bench dav-loading landed photos=<m> rows=0 bar=off
 //!   said-empty=<bool>` once the walk has landed, whether the grid said it was empty meanwhile.
-//!   `COLIBRI_BENCH_DAV_SHOTS=<folder>` takes a picture at the last two.
+//!   `COLIBRI_BENCH_LOADING_SHOTS=<folder>` takes a picture at the last two.
+//! - `COLIBRI_BENCH_REMOTE_LOADING=<library>` with a library inside `/tmp`: the same of a library
+//!   served by `colibri-cli serve` on a pipe, with 40,000 photos more made in it, so its walk
+//!   outlasts the window's first answers, printed as `bench remote-loading …`.
 //! - `COLIBRI_BENCH_WINDOWS=1` with a folder inside `/tmp`: runs New Window twice and prints
 //!   `bench windows new windows=2 start=true`, opens the launch's empty library from the first
 //!   window as Open Folder… does and prints `bench windows folder windows=2 here=<name>
@@ -999,7 +1002,10 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
         sidebar::sidebar(window, PathBuf::from(shots));
     }
     if let Some(root) = std::env::var_os("COLIBRI_BENCH_DAV_LOADING") {
-        remote::dav_loading(window, PathBuf::from(root));
+        remote::loading(window, PathBuf::from(root), true);
+    }
+    if let Some(root) = std::env::var_os("COLIBRI_BENCH_REMOTE_LOADING") {
+        remote::loading(window, PathBuf::from(root), false);
     }
     if std::env::var_os("COLIBRI_BENCH_WINDOWS").is_some() {
         windows::windows(window);

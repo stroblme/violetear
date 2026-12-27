@@ -11,9 +11,11 @@ use std::ffi::OsStr;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Sender;
 
 use crate::fs::Etag;
 use crate::index::{self, Index};
+use crate::library::Event;
 use crate::photo::{Exif, Kind, Meta};
 use crate::sidecar::Listed;
 use crate::{Error, Result, exif, sidecar};
@@ -41,7 +43,8 @@ pub struct Stat {
     pub xmp_mtime_ns: Option<i64>,
 }
 
-/// What a walk wrote: the photos whose rows it wrote, read first, and those whose rows it deleted.
+/// What a walk wrote: the photos whose rows it wrote, read first, but for those it told of as they
+/// landed, and those whose rows it deleted.
 #[derive(Debug, Default)]
 pub(crate) struct Walked {
     pub changed: Vec<String>,
@@ -60,13 +63,16 @@ pub(crate) struct Walked {
 
 /// Walk the folder `dir` of the library at `root`, `""` being the whole library, and bring its
 /// rows in the index up to what is on disk. `watch` is given each folder before it is listed, so
-/// a change made after the listing is heard. `stop` ends it as [`Error::Cancelled`] at the next
-/// file, a listing cut short writing nothing, so no photo it missed reads as removed.
+/// a change made after the listing is heard. `tell` hears of the photos it is to read once they and
+/// their folders are in ([`Event::Coming`]), the oldest first, and of each once its row is. `stop`
+/// ends it as [`Error::Cancelled`] at the next file, a listing cut short writing nothing, so no
+/// photo it missed reads as removed.
 pub(crate) fn walk(
     index: &mut Index,
     root: &Path,
     dir: &str,
     watch: &mut dyn FnMut(&Path),
+    tell: Option<&Sender<Event>>,
     stop: &AtomicBool,
 ) -> Result<Walked> {
     let mut listing = Listing {
@@ -105,7 +111,7 @@ pub(crate) fn walk(
     } = listing;
     // Which of several files is a photo's own takes the whole library to tell.
     if !dir.is_empty() && !links.is_empty() {
-        return walk(index, root, "", watch, stop);
+        return walk(index, root, "", watch, tell, stop);
     }
     let links = (dir.is_empty()).then(|| once(root, &mut files, &links));
 
@@ -116,7 +122,7 @@ pub(crate) fn walk(
         .cloned()
         .collect();
     removed.sort_unstable();
-    let changed: Vec<File> = (files.into_iter())
+    let mut changed: Vec<File> = (files.into_iter())
         .filter(|f| known.get(&f.rel) != Some(&f.stat))
         .collect();
 
@@ -143,7 +149,17 @@ pub(crate) fn walk(
         tx.commit()?;
     }
 
-    write(index, root, &changed, &removed, stop)?;
+    if let Some(tell) = tell.filter(|_| !changed.is_empty()) {
+        // As most photos' mtimes follow their capture, they mostly append to a grid sorted by it.
+        changed.sort_by_key(|f| f.stat.mtime_ns);
+        for part in changed.chunks(BATCH) {
+            let _ = tell.send(Event::Coming(part.iter().map(|f| f.rel.clone()).collect()));
+        }
+    }
+    write(index, root, &changed, &removed, tell, stop)?;
+    if tell.is_some() {
+        changed.clear();
+    }
     if dir.is_empty() {
         // Every photo has its row. One that fails, as on a busy index, is made up for by the next.
         let _ = index.connection().execute("DELETE FROM hashed", []);
@@ -207,7 +223,7 @@ pub(crate) fn sync(
             _ => {}
         }
     }
-    write(index, root, &changed, &removed, stop)?;
+    write(index, root, &changed, &removed, None, stop)?;
     Ok(Walked {
         changed: changed.into_iter().map(|f| f.rel).collect(),
         removed,
@@ -258,12 +274,13 @@ fn file(rel: String, kind: Kind, meta: &std::fs::Metadata, xmp_mtime_ns: Option<
 }
 
 /// Delete the rows of `removed`, then read `changed` on the pool and write their rows, a batch a
-/// transaction, until `stop`.
+/// transaction, `tell` hearing of each photo once its row is in, until `stop`.
 fn write(
     index: &mut Index,
     root: &Path,
     changed: &[File],
     removed: &[String],
+    tell: Option<&Sender<Event>>,
     stop: &AtomicBool,
 ) -> Result<()> {
     if !removed.is_empty() {
@@ -285,6 +302,11 @@ fn write(
             .collect();
         index::put_all(&tx, &files)?;
         tx.commit()?;
+        if let Some(tell) = tell {
+            for file in batch {
+                let _ = tell.send(Event::Changed(file.rel.clone()));
+            }
+        }
     }
     Ok(())
 }
@@ -517,7 +539,7 @@ pub(crate) mod tests {
     }
 
     fn walk_all(index: &mut Index, root: &Path) -> Walked {
-        walk(index, root, "", &mut |_| {}, &AtomicBool::new(false)).unwrap()
+        walk(index, root, "", &mut |_| {}, None, &AtomicBool::new(false)).unwrap()
     }
 
     #[test]
@@ -585,7 +607,7 @@ pub(crate) mod tests {
         let stopped = |index: &mut Index| {
             let stop = AtomicBool::new(false);
             let watch = &mut |_: &Path| stop.store(true, Ordering::Relaxed);
-            walk(index, root.path(), "", watch, &stop).map(|_| ())
+            walk(index, root.path(), "", watch, None, &stop).map(|_| ())
         };
         assert_eq!(stopped(&mut index), Err(Error::Cancelled));
         assert!(index.folders().unwrap().is_empty());
@@ -686,7 +708,7 @@ pub(crate) mod tests {
         // A walk of a folder that holds a link walks all, as the first by path may lie elsewhere.
         fs::remove_file(root.path().join("2026/IMG_1.jpg")).unwrap();
         let stop = AtomicBool::new(false);
-        let walked = walk(&mut index, root.path(), "Scans", &mut |_| {}, &stop).unwrap();
+        let walked = walk(&mut index, root.path(), "Scans", &mut |_| {}, None, &stop).unwrap();
         assert_eq!(walked.changed, ["Scans/a.jpg"]);
         assert_eq!(walked.removed, ["2026/IMG_1.jpg"]);
     }

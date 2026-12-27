@@ -21,8 +21,8 @@ use colibri_core::quality::{Suspect, Thresholds};
 use colibri_core::rename::{self, Plan, Report};
 use colibri_core::similar::Alike;
 use colibri_core::stack::{self, Stack};
-use colibri_core::{Gps, Library, Meta, Photo, Query, paths, thumb};
-use colibri_dav::{Coming, DavLibrary};
+use colibri_core::{Coming, Gps, Library, Meta, Photo, Query, paths, thumb};
+use colibri_dav::DavLibrary;
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -174,12 +174,13 @@ impl Source {
     }
 
     /// The photos the walk under way has listed and has yet to read, which the grid and the
-    /// Folders pane hold the places of, and none where its walk tells nothing before its end, as a
-    /// folder's here or a host's.
+    /// Folders pane hold the places of, and none for a folder here, whose walk tells nothing before
+    /// its end.
     pub fn coming(&self) -> Coming {
         match self {
             Source::Dav(library) => library.coming(),
-            _ => Coming::default(),
+            Source::Ssh { library, .. } => library.coming(),
+            Source::Local(_) => Coming::default(),
         }
     }
 

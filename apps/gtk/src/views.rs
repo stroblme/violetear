@@ -244,6 +244,12 @@ impl Window {
         let id = glib::timeout_add_local_once(SETTLE, move || {
             if let Some(window) = weak.upgrade() {
                 window.soon.take();
+                // While an opening's photos land, their news waits for the answer still on its way,
+                // which crosses a host's link whole.
+                if window.loading.borrow().is_some() && window.grid().is_some_and(|g| !g.settled())
+                {
+                    return window.refresh_soon();
+                }
                 window.refresh_folders();
                 window.refresh_timeline();
                 if let Some(grid) = window.grid() {

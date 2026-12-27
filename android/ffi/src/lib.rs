@@ -114,6 +114,7 @@ impl Event {
             // a rename put back reports the photos it moved. What a walk left out it does not say.
             library::Event::Unwatched
             | library::Event::Walking(_)
+            | library::Event::Coming(_)
             | library::Event::Analysed { .. }
             | library::Event::PutBack(_)
             | library::Event::Unnamed(_) => None,

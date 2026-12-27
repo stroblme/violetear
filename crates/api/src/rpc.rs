@@ -20,7 +20,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use colibri_core::fs::Etag;
-use colibri_core::{Event, Gps, Library, paths, rename, thumb, trash};
+use colibri_core::{Coming, Event, Gps, Library, paths, rename, thumb, trash};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -127,10 +127,39 @@ pub struct Client {
     closing: Arc<AtomicBool>,
     /// When the reader last read a byte, which a call's deadline counts from.
     heard: Arc<Mutex<Instant>>,
+    /// What the host's walk has yet to read, as its events said.
+    coming: Arc<Mutex<Awaited>>,
     /// Stops the heartbeat, as the reader does when the host has gone.
     stop: Sender<()>,
     /// The reader and the heartbeat.
     threads: Mutex<Vec<JoinHandle<()>>>,
+}
+
+/// The photos a walk on the host said are coming, and how many of them, from the first on, have
+/// landed since.
+#[derive(Default)]
+struct Awaited {
+    photos: Vec<String>,
+    landed: usize,
+}
+
+impl Awaited {
+    /// Take in what `event` says of them, before the window hears it.
+    fn hear(&mut self, event: &Event) {
+        match event {
+            Event::Coming(photos) if !photos.is_empty() => {
+                // Those of a walk before this one have all landed.
+                if self.landed == self.photos.len() {
+                    *self = Awaited::default();
+                }
+                self.photos.extend_from_slice(photos);
+            }
+            // They land in the order they were said in.
+            Event::Changed(rel) if self.photos.get(self.landed) == Some(rel) => self.landed += 1,
+            Event::Coming(_) | Event::Walked | Event::WorkerGone(_) => *self = Awaited::default(),
+            _ => {}
+        }
+    }
 }
 
 impl Client {
@@ -148,21 +177,27 @@ impl Client {
         let dead = Arc::new(AtomicBool::new(false));
         let closing = Arc::new(AtomicBool::new(false));
         let heard = Arc::new(Mutex::new(Instant::now()));
+        let coming = Arc::<Mutex<Awaited>>::default();
         let (stop, stopped) = channel();
         let reader = std::thread::Builder::new()
             .name("colibri-rpc".to_string())
             .spawn({
                 let (pending, dead, closing) = (pending.clone(), dead.clone(), closing.clone());
                 let (stop, heard) = (stop.clone(), heard.clone());
+                let coming = coming.clone();
                 let input = Heard {
                     input,
                     heard: heard.clone(),
                 };
                 move || {
+                    let tell = |event: Event| {
+                        locked(&coming).hear(&event);
+                        let _ = events.send(event);
+                    };
                     for line in BufReader::new(input).lines() {
                         let Ok(line) = line else { break };
                         match serde_json::from_str::<Value>(&line) {
-                            Ok(msg) => route(msg, &pending, &events),
+                            Ok(msg) => route(msg, &pending, &tell),
                             Err(e) => tracing::warn!("unreadable line from the host: {e}"),
                         }
                     }
@@ -172,7 +207,7 @@ impl Client {
                     locked(&pending).clear();
                     let _ = stop.send(());
                     if !closing.load(Ordering::SeqCst) {
-                        let _ = events.send(Event::WorkerGone(lost));
+                        tell(Event::WorkerGone(lost));
                     }
                 }
             })
@@ -199,8 +234,18 @@ impl Client {
             dead,
             closing,
             heard,
+            coming,
             stop,
             threads: Mutex::new(reader.into_iter().chain(heartbeat).collect()),
+        }
+    }
+
+    /// The photos the walk under way on the host has listed and has yet to read.
+    pub fn coming(&self) -> Coming {
+        let awaited = locked(&self.coming);
+        Coming {
+            photos: awaited.photos[awaited.landed..].to_vec(),
+            listed: awaited.photos.len(),
         }
     }
 
@@ -304,7 +349,7 @@ fn unreadable(method: &str, e: serde_json::Error) -> Error {
 }
 
 /// One line from the host, an answer or a part of one for its caller, or an event for the window.
-fn route(mut msg: Value, pending: &Waiting, events: &Sender<Event>) {
+fn route(mut msg: Value, pending: &Waiting, tell: &dyn Fn(Event)) {
     if let Some(id) = msg.get("id").and_then(Value::as_u64) {
         let answer = match msg.get("error") {
             Some(e) => Err(from_wire(e)),
@@ -323,9 +368,7 @@ fn route(mut msg: Value, pending: &Waiting, events: &Sender<Event>) {
         }
     } else if msg.get("method").and_then(Value::as_str) == Some("event") {
         match serde_json::from_value::<Event>(msg["params"].clone()) {
-            Ok(event) => {
-                let _ = events.send(event);
-            }
+            Ok(event) => tell(event),
             Err(e) => tracing::warn!("unreadable event from the host: {e}"),
         }
     }
@@ -406,7 +449,7 @@ pub(crate) fn serve_with(
         .canonicalize()
         .map_err(|e| colibri_core::Error::io(root.display(), e))
         .and_then(|root| match root.is_dir() {
-            true => Library::open_at(&root, cache).map(|opened| (root, opened)),
+            true => Library::open_served_at(&root, cache).map(|opened| (root, opened)),
             false => Err(colibri_core::Error::Io(format!(
                 "{} is no folder",
                 root.display()

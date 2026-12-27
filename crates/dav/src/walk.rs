@@ -20,11 +20,11 @@ use colibri_api::transfer::SESSIONS;
 use colibri_api::{Error, Result};
 use colibri_core::index::{self, File, Index, Stat};
 use colibri_core::sidecar::{self, Store};
-use colibri_core::{Event, Exif, Kind, Meta, exif, video};
+use colibri_core::{Coming, Event, Exif, Kind, Meta, exif, video};
 use rusqlite::{OptionalExtension, params};
 
 use crate::http::{Entry, Server};
-use crate::{Coming, lock};
+use crate::lock;
 
 /// The walk's own tables: the etag of each folder whose rows are in, and of each photo with the
 /// stamp of its sidecars and Nextcloud's id of it. An index of an older schema goes with them, so

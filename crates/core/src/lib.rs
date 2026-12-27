@@ -37,6 +37,6 @@ mod walk;
 mod watch;
 
 pub use error::{Error, Result};
-pub use library::{Event, Library};
+pub use library::{Coming, Event, Library};
 pub use photo::{Exif, Flag, Gps, Kind, Label, Meta, Photo};
 pub use query::Query;

@@ -18,7 +18,7 @@ use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
 use colibri_core::rename::{Plan, Report};
 use colibri_core::similar::Alike;
-use colibri_core::{Event, Gps, Meta, Photo, Query};
+use colibri_core::{Coming, Event, Gps, Meta, Photo, Query};
 use serde_json::json;
 
 use crate::rpc::{Bytes, Client, Hello};
@@ -250,6 +250,12 @@ impl RemoteLibrary {
     /// on the host, over what they read as there now, and into its index, answering what they hold.
     pub fn edit_meta(&self, rel: &str, before: &Meta, after: &Meta) -> Result<Meta> {
         self.client.call("edit_meta", json!([rel, before, after]))
+    }
+
+    /// The photos the walk under way on the host has listed and has yet to read, none between
+    /// walks, as its events said, so nothing is asked of the host.
+    pub fn coming(&self) -> Coming {
+        self.client.coming()
     }
 
     /// Write each place `planned` into its photo's sidecars on the host and into its index in one

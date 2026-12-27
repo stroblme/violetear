@@ -49,6 +49,11 @@ pub enum Event {
     /// A folder was made or removed, which no photo's news tells of where it is empty, so the
     /// folders are to be listed again.
     Folders,
+    /// Photos a walk has listed, their folders with them, and has yet to read, in the order it
+    /// reads them, each then told of as [`Changed`](Event::Changed) once its row is in. A long list
+    /// comes in parts, and an empty one says that none are coming any more, the walk having failed.
+    /// Only a library opened by [`Library::open_served_at`] says so.
+    Coming(Vec<String>),
     /// inotify refused to watch a folder for want of budget (`fs.inotify.max_user_watches`), so
     /// such a folder's changes are heard of only at the next walk. Said once a worker.
     Unwatched,
@@ -73,6 +78,14 @@ pub enum Event {
     /// The open's walk left out this many photos, as their names or those of the folders they lie
     /// in are no UTF-8, which the index keeps names in.
     Unnamed(usize),
+}
+
+/// The photos a walk under way has listed and has yet to read, and how many it listed, so the
+/// window can hold their places until each lands as [`Event::Changed`].
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct Coming {
+    pub photos: Vec<String>,
+    pub listed: usize,
 }
 
 /// What stands in for content search's model in a build without it, where none can be opened, so
@@ -106,6 +119,17 @@ mod no_content {
 
 /// A model and the store of the vectors it made ([`index::content_path_in`]).
 type Content = (Arc<Model>, PathBuf);
+
+/// How a library is opened.
+#[derive(Clone, Copy, PartialEq)]
+enum How {
+    /// With the watcher and the analysis pass.
+    Watched,
+    /// With neither.
+    Unwatched,
+    /// Watched, its walks telling what they list and read as they go.
+    Served,
+}
 
 /// What the worker is asked to do.
 enum Msg {
@@ -147,7 +171,7 @@ impl Library {
     /// [`open`](Self::open) with the index under `cache` in place of colibri's cache dir, as a
     /// test or a drill keeps it.
     pub fn open_at(root: &Path, cache: &Path) -> Result<(Library, Receiver<Event>)> {
-        Library::open_with(root, cache, true)
+        Library::open_with(root, cache, How::Watched)
     }
 
     /// [`open_at`](Self::open_at) with neither the watcher nor the analysis pass, as the phone
@@ -155,10 +179,18 @@ impl Library {
     /// decodes four whole photos at once. The worker walks it at once and again at each
     /// [`rescan`](Self::rescan).
     pub fn open_unwatched_at(root: &Path, cache: &Path) -> Result<(Library, Receiver<Event>)> {
-        Library::open_with(root, cache, false)
+        Library::open_with(root, cache, How::Unwatched)
     }
 
-    fn open_with(root: &Path, cache: &Path, watched: bool) -> Result<(Library, Receiver<Event>)> {
+    /// [`open_at`](Self::open_at) with its walks saying which photos are coming
+    /// ([`Event::Coming`]) and that each has landed once its row is in, as a host tells a window
+    /// elsewhere, which waits long enough for a large library to see it fill. A walk of a library
+    /// here lands too soon for that and says what it read at its end.
+    pub fn open_served_at(root: &Path, cache: &Path) -> Result<(Library, Receiver<Event>)> {
+        Library::open_with(root, cache, How::Served)
+    }
+
+    fn open_with(root: &Path, cache: &Path, how: How) -> Result<(Library, Receiver<Event>)> {
         let db = index::path_in(cache, root)?;
         // Made here, so a read right after the open finds the tables.
         let index = Index::open_at(&db)?;
@@ -172,7 +204,7 @@ impl Library {
             .name("colibri-library".to_string())
             .spawn(move || {
                 report_end(&events, || {
-                    match work(&worker_root, &db, news, &asked, &events, &stopped, watched) {
+                    match work(&worker_root, &db, news, &asked, &events, &stopped, how) {
                         Err(Error::Cancelled) => Ok(()),
                         ended => ended,
                     }
@@ -203,7 +235,7 @@ impl Library {
     pub fn open_once_at(root: &Path, cache: &Path) -> Result<Library> {
         let mut index = Index::open_at(&index::path_in(cache, root)?)?;
         let stop = AtomicBool::new(false);
-        walk::walk(&mut index, root, "", &mut |_| {}, &stop)?;
+        walk::walk(&mut index, root, "", &mut |_| {}, None, &stop)?;
         Ok(Library {
             root: root.to_path_buf(),
             index: Arc::new(Mutex::new(index)),
@@ -629,8 +661,9 @@ fn work(
     asked: &Receiver<Msg>,
     events: &Sender<Event>,
     stop: &AtomicBool,
-    watched: bool,
+    how: How,
 ) -> Result<()> {
+    let watched = how != How::Unwatched;
     let lock = worker_lock(db);
     // A worker before it that panicked has still ended.
     let _alone = lock.lock().unwrap_or_else(PoisonError::into_inner);
@@ -645,6 +678,7 @@ fn work(
             })
             .transpose()?,
         events,
+        tells: how == How::Served,
         analysers: watched
             .then(|| {
                 rayon::ThreadPoolBuilder::new()
@@ -742,6 +776,8 @@ struct Worker<'a> {
     /// `None` for an unwatched library.
     watcher: Option<Watcher>,
     events: &'a Sender<Event>,
+    /// Whether a walk tells what it lists and reads as it goes ([`How::Served`]).
+    tells: bool,
     /// The analysis pass's own threads, apart from the global pool the window's work runs on, and
     /// `None` for an unwatched library, which has no pass.
     analysers: Option<rayon::ThreadPool>,
@@ -782,7 +818,12 @@ impl Worker<'_> {
                 let _ = events.send(Event::Unwatched);
             }
         };
-        let mut walked = walk::walk(&mut self.index, self.root, dir, watch, self.stop)?;
+        let tell = self.tells.then_some(events);
+        let walked = walk::walk(&mut self.index, self.root, dir, watch, tell, self.stop);
+        if let (Err(_), Some(tell)) = (&walked, tell) {
+            let _ = tell.send(Event::Coming(Vec::new()));
+        }
+        let mut walked = walked?;
         if let Some(links) = walked.links.take() {
             self.links = links.into_iter().collect();
         }
@@ -974,6 +1015,35 @@ mod tests {
             }
         }
         seen
+    }
+
+    /// A served library says which photos are coming, the oldest first, before any lands and each as
+    /// it does, and nothing twice, where one opened here says nothing of them.
+    #[test]
+    fn a_served_library_tells_what_is_coming_before_it_reads_it() {
+        let root = library();
+        let photo = root.path().join("Scans/new.jpg");
+        fs::write(&photo, "").unwrap();
+        let old = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(1);
+        (fs::File::open(&photo).unwrap()).set_modified(old).unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let (_served, events) = Library::open_served_at(root.path(), cache.path()).unwrap();
+        let heard = until(&events, &Event::Walked);
+        let Some(Event::Coming(coming)) = heard.first() else {
+            panic!("{heard:?}");
+        };
+        assert_eq!(coming[0], "Scans/new.jpg");
+        let landed = coming.iter().cloned().map(Event::Changed);
+        let want: Vec<Event> = ([heard[0].clone()].into_iter())
+            .chain(landed)
+            .chain([Event::Walked])
+            .collect();
+        assert_eq!(heard, want);
+
+        let cache = tempfile::tempdir().unwrap();
+        let (_here, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        let heard = until(&events, &Event::Walked);
+        assert_eq!(heard.len(), coming.len() + 1, "{heard:?}");
     }
 
     /// The photos no row can name, in a folder of such a name too, are counted once as the library

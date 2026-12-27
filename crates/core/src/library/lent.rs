@@ -137,7 +137,7 @@ impl VectorPass {
 
     fn walk(&self) -> Result<Walked> {
         let mut index = Index::open_at(&index::path_in(&self.cache, &self.root)?)?;
-        walk::walk(&mut index, &self.root, "", &mut |_| {}, &self.stop)?;
+        walk::walk(&mut index, &self.root, "", &mut |_| {}, None, &self.stop)?;
         let store = index::content_path_in(&self.cache, self.model.id());
         attach(&mut index, Some(&(self.model.clone(), store)))?;
         let left = index.owed()?.into_iter();

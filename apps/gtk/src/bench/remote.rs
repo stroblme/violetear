@@ -1,5 +1,5 @@
-//! `COLIBRI_BENCH_REMOTE`, `COLIBRI_BENCH_DAV` and `COLIBRI_BENCH_DAV_LOADING`: a library
-//! elsewhere, opened with no network.
+//! `COLIBRI_BENCH_REMOTE`, `COLIBRI_BENCH_DAV` and their `_LOADING`: a library elsewhere, opened
+//! with no network.
 //!
 //! The ssh drill serves the library through the `colibri-cli serve` beside the app on a local
 //! pipe (`RemoteLibrary::on_pipe`), since neither development machine logs into itself over ssh
@@ -78,21 +78,34 @@ pub fn dav(window: &Rc<Window>, root: PathBuf) {
     });
 }
 
-/// Open the library at `root` through colibri-dav's test server, each answer held back 100 ms,
-/// and print what the window shows while its photos are on their way and once they have landed,
-/// pictured into the folder `COLIBRI_BENCH_DAV_SHOTS` names, if it names one.
-pub fn dav_loading(window: &Rc<Window>, root: PathBuf) {
-    only_in_tmp("dav-loading", &root);
-    let served = Dav::start(&root, true);
-    served.slow(Duration::from_millis(100));
-    let url = served.url.clone();
-    SERVER.set(Some(served));
-    let shots = std::env::var_os("COLIBRI_BENCH_DAV_SHOTS").map(PathBuf::from);
+/// How many photos the ssh loading drill adds to its library, about two seconds of the host's walk
+/// on an idle machine, so it still walks them once the window shows the first.
+const MORE: usize = 40_000;
+
+/// Open the library at `root` through colibri-dav's test server, each answer held back 100 ms, or
+/// on a host with [`MORE`] photos in it, hard links of one, and print what the window shows while
+/// its photos are on their way and once they have landed, pictured into the folder
+/// `COLIBRI_BENCH_LOADING_SHOTS` names, if it names one.
+pub fn loading(window: &Rc<Window>, root: PathBuf, dav: bool) {
+    let drill = if dav { "dav-loading" } else { "remote-loading" };
+    only_in_tmp(drill, &root);
+    if !dav {
+        let (photo, more) = (
+            root.join("2025/2025-08 Alps/IMG_0105.JPG"),
+            root.join("More"),
+        );
+        let made = std::fs::create_dir(&more).and_then(|()| {
+            (0..MORE).try_for_each(|i| std::fs::hard_link(&photo, more.join(format!("{i}.JPG"))))
+        });
+        if let Err(e) = made {
+            fail(drill, &format!("cannot fill {}: {e}", more.display()));
+        }
+    }
+    let shots = std::env::var_os("COLIBRI_BENCH_LOADING_SHOTS").map(PathBuf::from);
     let window = window.clone();
     glib::spawn_future_local(async move {
-        let opened = off_thread("dav", move || DavLibrary::open(&url, "test", "secret"));
-        let (library, events) = landed("dav-loading", opened.await);
-        window.show_source(Source::Dav(Detached::new(library)), events);
+        let (source, events) = open(drill, &root, dav, Duration::from_millis(100)).await;
+        window.show_source(source, events);
         let (mut step, mut said_empty) = (0, false);
         let mut seen: Option<Instant> = None;
         poll(&window, move |window| {
@@ -109,7 +122,7 @@ pub fn dav_loading(window: &Rc<Window>, root: PathBuf) {
             };
             match step {
                 0 if places > 0 => {
-                    println!("bench dav-loading held places={places} photos={photos} rows={rows}");
+                    println!("bench {drill} held places={places} photos={photos} rows={rows}");
                     // A folder of photos opened, whose rows wait for them.
                     for rel in ["2026", "2026/2026-05 Coast"] {
                         window.folders.expand(rel, true);
@@ -118,19 +131,21 @@ pub fn dav_loading(window: &Rc<Window>, root: PathBuf) {
                 1 if places > 0 && photos > 0 && bar != "off" => {
                     // A while later, as GTK lays the bar's fill out at a frame to come.
                     let seen = *seen.get_or_insert_with(Instant::now);
-                    if seen.elapsed() < Duration::from_millis(150) || !shoot("dav-loading.png") {
+                    if seen.elapsed() < Duration::from_millis(150)
+                        || !shoot(&format!("{drill}.png"))
+                    {
                         return false;
                     }
                     println!(
-                        "bench dav-loading landing photos={photos} places={places} rows={rows} bar={bar}"
+                        "bench {drill} landing photos={photos} places={places} rows={rows} bar={bar}"
                     );
                 }
                 2 if WALKED.get() && places == 0 && grid.settled() && grid.painted().is_some() => {
-                    if !shoot("dav-loaded.png") {
+                    if !shoot(&format!("{}ed.png", drill.trim_end_matches("ing"))) {
                         return false;
                     }
                     println!(
-                        "bench dav-loading landed photos={photos} rows={rows} bar={bar} said-empty={said_empty}"
+                        "bench {drill} landed photos={photos} rows={rows} bar={bar} said-empty={said_empty}"
                     );
                     return true;
                 }
@@ -140,6 +155,35 @@ pub fn dav_loading(window: &Rc<Window>, root: PathBuf) {
             false
         });
     });
+}
+
+/// The library at `root` for the drill `drill`, served over WebDAV by colibri-dav's test server,
+/// each answer held back `slow`, or by `colibri-cli serve` on a pipe.
+async fn open(drill: &str, root: &Path, dav: bool, slow: Duration) -> (Source, Receiver<Event>) {
+    if dav {
+        let served = Dav::start(root, true);
+        served.slow(slow);
+        let url = served.url.clone();
+        SERVER.set(Some(served));
+        let opened = off_thread("dav", move || DavLibrary::open(&url, "test", "secret"));
+        let (library, events) = landed(drill, opened.await);
+        return (Source::Dav(Detached::new(library)), events);
+    }
+    let exe = std::env::current_exe().ok();
+    let server = exe.map(|exe| exe.with_file_name("colibri-cli"));
+    let Some(server) = server.filter(|s| s.is_file()) else {
+        fail(drill, "it needs the colibri-cli beside the app");
+    };
+    let Ok(url) = ssh::parse(&format!("ssh://localhost{}", root.display())) else {
+        fail(drill, "the library has no address");
+    };
+    let (cache, served) = (paths::cache_dir().join("remote"), root.to_path_buf());
+    let opened = off_thread("remote", move || {
+        RemoteLibrary::on_pipe(&server, &served, cache)
+    });
+    let (library, events) = landed(drill, opened.await);
+    let library = Detached::new(library);
+    (Source::Ssh { library, url }, events)
 }
 
 /// The library a drill opened, or exit 1 with why it did not open.
@@ -357,34 +401,7 @@ pub fn legs(window: &Rc<Window>) {
         only_in_tmp(&drill, &root);
         let window = window.clone();
         glib::spawn_future_local(async move {
-            let (source, events) = match dav {
-                true => {
-                    let served = Dav::start(&root, true);
-                    let url = served.url.clone();
-                    SERVER.set(Some(served));
-                    let opened =
-                        off_thread("dav", move || DavLibrary::open(&url, "test", "secret"));
-                    let (library, events) = landed(&drill, opened.await);
-                    (Source::Dav(Detached::new(library)), events)
-                }
-                false => {
-                    let exe = std::env::current_exe().ok();
-                    let server = exe.map(|exe| exe.with_file_name("colibri-cli"));
-                    let Some(server) = server.filter(|s| s.is_file()) else {
-                        fail(&drill, "it needs the colibri-cli beside the app");
-                    };
-                    let Ok(url) = ssh::parse(&format!("ssh://localhost{}", root.display())) else {
-                        fail(&drill, "the library has no address");
-                    };
-                    let (cache, served) = (paths::cache_dir().join("remote"), root.clone());
-                    let opened = off_thread("remote", move || {
-                        RemoteLibrary::on_pipe(&server, &served, cache)
-                    });
-                    let (library, events) = landed(&drill, opened.await);
-                    let library = Detached::new(library);
-                    (Source::Ssh { library, url }, events)
-                }
-            };
+            let (source, events) = open(&drill, &root, dav, Duration::ZERO).await;
             window.show_source(source, events);
             let win = window.window.downgrade();
             let why = "the grid never showed the library's photos";

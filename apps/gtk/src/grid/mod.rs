@@ -39,8 +39,7 @@ use adw::prelude::*;
 use colibri_api::Error;
 use colibri_core::query::by_content;
 use colibri_core::stack::Stack;
-use colibri_core::{Exif, Kind, Meta, Photo, Query};
-use colibri_dav::Coming;
+use colibri_core::{Coming, Exif, Kind, Meta, Photo, Query};
 use futures_channel::oneshot;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
@@ -792,7 +791,7 @@ impl Grid {
 
     /// Run `then` once the answer to the newest query asked has landed, or now where it has.
     pub fn once_answered(&self, then: impl FnOnce() + 'static) {
-        match self.answered.get() == self.ticket.get() {
+        match self.settled() {
             true => then(),
             false => {
                 self.then.replace(Some((self.ticket.get(), Box::new(then))));
@@ -1034,7 +1033,6 @@ impl Grid {
     }
 
     /// Whether the newest query asked has landed in the store.
-    #[cfg(feature = "bench")]
     pub fn settled(&self) -> bool {
         self.answered.get() == self.ticket.get()
     }

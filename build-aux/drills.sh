@@ -403,6 +403,11 @@ drill_dav_loading() {
 		elsewhere COLIBRI_BENCH_DAV_LOADING
 }
 
+drill_remote_loading() {
+	expect 'bench remote-loading landed .* said-empty=false' "a library over ssh said it was empty while its host walked it, or held no places for the photos the host had yet to read" \
+		elsewhere COLIBRI_BENCH_REMOTE_LOADING
+}
+
 drill_recent() {
 	expect 'bench recent clicked windows=2 here=third' "a library picked in Open Recent never opened in a window of its own, picking it again opened another window in place of raising its own, or one clicked with Shift held never took the place of the window's own" \
 		on_copy COLIBRI_BENCH_RECENT=1

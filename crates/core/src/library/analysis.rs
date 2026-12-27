@@ -320,6 +320,7 @@ mod tests {
             index: Index::open_at(&index::path_in(cache, root).unwrap()).unwrap(),
             watcher: Some(Watcher::new(|_| {}).unwrap()),
             events,
+            tells: false,
             analysers: Some(rayon::ThreadPoolBuilder::new().build().unwrap()),
             stop,
             measuring: false,

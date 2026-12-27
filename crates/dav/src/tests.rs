@@ -6,10 +6,10 @@ use std::time::Duration;
 
 use colibri_api::Error;
 use colibri_core::testing::{generate, wait};
-use colibri_core::{Event, Flag, Label, Library, Meta, Query, sidecar};
+use colibri_core::{Coming, Event, Flag, Label, Library, Meta, Query, sidecar};
 
+use crate::DavLibrary;
 use crate::test_server::{Dav, Etags};
-use crate::{Coming, DavLibrary};
 
 /// What two libraries should agree on of each photo, the mtime aside, which WebDAV counts in
 /// whole seconds.

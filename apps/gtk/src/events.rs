@@ -66,9 +66,11 @@ impl Window {
             }
         }
         match event {
-            Event::Walked | Event::Changed(_) | Event::Removed(_) | Event::Folders => {
-                self.refresh_soon()
-            }
+            Event::Walked
+            | Event::Changed(_)
+            | Event::Removed(_)
+            | Event::Folders
+            | Event::Coming(_) => self.refresh_soon(),
             Event::Walking(on) => drop(self.walking.replace(on.then(|| self.busy.start()))),
             // Hashes and quality scores, which the similar photos and quality views wait for.
             Event::Analysed {

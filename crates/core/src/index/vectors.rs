@@ -418,7 +418,7 @@ pub(super) mod tests {
         }
         let walk = |index: &mut Index, stop: bool| {
             let stop = std::sync::atomic::AtomicBool::new(stop);
-            crate::walk::walk(index, root.path(), "", &mut |_| {}, &stop).is_ok()
+            crate::walk::walk(index, root.path(), "", &mut |_| {}, None, &stop).is_ok()
         };
         let mut index = open(cache.path(), "a.db");
         assert!(walk(&mut index, false));
