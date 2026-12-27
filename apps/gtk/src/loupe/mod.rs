@@ -60,11 +60,11 @@ pub struct Loupe {
     preview: preview::Preview,
     split: split::Split,
     disk: disk::Disk,
-    /// When `\` was pressed and last repeated, and whether the original showed before, while
-    /// it is held, and the key it was pressed on, whose release ends the hold whatever the
-    /// modifiers let go of first make of it.
-    backslash: Cell<Option<(Instant, Instant, bool)>>,
-    backslash_key: Cell<u32>,
+    /// When `\` was pressed, by the keyboard's clock, and last repeated, and whether the original
+    /// showed before, while it is held, and the key it was last pressed on and when, whose release
+    /// ends the hold whatever the modifiers let go of first make of it.
+    backslash: Cell<Option<(u32, Instant, bool)>>,
+    backslash_key: Cell<(u32, u32)>,
     video: Rc<video::Video>,
     /// Where the photo shown last stood in the grid's list, which a step goes on from once a
     /// search or a removal has taken it out.
@@ -115,7 +115,7 @@ impl Loupe {
             split,
             disk,
             backslash: Cell::new(None),
-            backslash_key: Cell::new(0),
+            backslash_key: Cell::new((0, 0)),
             video,
             at: Cell::new(0),
             forward: Cell::new(true),
@@ -132,10 +132,10 @@ impl Loupe {
     fn connect(self: &Rc<Self>) {
         let keys = gtk::EventControllerKey::new();
         let weak = Rc::downgrade(self);
-        keys.connect_key_pressed(move |_, key, code, state| match weak.upgrade() {
+        keys.connect_key_pressed(move |keys, key, code, state| match weak.upgrade() {
             Some(loupe) => {
                 if key == gdk::Key::backslash {
-                    loupe.backslash_key.set(code);
+                    (loupe.backslash_key).set((code, keys.current_event_time()));
                 }
                 match loupe.key(key, state) {
                     true => glib::Propagation::Stop,
@@ -145,9 +145,9 @@ impl Loupe {
             None => glib::Propagation::Proceed,
         });
         let weak = Rc::downgrade(self);
-        keys.connect_key_released(move |_, _, code, _| {
-            if let Some(loupe) = weak.upgrade().filter(|l| l.backslash_key.get() == code) {
-                loupe.release_backslash();
+        keys.connect_key_released(move |keys, _, code, _| {
+            if let Some(loupe) = weak.upgrade().filter(|l| l.backslash_key.get().0 == code) {
+                loupe.release_backslash(keys.current_event_time());
             }
         });
         self.page.add_controller(keys);

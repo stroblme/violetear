@@ -565,19 +565,20 @@ impl Loupe {
             self.backslash.set(Some((first, now, was)));
             return;
         }
-        self.backslash
-            .set(Some((now, now, self.preview.before.get())));
+        let pressed = self.backslash_key.get().1;
+        (self.backslash).set(Some((pressed, now, self.preview.before.get())));
         self.set_before(true);
     }
 
-    /// `\` released: a tap turns the original on or off from where it was, and a press held for
-    /// GTK's long-press time, as a long-press gesture waits, puts back what showed before it.
-    pub(super) fn release_backslash(&self) {
+    /// `\` released `at`: a tap turns the original on or off from where it was, and a press held
+    /// for GTK's long-press time, as a long-press gesture waits, puts back what showed before it.
+    /// Both by the keyboard's clock, as a busy machine may get to the release long after.
+    pub(super) fn release_backslash(&self, at: u32) {
         let Some((first, _, was)) = self.backslash.take() else {
             return;
         };
         let long = gtk::Settings::default().map_or(500, |s| s.gtk_long_press_time());
-        let held = first.elapsed() >= Duration::from_millis(u64::from(long));
+        let held = at.wrapping_sub(first) >= long;
         self.set_before(if held { was } else { !was });
     }
 
