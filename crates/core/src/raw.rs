@@ -9,6 +9,7 @@
 //! say so.
 //! A development reads the whole file, as its photosites fill most of it.
 
+mod ciff;
 mod highlights;
 mod rcd;
 mod tiles;
@@ -61,7 +62,7 @@ pub(crate) fn preview(path: &Path) -> Result<Option<Source>> {
     let params = RawDecodeParams::default();
     let found = read(path, |file, decoder, whole| {
         // Read first, so a head that lacks it fails before a preview is decoded for nothing.
-        let orientation = match decoder.raw_metadata(file, &params) {
+        let orientation = match metadata(file, decoder) {
             Ok(meta) => meta.exif.orientation,
             // The rest of the file may hold it, as a CR3's does.
             Err(e) if !whole => return Err(e),
@@ -149,7 +150,7 @@ pub(crate) fn develop(path: &Path, half: bool) -> Result<Decoded> {
         {
             config.cfa = cfa;
         }
-        let meta = decoder.raw_metadata(&file, &params).ok();
+        let meta = metadata(&file, decoder.as_ref()).ok();
         // The metadata's, as the embedded preview is turned by.
         let orientation = (meta.as_ref())
             .and_then(|m| m.exif.orientation)
@@ -602,7 +603,7 @@ pub(crate) fn exif(path: &Path) -> Result<Exif> {
     }
     let params = RawDecodeParams::default();
     let (meta, raw) = read(path, |file, decoder, _| {
-        let meta = decoder.raw_metadata(file, &params)?;
+        let meta = metadata(file, decoder)?;
         Ok((meta, decoder.raw_image(file, &params, true).ok()))
     })?;
     let mut exif = fill(&meta);
@@ -692,10 +693,18 @@ fn held(bytes: Vec<u8>) -> RawSource {
 
 /// What rawler reads of `file`, a RAW's first bytes made whole.
 fn said(file: &RawSource) -> Option<RawMetadata> {
-    let params = RawDecodeParams::default();
-    attempt(file, |file, decoder| decoder.raw_metadata(file, &params))
+    attempt(file, metadata)
         .inspect_err(|e| tracing::debug!("no EXIF read from a RAW's head: {e}"))
         .ok()
+}
+
+/// What rawler reads of `file`, and of a CRW, whose EXIF it leaves empty, what its records say.
+fn metadata(file: &RawSource, decoder: &dyn Decoder) -> rawler::Result<RawMetadata> {
+    let mut meta = decoder.raw_metadata(file, &RawDecodeParams::default())?;
+    if decoder.format_hint() == FormatHint::CRW {
+        meta.exif = ciff::exif(file.buf());
+    }
+    Ok(meta)
 }
 
 /// A CR3 of what the first bytes of one say of it alone, `None` where they end before Canon's box
