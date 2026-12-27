@@ -11,11 +11,21 @@
 //! itself. In each small box a pixel becomes `a·L + b`, with `a` the share of the box's variance
 //! above the noise's, so a flat patch is smoothed and an edge stays. It is the simplest
 //! edge-preserving filter that costs the same at any radius and never reverses a gradient, as a
-//! bilateral filter can. Colour noise reduction runs the same filter on a and b over a larger box,
-//! guided by lightness, so colour blotches are smoothed without bleeding across the photo's edges.
-//! What that takes away goes through the local statistics filter of Lee (IEEE PAMI 1980), which
-//! gives back the share of its mean square above the noise's, so two colours of one lightness do
-//! not bleed into each other either.
+//! bilateral filter can.
+//!
+//! Colour noise reduction is the edge-avoiding à trous wavelet of Dammertz, Sewtz, Hanika and
+//! Lensch (HPG 2010), which darktable's denoise (profiled) runs too, on a and b. Each scale blurs
+//! what the one before it left with the same few taps twice as far apart, so coarse blotches go at
+//! the cost of a few small blurs, and a tap counts the less the further its colour or its lightness
+//! lies from the pixel's. The noise shrinks from scale to scale and so does the difference that
+//! still counts, which is how two tones of skin that lie closer than the noise of a pixel stay
+//! apart. darktable weighs 5 × 5 taps, while here a row's five come before a column's, as Pham and
+//! van Vliet split a bilateral filter (ICME 2005).
+//!
+//! What a coarse scale takes away beyond the noise it can hold comes back, as wavelet shrinkage
+//! has it, by Gao's garrote (1998), since the blur alone draws a soft fade out into flat steps.
+//! The noise is a fixed one, where darktable and RawTherapee measure the photo's, so that a part of
+//! the photo comes out as the whole does.
 //!
 //! Sharpening is darktable's sharpen module, an unsharp mask on lightness alone. The detail,
 //! lightness less its Gaussian blur, loses the threshold from its size and comes back amplified.
@@ -93,13 +103,20 @@ impl Detail {
 const LUMA_NOISE: f32 = 0.05;
 /// The luminance filter's box radius, 3 pixels of a 24 MP photo.
 const LUMA_RADIUS: f32 = 0.000_8;
-/// The colour filter's box radius, 16 pixels of a 24 MP photo, since colour noise is coarse.
-const CHROMA_RADIUS: f32 = 0.004;
-/// The lightness variance above which the colour filter takes a box for an edge.
-const CHROMA_EPS: f32 = 1e-4;
-/// The variance in a or b above which the colour filter gives back what it took away. It is that
-/// of noise of 5 % in R, G and B, so stronger noise is smoothed only in part.
-const CHROMA_NOISE: f32 = 7e-4;
+/// The difference in a and b, their distance, from which a tap no longer counts on the colour
+/// filter's finest scale, some ten times what noise of 8 % in R, G and B puts into either of them.
+const CHROMA_FAR: f32 = 0.45;
+/// About what a scale leaves of the noise, and so of that difference on the next one.
+const CHROMA_FALL: f32 = 0.35;
+/// The least that difference falls to, over what coarse blotches differ by and under a step of
+/// 0.06 as two tones of skin have it.
+const CHROMA_NEAR: f32 = 0.045;
+/// The difference in lightness from which a tap no longer counts, on every scale.
+const CHROMA_LIGHT: f32 = 0.25;
+/// The first scale that gives back what it took beyond the noise, and the most it takes for noise,
+/// six times what noise of 8 % leaves there. Each scale after it holds half as much.
+const CHROMA_BACK: u32 = 2;
+const CHROMA_NOISE: f32 = 0.0216;
 /// How many times the detail full sharpening adds back.
 const SHARPEN: f32 = 2.0;
 /// The detail in Oklab lightness that the full threshold leaves unsharpened.
@@ -287,49 +304,115 @@ fn filter_noise(
     if detail.chroma_nr == 0.0 {
         return None;
     }
-    let r = radius(CHROMA_RADIUS, short);
-    guide(l, width, r, mean, var, rows);
-    let s = detail.chroma_nr.min(1.0);
-    let mut smoothed = Vec::new();
-    for plane in [a, b] {
-        // In each box the plane is fitted as `fit·l + offset` by least squares, `fit` damped by
-        // `CHROMA_EPS`, the variance under which a box counts as flat, and each pixel takes the
-        // mean fit of the boxes over it.
-        let mut offset = planes.take(l.len());
-        box_mean(|i| l[i] * plane[i], width, r, rows, fit);
-        box_mean(|i| plane[i], width, r, rows, &mut offset);
-        (fit.par_iter_mut().zip(&mut offset))
-            .zip(var.par_iter().zip(&*mean))
-            .for_each(|((f, o), (v, m))| {
-                *f -= m * *o;
-                *f /= v + CHROMA_EPS;
-                *o -= *f * m;
-            });
-        box_in_place(fit, width, r, rows);
-        box_in_place(&mut offset, width, r, rows);
-        (offset.par_iter_mut().zip(&*fit))
-            .zip(&*l)
-            .for_each(|((o, f), l)| *o += f * l);
-        // What that leaves of the plane is noise where its mean square over the box is within
-        // `CHROMA_NOISE`, and above it an edge in colour, whose share comes back.
-        box_mean(|i| (plane[i] - offset[i]).powi(2), width, r, rows, fit);
-        (offset.par_iter_mut().zip(&*fit))
-            .zip(&*plane)
-            .for_each(|((o, left), v)| {
-                *o += (1.0 - CHROMA_NOISE / left.max(CHROMA_NOISE)) * (v - *o);
-            });
-        match planes.keep {
-            true => smoothed.push(offset),
-            false => {
-                plane
-                    .par_iter_mut()
-                    .zip(&offset)
-                    .for_each(|(v, q)| *v += s * (q - *v));
-                planes.put([offset]);
+    // A save scales a and b to what the slider leaves of them and adds its share of the filter's
+    // output there, while a pipeline sums that output up whole in planes it keeps.
+    let mut kept = (planes.keep).then(|| [(); 2].map(|()| planes.take(l.len())));
+    let mut level = [rows, fit];
+    level[0].copy_from_slice(a);
+    level[1].copy_from_slice(b);
+    let (mut out, share) = match &mut kept {
+        Some(kept) => (kept.each_mut().map(|plane| &mut plane[..]), 1.0),
+        None => ([&mut a[..], &mut b[..]], detail.chroma_nr.min(1.0)),
+    };
+    for (out, level) in out.iter_mut().zip(&level) {
+        (out.par_iter_mut().zip(&**level)).for_each(|(out, v)| *out = (1.0 - share) * v);
+    }
+    for scale in 0..chroma_scales(short) {
+        colour_scale(l, width, scale, &mut level, [mean, var], &mut out, share);
+    }
+    for (out, level) in out.iter_mut().zip(&level) {
+        (out.par_iter_mut().zip(&**level)).for_each(|(out, v)| *out += share * v);
+    }
+    kept
+}
+
+/// The scales the colour filter runs over, five on a 24 MP photo, whose taps reach 62 pixels.
+fn chroma_scales(short: f32) -> u32 {
+    (0.01 * short).log2().round().max(1.0) as u32
+}
+
+/// One scale of the colour filter on `level`, two planes with rows of `width` pixels, blurred
+/// along the rows into `rows` and from there down the columns, the edges repeated. `share` of what
+/// that took away beyond the noise is added to `out`.
+fn colour_scale(
+    l: &[f32],
+    width: usize,
+    scale: u32,
+    [a, b]: &mut [&mut [f32]; 2],
+    [rows_a, rows_b]: [&mut [f32]; 2],
+    [out_a, out_b]: &mut [&mut [f32]; 2],
+    share: f32,
+) {
+    const TAPS: [usize; 4] = [0, 1, 3, 4];
+    let (height, step) = (l.len() / width, 1 << scale);
+    let far = (CHROMA_FAR * CHROMA_FALL.powi(scale as i32)).max(CHROMA_NEAR);
+    let along = rows_a
+        .par_chunks_mut(width)
+        .zip(rows_b.par_chunks_mut(width));
+    along.enumerate().for_each(|(y, to)| {
+        let row = [l, a, b].map(|plane| &plane[y * width..][..width]);
+        let padded = row.map(|row| {
+            let mut padded = vec![row[0]; width + 4 * step];
+            padded[2 * step..][..width].copy_from_slice(row);
+            padded[2 * step + width..].fill(row[width - 1]);
+            padded
+        });
+        let tap = |tap| padded.each_ref().map(|row| &row[tap * step..][..width]);
+        blur_alike(row, TAPS.map(tap), far, to);
+    });
+    let row = |y: usize| [l, &*rows_a, &*rows_b].map(|plane| &plane[y * width..][..width]);
+    (a.par_chunks_mut(width).zip(b.par_chunks_mut(width)))
+        .zip(out_a.par_chunks_mut(width).zip(out_b.par_chunks_mut(width)))
+        .enumerate()
+        .for_each(|(y, ((a, b), (out_a, out_b)))| {
+            let mut to = [(); 2].map(|()| vec![0.0; width]);
+            let [to_a, to_b] = &mut to;
+            let tap = |tap: usize| row((y + tap * step).saturating_sub(2 * step).min(height - 1));
+            blur_alike(row(y), TAPS.map(tap), far, (to_a, to_b));
+            if scale >= CHROMA_BACK {
+                let noise = (CHROMA_NOISE / (1 << (scale - CHROMA_BACK)) as f32).powi(2);
+                for x in 0..width {
+                    let (da, db) = (a[x] - to_a[x], b[x] - to_b[x]);
+                    let back = share * (1.0 - noise / (da * da + db * db).max(noise));
+                    out_a[x] += back * da;
+                    out_b[x] += back * db;
+                }
             }
+            a.copy_from_slice(to_a);
+            b.copy_from_slice(to_b);
+        });
+}
+
+/// A row of pixels, their lightness and their two colours, blurred into `to` by the B3 spline's
+/// five taps, the row itself and `taps` to both sides of it. A tap counts by Tukey's biweight of
+/// how far it lies from the pixel, nothing from a difference of `far` in the colours on.
+fn blur_alike(
+    [l, a, b]: [&[f32]; 3],
+    taps: [[&[f32]; 3]; 4],
+    far: f32,
+    (to_a, to_b): (&mut [f32], &mut [f32]),
+) {
+    let (width, light, colour) = (l.len(), CHROMA_LIGHT.powi(-2), far.powi(-2));
+    // The pixel itself always counts whole.
+    let mut sum = vec![6.0f32; width];
+    for x in 0..width {
+        (to_a[x], to_b[x]) = (6.0 * a[x], 6.0 * b[x]);
+    }
+    for ([tl, ta, tb], weight) in taps.into_iter().zip([1.0, 4.0, 4.0, 1.0]) {
+        for x in 0..width {
+            let (dl, da, db) = (l[x] - tl[x], a[x] - ta[x], b[x] - tb[x]);
+            let alike = 1.0 - light * dl * dl - colour * (da * da + db * db);
+            let w = weight * alike.max(0.0).powi(2);
+            sum[x] += w;
+            to_a[x] += w * ta[x];
+            to_b[x] += w * tb[x];
         }
     }
-    smoothed.try_into().ok()
+    for x in 0..width {
+        let scale = 1.0 / sum[x];
+        to_a[x] *= scale;
+        to_b[x] *= scale;
+    }
 }
 
 /// The unsharp mask and clarity of `src` into `dst`, or of `dst` in place, part of a photo whose
@@ -416,13 +499,19 @@ pub(super) fn sharpen(
     }
 }
 
-/// How far noise reduction reads around a pixel, on a photo whose short edge is `short` pixels: a
-/// guided filter's two boxes, the colour's guided by the lightness already filtered and followed by
-/// a third box over what it leaves.
+/// How far noise reduction reads around a pixel, on a photo whose short edge is `short` pixels: the
+/// guided filter's two boxes, and the colour filter's two taps to a side on each scale, guided by
+/// the lightness already filtered.
 pub(super) fn denoise_reach(detail: &Detail, short: f32) -> i64 {
-    let boxes = |on: bool, n: usize, r: f32| if on { n * radius(r, short) } else { 0 };
-    let luma = boxes(detail.luma_nr > 0.0, 2, LUMA_RADIUS);
-    (luma + boxes(detail.chroma_nr > 0.0, 3, CHROMA_RADIUS)) as i64
+    let luma = match detail.luma_nr > 0.0 {
+        true => 2 * radius(LUMA_RADIUS, short),
+        false => 0,
+    };
+    let chroma = match detail.chroma_nr > 0.0 {
+        true => 2 * ((1 << chroma_scales(short)) - 1),
+        false => 0,
+    };
+    (luma + chroma) as i64
 }
 
 /// How far sharpening and clarity read around a pixel, on a photo whose short edge is `short`
@@ -745,6 +834,51 @@ mod tests {
         for c in [0, 1, 2] {
             let (before, after) = (stats(&image, 40..160, c), stats(&out, 40..160, c));
             assert!(after.1 < 0.25 * before.1, "{c}: {after:?} from {before:?}");
+        }
+    }
+
+    /// Two tones of one lightness 0.06 apart in a, about as two tones of skin are, and a soft fade
+    /// beside them, under noise of 2 and of 8 % in R, G and B, whose own spread in a is 0.01 and
+    /// 0.04.
+    #[test]
+    fn colour_noise_reduction_keeps_two_close_tones_and_a_fade() {
+        let oklab = Oklab::new();
+        let clean = |x: u32| match x {
+            0..200 => 0.03,
+            200..400 => -0.03,
+            _ => -0.03 + 0.001 * (x - 400).min(200) as f32,
+        };
+        for percent in [2.0, 8.0] {
+            let amount = percent / 100.0 * 3f32.sqrt();
+            let image = paint(800, 2000, |x, y| {
+                let rgb = oklab.rgb([0.8, clean(x), 0.05]);
+                std::array::from_fn(|c| rgb[c] + amount * noise(x, y, 11 + c as u32))
+            });
+            let mut out = image.clone();
+            let detail = Detail {
+                chroma_nr: 1.0,
+                ..Detail::default()
+            };
+            denoise(&detail, 2000.0, None, &mut out, &mut Planes::default());
+            // The mean and spread of a down a column.
+            let a = |image: &Rgba32F, x: u32| {
+                let pixels = image.data.as_chunks::<4>().0.iter().skip(x as usize);
+                let a = pixels
+                    .step_by(800)
+                    .map(|p| oklab.lab([p[0], p[1], p[2]])[1]);
+                let (sum, squares) = a.fold((0.0, 0.0), |(s, q), a| (s + a, q + a * a));
+                let mean = sum / 2000.0;
+                (mean, (squares / 2000.0 - mean * mean).sqrt())
+            };
+            let step = |by: u32| (a(&out, 200 - by).0 - a(&out, 199 + by).0) / 0.06;
+            assert!(step(1) > 0.35, "{percent} %: {}", step(1));
+            assert!(step(4) > 0.85, "{percent} %: {}", step(4));
+            for x in (400..620).step_by(10) {
+                let off = a(&out, x).0 - a(&image, x).0;
+                assert!(off.abs() < 0.01, "{percent} % at {x}: {off}");
+            }
+            let left = a(&out, 100).1 / a(&image, 100).1;
+            assert!(left < 0.12, "{percent} %: {left}");
         }
     }
 

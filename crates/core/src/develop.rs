@@ -1183,7 +1183,12 @@ mod tests {
                 let mut pixels = input.clone();
                 apply(&mut pixels, params, &canon);
                 let mut pipeline = Pipeline::new(input.clone()).with_lens(canon.clone());
-                assert_eq!(&pixels, pipeline.render(params));
+                let want = pipeline.render(params);
+                assert_eq!((pixels.width, pixels.height), (want.width, want.height));
+                // The colour filter sums its scales up in another order on a save.
+                for (got, want) in pixels.data.iter().zip(&want.data) {
+                    assert!((got - want).abs() < 1e-5, "{got} against {want}");
+                }
             }
         }
     }
