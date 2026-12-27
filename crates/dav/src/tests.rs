@@ -873,6 +873,46 @@ fn a_rename_that_waits_for_a_taken_name_comes_to_rest_until_the_next_start() {
     }
 }
 
+/// A pair whose link breaks off between its two photos waits together under the new name where
+/// another file has taken the JPEG's old one, and goes home together at the next start that finds
+/// the name free.
+#[test]
+fn a_pair_waits_and_goes_home_together() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().join("library");
+    let files = swapped(&root);
+    std::fs::write(root.join("p2.CR3"), "p2.CR3").unwrap();
+    let dav = Dav::start(&root, true);
+    let cache = scratch.path().join("cache");
+    let (library, events) =
+        DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+    wait(&events, |e| *e == Event::Walked);
+    let before = files();
+    let plan = planned(&[
+        ("p2.jpg", "q.jpg"),
+        ("p2.jpg.xmp", "q.jpg.xmp"),
+        ("p2.CR3", "q.CR3"),
+        ("c.jpg", "d.jpg"),
+    ]);
+    // The journal, the write that asks for the `If`, the JPEG and its sidecar.
+    dav.sever(Some((4, true)));
+    library.rename(&plan).unwrap_err();
+    std::fs::write(root.join("p2.jpg"), "another's").unwrap();
+    dav.sever(None);
+    library.walk().unwrap();
+    let now = files();
+    let (journal, text) = now.first_key_value().unwrap();
+    let shown: Vec<&str> = now.keys().skip(1).map(String::as_str).collect();
+    let waiting = ["c.jpg", "p1.jpg", "p2.jpg", "q.CR3", "q.jpg", "q.jpg.xmp"];
+    assert_eq!(shown, waiting);
+
+    std::fs::remove_file(root.join("p2.jpg")).unwrap();
+    let rest = text.split_once('\0').unwrap().1;
+    std::fs::write(root.join(journal), format!("4194304\0{rest}")).unwrap();
+    library.walk().unwrap();
+    assert_eq!(files(), before);
+}
+
 /// A run that meets a locked file puts the others back at once. Where one it had renamed is locked as
 /// the journal is played back, the others go home, that one waits in sight, and it is tried again
 /// ever more rarely until it goes home too.

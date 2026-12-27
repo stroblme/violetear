@@ -695,6 +695,87 @@ mod tests {
         }
     }
 
+    /// The photos of a pair whose run stopped at any step go home together with their sidecars, or
+    /// wait together under their new names where another file took the old name of one of them,
+    /// one its run had yet to move included. A swap or a ring then has a name less than photos, so
+    /// one of its pairs stays hidden, and a later open that finds the names free puts all back.
+    #[test]
+    fn the_photos_of_a_pair_go_home_or_wait_together_whichever_name_was_taken() {
+        let apart = [("a", "b"), ("d", "e")];
+        let chain = [("a", "b"), ("b", "c"), ("d", "e")];
+        let turned = [("d", "e"), ("b", "c"), ("a", "b")];
+        let swap = [("a", "b"), ("b", "a"), ("d", "e")];
+        let ring = [("c", "a"), ("a", "b"), ("b", "c")];
+        const EXTS: [&str; 4] = ["jpg", "jpg.xmp", "CR3", "CR3.xmp"];
+        for (stems, hides) in [
+            (&apart[..], false),
+            (&chain, false),
+            (&turned, false),
+            (&swap, true),
+            (&ring, true),
+        ] {
+            // Where a sidecar's name alone is taken, a swap has names enough for its photos.
+            let names_taken =
+                &["a.jpg", "a.CR3", "a.jpg.xmp", "a.CR3.xmp"][..if hides { 2 } else { 4 }];
+            for taken in names_taken {
+                let files = |(from, to): &(&str, &str)| {
+                    EXTS.map(|ext| (format!("{from}.{ext}"), format!("{to}.{ext}")))
+                };
+                let pairs: Vec<(String, String)> = stems.iter().flat_map(files).collect();
+                for kill in 1.. {
+                    let lib = tempfile::tempdir().unwrap();
+                    let dir = lib.path();
+                    for (from, _) in &pairs {
+                        put(dir, from, from, 1000);
+                    }
+                    let before = names(dir);
+                    let plan = Plan {
+                        root: dir.to_path_buf(),
+                        moves: (pairs.iter().cloned())
+                            .map(|(from, to)| Move { from, to })
+                            .collect(),
+                        conflicts: Vec::new(),
+                    };
+                    let steps = steps(&plan, "7-0");
+                    if kill == steps.len() {
+                        break;
+                    }
+                    journal::write(&plan, "7-0", &Disk).unwrap();
+                    for (from, to) in &steps[..kill] {
+                        crate::fs::rename_new(from, to).unwrap();
+                    }
+                    let journal = dir.join(".colibri-rename-7-0.journal");
+                    let text = std::fs::read_to_string(&journal).unwrap();
+                    let rest = text.split_once('\0').unwrap().1;
+                    std::fs::write(&journal, format!("4194304\0{rest}")).unwrap();
+                    if dir.join(taken).exists() {
+                        continue;
+                    }
+                    put(dir, taken, "another's", 3000);
+                    recover(dir);
+                    let said = format!("{stems:?}, {taken} after {kill}: {:?}", names(dir));
+                    // Where the four files of each stem lie, by the name each had.
+                    let now: HashMap<String, String> =
+                        names(dir).into_iter().map(|n| (read(dir, &n), n)).collect();
+                    let split = (stems.iter()).filter(|(stem, _)| {
+                        let at = |ext| &now[&format!("{stem}.{ext}")];
+                        let to = at("jpg").strip_suffix(".jpg").unwrap_or_default();
+                        to.is_empty() || EXTS.iter().any(|ext| *at(ext) != format!("{to}.{ext}"))
+                    });
+                    assert_eq!(split.count(), usize::from(hides), "{said}");
+                    assert!(journal.exists(), "{said}");
+
+                    std::fs::remove_file(dir.join(taken)).unwrap();
+                    recover(dir);
+                    assert_eq!(names(dir), before, "{said}");
+                    for name in &before {
+                        assert_eq!(read(dir, name), *name, "{said}");
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn a_rename_lands_a_swap_and_refuses_conflicts_before_anything_moves() {
         let lib = tempfile::tempdir().unwrap();

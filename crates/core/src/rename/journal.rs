@@ -320,15 +320,29 @@ impl Found {
         }
         self.at == to
     }
+
+    fn is_photo(&self) -> bool {
+        Kind::of(&self.names[HOME]).is_some()
+    }
 }
 
-/// Where the files of `moves` lie, each photo with its sidecars after it, as its run listed them.
+/// The files of `group` that its others go beside, its photos or a sidecar found alone.
+fn leads(group: &[Found]) -> impl Iterator<Item = &Found> {
+    let alone = group.first().filter(|f| !f.is_photo());
+    alone
+        .into_iter()
+        .chain(group.iter().filter(|f| f.is_photo()))
+}
+
+/// Where the files of `moves` lie, the photos of one old stem together, each with its sidecars
+/// after it, as its run listed them.
 ///
 /// A parked file is known by its name and any other by its etag, but a sidecar beside its photo is
 /// that photo's whatever its etag, as the photo may have been rated since. A photo gone or written
 /// since, or one a remount gave another inode, stays where it is with the sidecars in sight.
 fn found(root: &Path, tag: &str, moves: &[(Move, Etag)], files: &impl Files) -> Vec<Vec<Found>> {
     let is = |path: &Path, etag: &Etag| files.etag(path).ok().as_ref() == Some(etag);
+    let stem = |path: &Path| path.with_extension("");
     let mut groups: Vec<Vec<Found>> = Vec::new();
     // Where the photo of the sidecars that follow lies.
     let mut beside: Option<usize> = None;
@@ -345,7 +359,11 @@ fn found(root: &Path, tag: &str, moves: &[(Move, Etag)], files: &impl Files) -> 
             None => None,
         };
         let file = at.map(|at| Found { names, at });
-        match groups.last_mut().filter(|_| !photo && beside.is_some()) {
+        let joins = |group: &&mut Vec<Found>| match photo {
+            true => group[0].is_photo() && stem(&group[0].names[HOME]) == stem(&from),
+            false => beside.is_some(),
+        };
+        match groups.last_mut().filter(joins) {
             Some(group) => group.extend(file),
             None => groups.extend(file.map(|f| vec![f])),
         }
@@ -356,13 +374,18 @@ fn found(root: &Path, tag: &str, moves: &[(Move, Etag)], files: &impl Files) -> 
     groups
 }
 
-/// Which of its names each of `groups` goes to, where those in `stuck` stay at theirs.
-fn goals(groups: &[Vec<Found>], stuck: &HashMap<usize, usize>, files: &impl Files) -> Vec<usize> {
-    let mut goals = vec![HOME; groups.len()];
+/// Which of its names each of `groups` goes to, where those in `stuck` stay at theirs, or `None`
+/// where each of its photos stays as it lies.
+fn goals(
+    groups: &[Vec<Found>],
+    stuck: &HashMap<usize, usize>,
+    files: &impl Files,
+) -> Vec<Option<usize>> {
+    let mut goals = vec![Some(HOME); groups.len()];
     let (mut held, mut ours, mut by_old) = (HashSet::new(), HashSet::new(), HashMap::new());
     for (g, group) in groups.iter().enumerate() {
         if let Some(&at) = stuck.get(&g) {
-            goals[g] = at;
+            goals[g] = Some(at);
             held.extend(group.iter().map(|f| &f.names[at]));
         } else {
             ours.extend(group.iter().map(|f| &f.names[f.at]));
@@ -371,14 +394,14 @@ fn goals(groups: &[Vec<Found>], stuck: &HashMap<usize, usize>, files: &impl File
     }
     let taken = |name: &PathBuf| held.contains(name) || files.holds(name) && !ours.contains(name);
     for (g, group) in groups.iter().enumerate() {
-        let stays = group[0].at == HOME || stuck.contains_key(&g);
+        let stays = leads(group).all(|f| f.at == HOME) || stuck.contains_key(&g);
         if stays || !group.iter().any(|f| taken(&f.names[HOME])) {
             continue;
         }
         // The photos that make room for one another, from this one on up to names that are free.
         let (mut row, mut free, mut last) = (vec![g], true, 0);
         while let Some(&at) = row.get(last) {
-            free &= !taken(&groups[at][0].names[NEW]);
+            free &= !leads(&groups[at]).any(|f| taken(&f.names[NEW]));
             for next in groups[at].iter().filter_map(|f| by_old.get(&f.names[NEW])) {
                 if !row.contains(next) {
                     row.push(*next);
@@ -386,14 +409,17 @@ fn goals(groups: &[Vec<Found>], stuck: &HashMap<usize, usize>, files: &impl File
             }
             last += 1;
         }
-        // Up to a taken name they have a name less than they are, so one that is parked stays so.
-        let parked = row.iter().position(|&at| groups[at][0].at == PARKED);
-        let moving = if free { row.len() } else { parked.unwrap_or(0) };
+        // Up to a taken name they have a name less than they are, so one that is parked stays so,
+        // a pair parked whole before one with a photo in sight, whose name another may need.
+        let parked = |f: &Found| f.at == PARKED;
+        let whole = row.iter().position(|&at| leads(&groups[at]).all(parked));
+        let hidden = whole.or_else(|| row.iter().position(|&at| leads(&groups[at]).any(parked)));
+        let moving = if free { row.len() } else { hidden.unwrap_or(0) };
         for &at in &row[..moving] {
-            goals[at] = NEW;
+            goals[at] = Some(NEW);
         }
         if let Some(&at) = row.get(moving) {
-            goals[at] = groups[at][0].at;
+            goals[at] = None;
         }
     }
     goals
@@ -402,8 +428,9 @@ fn goals(groups: &[Vec<Found>], stuck: &HashMap<usize, usize>, files: &impl File
 /// Bring each of `moves`' files back to its old name: each one found under its new name first onto
 /// the hidden name the run `tag` parks it under, then those and the parked ones home, so a swap the
 /// run landed half or whole goes back too. A photo waits under its new name where its old one or
-/// one of its sidecars' is taken, its sidecars with it, and where that new name is another's old
-/// one, that photo under its own new name in turn, so none stays hidden while the names suffice.
+/// one of its sidecars' is taken, its partners and all their sidecars with it, one the run had yet
+/// to move included, and where that new name is another's old one, that photo under its own new
+/// name in turn, so none stays hidden while the names suffice.
 /// A run whose every file lies under its new name has finished, and stays so. Answers how many
 /// photos went back and whether every file is home or out of reach.
 fn put_back(root: &Path, tag: &str, moves: &[(Move, Etag)], files: &impl Files) -> (usize, bool) {
@@ -415,28 +442,32 @@ fn put_back(root: &Path, tag: &str, moves: &[(Move, Etag)], files: &impl Files) 
     }
     for group in &mut groups {
         // One first rated where it waits has a sidecar that its run did not list.
-        let at = group[0].at;
-        let names = group[0]
-            .names
-            .each_ref()
-            .map(|name| sidecar::path_for(name));
-        let listed = group.iter().any(|f| f.names[HOME] == names[HOME]);
-        if Kind::of(&group[0].names[HOME]).is_some() && !listed {
-            let mut held = [PARKED, at].into_iter().filter(|&at| at != HOME);
-            let at = held.find(|&at| files.holds(&names[at]));
-            group.extend(at.map(|at| Found { names, at }));
+        for i in (0..group.len()).rev() {
+            if !group[i].is_photo() {
+                continue;
+            }
+            let beside = |name: &PathBuf| sidecar::path_for(name);
+            let names = group[i].names.each_ref().map(beside);
+            let listed = group.iter().any(|f| f.names[HOME] == names[HOME]);
+            let mut held = [PARKED, group[i].at].into_iter();
+            if let Some(at) = held.find(|&at| !listed && files.holds(&names[at])) {
+                group.insert(i + 1, Found { names, at });
+            }
         }
     }
 
-    let were: Vec<usize> = groups.iter().map(|group| group[0].at).collect();
+    let were: Vec<usize> = groups.iter().flatten().map(|f| f.at).collect();
     // A photo of which one file does not move, as a locked one, keeps the others beside it, so
     // the rest are planned again around it.
     let mut stuck = HashMap::new();
     let goals = loop {
         let goals = goals(&groups, &stuck, files);
         let before = stuck.len();
-        for (g, group) in groups.iter_mut().enumerate() {
-            let mut moving = (group.iter_mut()).filter(|f| f.at != goals[g] && f.at != PARKED);
+        for (g, (group, goal)) in groups.iter_mut().zip(&goals).enumerate() {
+            let Some(goal) = *goal else {
+                continue;
+            };
+            let mut moving = (group.iter_mut()).filter(|f| f.at != goal && f.at != PARKED);
             if let Some(at) = moving.find_map(|f| (!f.go(PARKED, files)).then_some(f.at)) {
                 stuck.entry(g).or_insert(at);
             }
@@ -445,20 +476,26 @@ fn put_back(root: &Path, tag: &str, moves: &[(Move, Etag)], files: &impl Files) 
             break goals;
         }
     };
-    let mut photos = 0;
-    for ((group, goal), was) in groups.iter_mut().zip(goals).zip(were) {
-        let photo = &mut group[0];
-        // A name taken this moment leaves it the other one.
-        if goal != PARKED && !photo.go(goal, files) {
-            photo.go(HOME + NEW - goal, files);
-        }
-        let went = was != HOME && photo.at == HOME && Kind::of(&photo.names[HOME]).is_some();
-        photos += usize::from(went);
-        let beside = photo.at;
-        for sidecar in &mut group[1..] {
-            sidecar.go(beside, files);
+    for (group, goal) in groups.iter_mut().zip(goals) {
+        let mut beside = None;
+        for file in group {
+            match (beside, goal) {
+                (Some(at), _) if !file.is_photo() => {
+                    file.go(at, files);
+                    continue;
+                }
+                // A name taken this moment leaves it the other one.
+                (_, Some(goal)) if !file.go(goal, files) => {
+                    file.go(HOME + NEW - goal, files);
+                }
+                _ => {}
+            }
+            beside = Some(file.at);
         }
     }
+    let photos = (groups.iter().flatten().zip(were))
+        .filter(|(f, was)| *was != HOME && f.at == HOME && f.is_photo())
+        .count();
     // With every file under its new name the run has finished after all.
     if landed(&groups) {
         return (photos, true);
