@@ -444,14 +444,16 @@ pub fn recent(window: &Rc<Window>) {
     let mut picked = Weak::new();
     let pressed: Rc<Cell<bool>> = Rc::default();
     let mut opened = Instant::now();
+    // Where the row to click stands and for how many polls.
+    let (mut at, mut stood) = (None, 0);
     let shot = (std::env::var("COLIBRI_BENCH_RECENT").ok())
         .filter(|v| v.ends_with(".png"))
         .map(PathBuf::from);
-    let press = move |steps: &'static str, pressed: &Rc<Cell<bool>>| {
+    let press = move |steps: String, pressed: &Rc<Cell<bool>>| {
         let pressed = pressed.clone();
         pressed.set(false);
         glib::spawn_future_local(async move {
-            xtest(steps).await;
+            xtest(&steps).await;
             pressed.set(true);
         });
     };
@@ -493,7 +495,7 @@ pub fn recent(window: &Rc<Window>) {
                 }
                 // On the dialog's title, as a row under the pointer takes the highlight.
                 press(
-                    "move 550 192; focus; key Down; key Delete; sleep 0.3",
+                    "move 550 192; focus; key Down; key Delete; sleep 0.3".into(),
                     &pressed,
                 );
             }
@@ -506,7 +508,7 @@ pub fn recent(window: &Rc<Window>) {
                 if !forgot {
                     fail("recent", "Delete never forgot the highlighted library");
                 }
-                press("type lib; key Home; key Delete; sleep 0.3", &pressed);
+                press("type lib; key Home; key Delete; sleep 0.3".into(), &pressed);
             }
             3 if pressed.get() => {
                 let Some(palette) = settled else {
@@ -562,19 +564,41 @@ pub fn recent(window: &Rc<Window>) {
                 open = Some(recent);
                 opened = Instant::now();
             }
-            7 if opened.elapsed().as_millis() > 600 => {
-                if settled.is_none() {
+            // The one row, once it has stood where it is for ten polls, as the dialog's spring
+            // moves it until then and a busy machine draws that late.
+            7 => {
+                let row = settled.and_then(|_| {
+                    let dialog = window.window.visible_dialog()?;
+                    let all = descendants(dialog.upcast_ref()).into_iter();
+                    let row = all.filter(|w| w.css_name() == "row" && w.is_drawable());
+                    row.last()?.compute_bounds(&window.window)
+                });
+                stood = (stood + 1) * i32::from(row.is_some() && row == at);
+                at = row;
+                let Some(row) = row.filter(|_| stood == 10) else {
                     return false;
-                }
-                // The one row, below the entry.
+                };
+                let (dx, dy) = window.window.surface_transform();
+                let (x, y) = (row.center().x() as f64 + dx, row.center().y() as f64 + dy);
                 press(
-                    "move 550 275; keydown shift; sleep 0.2; down; up; sleep 0.2; keyup shift",
+                    format!(
+                        "move {x:.0} {y:.0}; keydown shift; sleep 0.2; down; up; sleep 0.2; keyup shift"
+                    ),
                     &pressed,
                 );
+                opened = Instant::now();
             }
             8 if pressed.get() => {
                 if !window.is_open(&third.display().to_string()) {
-                    return false;
+                    if opened.elapsed().as_secs() < 10 {
+                        return false;
+                    }
+                    let names: Vec<String> = windows.iter().map(|w| name(w)).collect();
+                    let up = window.window.visible_dialog().is_some();
+                    let why = format!(
+                        "Shift+click never opened the third library here, the windows hold {names:?}, the palette is up: {up}"
+                    );
+                    fail("recent", &why);
                 }
                 println!(
                     "bench recent clicked windows={} here={}",
