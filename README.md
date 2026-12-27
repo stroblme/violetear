@@ -7,6 +7,7 @@
 <p align="center">
   <a href="https://github.com/stroblme/colibri/actions/workflows/tests.yml?query=branch%3Amain"><img src="https://github.com/stroblme/colibri/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests Status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
+  <a href="https://github.com/stroblme/colibri/releases/latest"><img src="https://img.shields.io/github/v/release/stroblme/colibri" alt="Latest Release"></a>
 </p>
 
 Colibri is a photo manager and light editor for GNOME, in the spirit of digiKam and Lightroom.
@@ -42,49 +43,53 @@ Colibri is young and growing fast, so keep a backup of your photos and let me kn
 Colibri is open source under GPL-3.0-or-later.
 See the [format support](#format-support) for what it can open, edit and save.
 
+## Screenshots
+
+![A grid of rated and labelled photos beside the folders of the library](docs/screenshot-grid.webp)
+
+![A hummingbird in the loupe beside its rating, tags and camera data](docs/screenshot-loupe.webp)
+
+![The Edit pane with its histogram, looks and light sliders beside a photo of the Erechtheum](docs/screenshot-edit.webp)
+
+![Two winter photos compared with linked zoom](docs/screenshot-compare.webp)
+
+![The map with a small picture wherever photos were taken](docs/screenshot-map.webp)
+
+![The grid and the map of the Android app](docs/screenshot-phone.webp)
+
+The photos are listed with their authors in [docs/screenshots.md](docs/screenshots.md).
+
 ## Get started
 
 Curious?
 Just try it out!
-There is no release yet, so for now you build Colibri from source.
 
 ### Desktop
 
 Colibri runs on Linux and needs the libraries of GNOME 49 or newer.
-To build it, install [Rust](https://rustup.rs/) 1.95 or newer, and `make` fetches and checks the rest.
+Each [release](https://github.com/stroblme/colibri/releases/latest) carries packages for Ubuntu 26.04 or newer, Debian testing, Fedora 44 or newer and openSUSE Tumbleweed, on `x86_64` and `aarch64`.
+Download the one for your system and install it.
 
 ```sh
-make install-requirements  # install the build requirements (openSUSE, Fedora, Debian, Ubuntu, Arch)
-make requirements  # check that nothing is missing
-
-make all        # build the app and colibri-cli
-make run        # start the app
-make install    # install the app and colibri-cli into ~/.local
-make uninstall  # remove them again
+sudo apt install ./colibri-<version>-ubuntu-26.04-<arch>.deb
+sudo apt install ./colibri-<version>-debian-testing-<arch>.deb
+sudo dnf install ./colibri-<version>-fedora-44-<arch>.rpm
+sudo zypper install --allow-unsigned-rpm ./colibri-<version>-opensuse-tumbleweed-<arch>.rpm
 ```
 
-`make install` needs no sudo, while `PREFIX=/usr/local` installs for every user and `DESTDIR` stages the files for a package.
-If you want to open libraries on a remote host, run `make server` before `make install`, which builds the small server Colibri uploads there.
-
-If you would rather have a package that your distribution keeps track of, build one for the system you are on, a `.deb` on Debian and Ubuntu or an `.rpm` on Fedora and openSUSE.
-It lands in `target/dist` beside a second one with the debug symbols, which you only need to report a crash.
-To build one for another distribution, `build-aux/native-package.sh` does it in a container and tries it out there.
-
-```sh
-make server deb  # Debian and Ubuntu
-sudo apt install ./target/dist/colibri_*.deb
-sudo apt remove colibri  # take it away again
-
-make server rpm  # Fedora and openSUSE, needs rpm-build
-sudo dnf install ./target/dist/rpm/RPMS/*/colibri-[0-9]*.rpm  # or zypper install --allow-unsigned-rpm
-sudo dnf remove colibri  # or zypper remove
-```
-
-Your photos, their sidecars and your settings stay where they are when Colibri goes.
+The debug symbols come in a second package ending in `-dbgsym.deb` or `-debuginfo.rpm`, which you only need to report a crash.
 On Fedora and openSUSE, HEVC videos need the codecs of RPM Fusion or Packman, as the distributions leave them out.
 
+If you would rather build Colibri yourself, this line builds the newest release and installs it into `~/.local`, on Arch too.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/stroblme/colibri/main/install.sh | bash
+```
+
+To remove Colibri again, run `sudo apt remove colibri`, `sudo dnf remove colibri` or `sudo zypper remove colibri`, or add `-s -- --uninstall` after the `bash` of that line.
+Your photos, their sidecars and your settings stay where they are.
+
 `colibri <folder>` opens a library, and without a folder Colibri reopens the last one.
-If you would like to look around before you open your own photos, `make library` generates a small one to try it on.
 
 The command line works on the same library, for example to list your best shots of a year.
 
@@ -103,16 +108,13 @@ claude mcp add colibri -- colibri-cli mcp ~/Pictures
 
 ### Android
 
-An Android app is on its way, and for now it is a gallery over a library folder on the phone, where you rate, search, share and delete your photos.
+The app for Android 12 or newer is a gallery over a library folder on your phone, where you rate, search, share and delete your photos and see them on a map.
 It edits a photo lightly too, with automatic fixes, six looks, a crop and a straighten, and saves a copy or over the original.
-A shared photo can leave its place behind, and a deleted one goes to Android's own trash.
-On Android 16 and newer it also sends the phone's place to a Sony camera over Bluetooth, which writes it into every photo you take.
-To build it from source, install a JDK 21 and the Android SDK and NDK, then build a debug APK.
+Over Wi-Fi it is a remote control for a Sony camera, with its live view and settings, and fetches the JPEGs from its card.
+On Android 16 and newer it also sends the phone's place to the camera over Bluetooth, which writes it into every photo you take.
 
-```sh
-make android-tools
-make apk
-```
+To install it and keep it up to date, add `https://github.com/stroblme/colibri` to [Obtainium](https://obtainium.imranr.dev/) and pick the APK for `arm64-v8a`.
+You can also download that APK from the [latest release](https://github.com/stroblme/colibri/releases/latest) and open it on your phone.
 
 ## Format support
 
@@ -129,8 +131,27 @@ Tethering is tested with a Sony a7C II, and other Alphas with a PC Remote mode m
 
 ## Development
 
+To build Colibri from a clone, install [Rust](https://rustup.rs/) 1.95 or newer, and `make` fetches and checks the rest.
+
+```sh
+make install-requirements  # install the build requirements (openSUSE, Fedora, Debian, Ubuntu, Arch)
+make requirements  # check that nothing is missing
+
+make library    # generate a small library to try things on
+make run        # start the app
+make install    # install the app and colibri-cli into ~/.local
+make uninstall  # remove them again
+```
+
+Libraries on a remote host need the small server Colibri uploads there, which `make server-tools server` builds with [uv](https://docs.astral.sh/uv/) before `make install`.
+For the Android app, install a JDK 21 and the Android SDK and NDK, and run `make android-tools apk`.
+
 `make check` runs formatting, clippy, the tests and the headless UI checks, and `make help` lists every target.
 The design rules and architecture decisions are written down in [docs/DESIGN.md](docs/DESIGN.md), and [docs/MOBILE_DESIGN.md](docs/MOBILE_DESIGN.md) covers what differs on the phone.
+
+Contributions are welcome, and for anything larger please open an [issue](https://github.com/stroblme/colibri/issues) first.
+That is also the place for bugs, best with your version of Colibri, your distribution and the steps that lead there.
+A photo that shows the bug helps a lot, but it is public once you attach it, along with the place in its metadata.
 
 ## Credits
 
