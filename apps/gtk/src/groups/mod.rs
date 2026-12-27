@@ -497,10 +497,7 @@ impl Groups {
         let Some(window) = self.window.upgrade() else {
             return;
         };
-        let compare = window.compare.borrow().clone();
-        let compared = || compare.is_some_and(|c| c.page.is_mapped() && c.from() == Front::Groups);
-        let open = self.page.parent().is_some();
-        let front = open && (self.page.is_mapped() || compared());
+        let front = window.in_front(&self.page, Front::Groups);
         if self.again.get() && !self.running.get() && front {
             self.start(self.find.get());
         }

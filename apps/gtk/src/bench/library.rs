@@ -728,6 +728,7 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                     return false;
                 }
                 println!("bench quality opened {BLURRED}");
+                (asked, waited) = (quality.asked(), 0);
                 let _ = WidgetExt::activate_action(&window.window, "win.rename", None);
             }
             7 => match window.renaming.borrow().clone() {
@@ -738,12 +739,26 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                 Some(dialog) => dialog.confirm(),
                 None => return false,
             },
+            // Behind the loupe the tab leaves the library alone, and scans it once in front.
             9 => {
-                if window.renaming.borrow().is_some() {
+                let renamed = BLURRED.replace(".jpg", "-r.jpg");
+                if window.renaming.borrow().is_some() || !heard_of(&renamed) {
                     return false;
                 }
+                waited += 1;
+                if waited <= 50 {
+                    return false;
+                }
+                let behind = quality.asked() - asked;
+                println!("bench quality behind scans={behind}");
+                if behind != 0 {
+                    fail("quality", "the tab scanned again behind the loupe");
+                }
+                window.bring_child(&quality.page);
+            }
+            10 => {
                 let renamed = BLURRED.replace(".jpg", "-r.jpg");
-                let Some(listed) = quality.listed() else {
+                let Some(listed) = quality.listed().filter(|_| quality.asked() > asked) else {
                     return false;
                 };
                 let why = listed.iter().find(|(rel, _)| *rel == renamed);
@@ -760,7 +775,7 @@ pub fn quality(window: &Rc<Window>, shot: Option<PathBuf>) {
                     grid.search.set_text("DSCF0401");
                 }
             }
-            10 => {
+            11 => {
                 if window.grid().is_none_or(|g| g.store.n_items() != 1) {
                     return false;
                 }

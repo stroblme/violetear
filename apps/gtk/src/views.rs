@@ -104,6 +104,14 @@ impl Window {
         view.map_or(Front::Terminal, |(_, front)| front)
     }
 
+    /// Whether the open tab of `page`, or compare opened from it as the view `from`, is in front of a
+    /// pane.
+    pub(crate) fn in_front(&self, page: &gtk::Box, from: Front) -> bool {
+        let compare = self.compare.borrow().clone();
+        let compared = || compare.is_some_and(|c| c.page.is_mapped() && c.from() == from);
+        page.parent().is_some() && (page.is_mapped() || compared())
+    }
+
     /// The zoom of the photo in front, the loupe's or compare's active side's, `None` within for
     /// a fitted photo, and `None` where no photo is shown.
     pub(crate) fn front_zoom(&self) -> Option<Option<f64>> {

@@ -435,6 +435,9 @@ impl Window {
         if let Some(groups) = self.groups.borrow().clone() {
             groups.follow();
         }
+        if let Some(quality) = self.quality.borrow().clone() {
+            quality.follow();
+        }
         self.sync_info();
         self.sync_tree();
     }

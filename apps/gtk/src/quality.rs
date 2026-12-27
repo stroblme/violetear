@@ -5,8 +5,8 @@
 //! pointer, Shift, Ctrl and `Ctrl+A` or Select All, the first one as a scan leaves none selected,
 //! and Reject Selected, or `X`, rejects them through the culling's writes with Undo in its toast.
 //! Enter or a double-click opens a suspect in the loupe, and `C` compares the selected suspects, or
-//! the one selected with the rest. The scan runs again after each burst of the library's news,
-//! keeping the selection. The thresholds are the config's `[quality]` table.
+//! the one selected with the rest. The scan runs again after each burst of the library's news while
+//! the tab is in front, else once it is, keeping the selection. The thresholds are the config's `[quality]` table.
 
 use crate::analysis;
 use crate::cull::{self, Edit};
@@ -51,6 +51,8 @@ pub struct Quality {
     folder: RefCell<String>,
     /// Counts the scans asked, so only the newest answer lands.
     ticket: Cell<u64>,
+    /// Set as the library changed since the newest scan, so it scans again ([`Self::follow`]).
+    again: Cell<bool>,
     /// The analysis pass's batches the window had heard of as the newest scan was asked.
     heard: Cell<u64>,
     /// The newest count of the photos left to measure taken in (`analysis::newer`).
@@ -150,6 +152,7 @@ impl Quality {
             stack,
             folder: RefCell::default(),
             ticket: Cell::new(0),
+            again: Cell::new(false),
             heard: Cell::new(0),
             counted: Cell::new(0),
             #[cfg(feature = "bench")]
@@ -270,6 +273,7 @@ impl Quality {
         };
         let ticket = self.ticket.get() + 1;
         self.ticket.set(ticket);
+        self.again.set(false);
         self.heard.set(window.batches.get());
         let asked = window.grid().map_or(0, |g| g.ticket());
         if self.store.n_items() == 0 {
@@ -367,9 +371,17 @@ impl Quality {
         }
     }
 
-    /// Scan again, as the library changed, while the tab is open.
+    /// Scan again, as the library changed, once [`Self::follow`] may.
     pub fn refresh(self: &Rc<Self>) {
-        if self.page.parent().is_some() {
+        self.again.set(true);
+        self.follow();
+    }
+
+    /// Scan again where the library changed since the newest scan, while the tab or compare opened
+    /// from it is in front of a pane.
+    pub fn follow(self: &Rc<Self>) {
+        let front = |w: Rc<Window>| w.in_front(&self.page, Front::Quality);
+        if self.again.get() && self.window.upgrade().is_some_and(front) {
             self.scan();
         }
     }
@@ -383,7 +395,7 @@ impl Quality {
         }
         analysis::show_left(&self.banner, left);
         if analysis::ended(left, self.heard.get(), heard) {
-            self.scan();
+            self.refresh();
         }
     }
 
