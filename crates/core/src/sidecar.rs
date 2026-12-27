@@ -9,9 +9,11 @@
 
 mod xmp;
 
+use std::collections::HashMap;
 use std::ffi::OsString;
 use std::fmt::Display;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use roxmltree::Document;
 
@@ -194,7 +196,7 @@ pub trait Store {
     /// made since refuses the save too.
     fn save(&self, path: &Path, bytes: &[u8], tag: Option<Self::Tag>) -> Result<()>;
     /// The names in the folder `dir`, `""` being where relative paths start.
-    fn names(&self, dir: &Path) -> Result<Vec<OsString>>;
+    fn names(&self, dir: &Path) -> Result<Arc<[OsString]>>;
 }
 
 /// The file system, through the safe saves of [`crate::fs`]. A new sidecar lands only where
@@ -226,7 +228,7 @@ impl Store for Disk {
         saved.map(|_| ())
     }
 
-    fn names(&self, dir: &Path) -> Result<Vec<OsString>> {
+    fn names(&self, dir: &Path) -> Result<Arc<[OsString]>> {
         let dir = if dir.as_os_str().is_empty() {
             Path::new(".")
         } else {
@@ -234,6 +236,33 @@ impl Store for Disk {
         };
         let entries = std::fs::read_dir(dir).map_err(|e| Error::io(dir.display(), e))?;
         Ok(entries.flatten().map(|e| e.file_name()).collect())
+    }
+}
+
+/// The file system as a walk reads sidecars from it, each folder listed once however many of its
+/// RAWs have a `<stem>.xmp` that names no extension.
+#[derive(Default)]
+pub(crate) struct Listed(Mutex<HashMap<PathBuf, Arc<[OsString]>>>);
+
+impl Store for Listed {
+    type Tag = Etag;
+
+    fn load(&self, path: &Path) -> Result<Option<(Vec<u8>, Etag)>> {
+        Disk.load(path)
+    }
+
+    fn save(&self, path: &Path, bytes: &[u8], tag: Option<Etag>) -> Result<()> {
+        Disk.save(path, bytes, tag)
+    }
+
+    fn names(&self, dir: &Path) -> Result<Arc<[OsString]>> {
+        let mut listed = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(names) = listed.get(dir) {
+            return Ok(names.clone());
+        }
+        let names = Disk.names(dir)?;
+        listed.insert(dir.to_path_buf(), names.clone());
+        Ok(names)
     }
 }
 
@@ -415,8 +444,6 @@ fn holding(prop: Prop, value: Value) -> String {
 }
 
 /// Whether another RAW beside `photo` shares its stem.
-// ponytail: lists the folder for each RAW whose `<stem>.xmp` names no extension, so a cold walk of
-// a folder of n of them lists it n times. The walk can hand in its listing if that ever shows.
 fn raw_partner(photo: &Path, store: &impl Store) -> Result<bool> {
     let names = store.names(photo.parent().unwrap_or(Path::new("")))?;
     Ok(names.iter().map(Path::new).any(|other| {
@@ -1340,7 +1367,7 @@ mod tests {
             Ok(())
         }
 
-        fn names(&self, dir: &Path) -> Result<Vec<OsString>> {
+        fn names(&self, dir: &Path) -> Result<Arc<[OsString]>> {
             let files = self.files.borrow();
             let here = files.keys().filter(|path| path.parent() == Some(dir));
             Ok(here
@@ -1424,6 +1451,25 @@ mod tests {
         assert_eq!(read(&raw).unwrap(), Meta::default());
         write(&raw, &rated).unwrap();
         assert_eq!(std::fs::read_to_string(&jpegs).unwrap(), unnamed);
+    }
+
+    /// A walk lists a folder once for all its RAWs whose `<stem>.xmp` names no extension, so a
+    /// partner that lands after it has looked is not seen until the next one.
+    #[test]
+    fn a_walk_lists_a_folder_once_for_its_raws() {
+        let (dir, first) = raw_with_lightroom();
+        let named = std::fs::read_to_string(first.with_extension("xmp")).unwrap();
+        let unnamed = named.replace(r#"photoshop:SidecarForExtension="CR3""#, "");
+        let second = dir.path().join("IMG_0002.CR3");
+        std::fs::write(&second, "raw").unwrap();
+        for raw in [&first, &second] {
+            std::fs::write(raw.with_extension("xmp"), &unnamed).unwrap();
+        }
+        let walk = Listed::default();
+        assert_eq!(read_from(&first, &walk).unwrap().rating, Some(3));
+        std::fs::write(second.with_extension("DNG"), "dng").unwrap();
+        assert_eq!(read_from(&second, &walk).unwrap().rating, Some(3));
+        assert_eq!(read(&second).unwrap(), Meta::default());
     }
 
     /// A change made from a stale read writes only its own fields, so another tool's label stays,

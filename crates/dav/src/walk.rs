@@ -14,7 +14,7 @@ use std::ffi::OsString;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use colibri_api::transfer::SESSIONS;
 use colibri_api::{Error, Result};
@@ -69,7 +69,7 @@ struct Found<'a> {
     kind: Kind,
     xmp: Option<i64>,
     /// The names of its folder, which its sidecars are looked up in.
-    names: &'a [OsString],
+    names: Arc<[OsString]>,
 }
 
 /// Walk the library on `server` into `index`, answering `false` where the root's etag has not
@@ -118,7 +118,7 @@ pub(crate) fn walk(
     }
 
     // What the listings hold, each folder's files with their names for the sidecars of its photos.
-    let folders: Vec<(Vec<&Entry>, Vec<OsString>)> = (listed.iter())
+    let folders: Vec<(Vec<&Entry>, Arc<[OsString]>)> = (listed.iter())
         .map(|(dir, entries)| {
             let files: Vec<&Entry> = (entries.iter())
                 .filter(|e| !e.folder && in_folder(e, dir))
@@ -148,7 +148,7 @@ pub(crate) fn walk(
                 entry,
                 kind,
                 xmp: stamp(ours.as_deref(), lightroom.as_deref()),
-                names,
+                names: names.clone(),
             });
         }
     }
@@ -374,7 +374,7 @@ fn read(server: &Server, photo: &Found) -> Result<Option<(Exif, Meta)>> {
     let meta = match photo.xmp {
         None => Meta::default(),
         Some(_) => {
-            let sidecars = Sidecars::new(server, Some(photo.names.to_vec()));
+            let sidecars = Sidecars::new(server, Some(photo.names.clone()));
             match sidecar::read_from(Path::new(rel), &sidecars) {
                 Ok(meta) => meta,
                 Err(colibri_core::Error::Sidecar(e)) => {
@@ -484,7 +484,7 @@ impl Seek for Parts<'_> {
 pub(crate) struct Sidecars<'a> {
     server: &'a Server,
     /// The names in the photo's folder, from the walk's listing or listed where needed.
-    names: OnceLock<Vec<OsString>>,
+    names: OnceLock<Arc<[OsString]>>,
     /// Whether what is loaded is about to be written over, so a file the server gives no gate for
     /// is refused as it is loaded, before the other sidecar is written.
     writes: bool,
@@ -494,7 +494,7 @@ pub(crate) struct Sidecars<'a> {
 
 impl<'a> Sidecars<'a> {
     /// The sidecars of a photo in a folder of `names`, where they are known, to read them.
-    pub fn new(server: &'a Server, names: Option<Vec<OsString>>) -> Sidecars<'a> {
+    pub fn new(server: &'a Server, names: Option<Arc<[OsString]>>) -> Sidecars<'a> {
         let known = OnceLock::new();
         if let Some(names) = names {
             let _ = known.set(names);
@@ -558,12 +558,12 @@ impl Store for Sidecars<'_> {
         Ok(())
     }
 
-    fn names(&self, dir: &Path) -> colibri_core::Result<Vec<OsString>> {
+    fn names(&self, dir: &Path) -> colibri_core::Result<Arc<[OsString]>> {
         if let Some(names) = self.names.get() {
             return Ok(names.clone());
         }
         let listing = self.server.list(&rel(dir), 1).map_err(to_core)?;
-        let names: Vec<OsString> = (listing.iter())
+        let names: Arc<[OsString]> = (listing.iter())
             .filter(|e| !e.rel.is_empty() && e.rel != rel(dir))
             .map(|e| e.name().into())
             .collect();

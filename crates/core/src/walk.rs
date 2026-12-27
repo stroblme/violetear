@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use crate::fs::Etag;
 use crate::index::{self, Index};
 use crate::photo::{Exif, Kind, Meta};
+use crate::sidecar::Listed;
 use crate::{Error, Result, exif, sidecar};
 
 /// Photos per write transaction, enough to spread a commit's cost, few enough that the window's
@@ -272,8 +273,9 @@ fn write(
         }
         tx.commit()?;
     }
+    let sidecars = Listed::default();
     for batch in changed.chunks(BATCH) {
-        let read = read_all(root, batch, stop);
+        let read = read_all(root, batch, &sidecars, stop);
         if stop.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
@@ -291,14 +293,19 @@ fn write(
 /// leaves out those not read yet.
 // ponytail: the writer waits for each batch's reads, a reorder buffer if a cold walk's writes
 // ever show behind its reads.
-fn read_all(root: &Path, files: &[File], stop: &AtomicBool) -> Vec<(Exif, Meta)> {
+fn read_all(
+    root: &Path,
+    files: &[File],
+    sidecars: &Listed,
+    stop: &AtomicBool,
+) -> Vec<(Exif, Meta)> {
     let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
     let share = files.len().div_ceil(threads).max(1);
     std::thread::scope(|s| {
         let parts: Vec<_> = (files.chunks(share))
             .map(|part| {
                 let files = (part.iter()).take_while(|_| !stop.load(Ordering::Relaxed));
-                s.spawn(move || files.map(|f| read(root, f)).collect::<Vec<_>>())
+                s.spawn(move || files.map(|f| read(root, f, sidecars)).collect::<Vec<_>>())
             })
             .collect();
         (parts.into_iter())
@@ -308,14 +315,14 @@ fn read_all(root: &Path, files: &[File], stop: &AtomicBool) -> Vec<(Exif, Meta)>
 }
 
 /// What `file` embeds and what its sidecar says, the defaults for what does not read.
-fn read(root: &Path, file: &File) -> (Exif, Meta) {
+fn read(root: &Path, file: &File, sidecars: &Listed) -> (Exif, Meta) {
     let path = root.join(&file.rel);
     let exif = exif::read(&path).unwrap_or_else(|e| {
         tracing::debug!("{}: {e}", file.rel);
         Exif::default()
     });
     let meta = match file.stat.xmp_mtime_ns {
-        Some(_) => sidecar::read(&path).unwrap_or_else(|e| {
+        Some(_) => sidecar::read_from(&path, sidecars).unwrap_or_else(|e| {
             tracing::warn!("{}'s sidecar: {e}", file.rel);
             Meta::default()
         }),

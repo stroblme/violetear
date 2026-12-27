@@ -154,10 +154,12 @@ fn main() -> Result<()> {
         }
         fs::write(colibri_core::sidecar::path_for(&photo), xmp)?;
     }
+    let (rel, xmp) = sidecar::LIGHTROOM;
+    fs::write(out.join(rel), xmp)?;
     println!(
         "gen-library: {photos} JPEGs, 4 scans, {} placeholders and {} sidecars in {}",
         PLACEHOLDERS.len(),
-        sidecars.len(),
+        sidecars.len() + 1,
         out.display()
     );
     Ok(())

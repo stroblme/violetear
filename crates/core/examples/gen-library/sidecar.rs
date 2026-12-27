@@ -50,6 +50,27 @@ pub fn sidecars() -> [(&'static str, String); 5] {
     ]
 }
 
+/// Lightroom's `<stem>.xmp` of a RAW, relative to the library root, and what it holds. It names no
+/// extension, as not every tool that writes one does, so a walk looks for another RAW of the stem.
+pub const LIGHTROOM: (&str, &str) = (
+    "2025/2025-08 Alps/IMG_0106.xmp",
+    r#"<x:xmpmeta xmlns:x="adobe:ns:meta/" x:xmptk="Adobe XMP Core 5.6-c140">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about=""
+    xmlns:dc="http://purl.org/dc/elements/1.1/"
+    xmlns:crs="http://ns.adobe.com/camera-raw-settings/1.0/"
+   crs:Exposure2012="+0.35">
+   <dc:rights>
+    <rdf:Alt>
+     <rdf:li xml:lang="x-default">© Eiger</rdf:li>
+    </rdf:Alt>
+   </dc:rights>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>
+"#,
+);
+
 /// darktable's form: `xmp:Rating`, its own `colorlabels` (0 red to 4 purple), and the tags as
 /// `lr:hierarchicalSubject` with `|` beside its own `darktable|format|<ext>`, every level of
 /// each in `dc:subject`.
@@ -222,5 +243,10 @@ mod tests {
             "{text}"
         );
         assert_eq!(sidecar::read(&raw).unwrap(), meta);
+
+        let (rel, xmp) = LIGHTROOM;
+        std::fs::write(photo(rel), xmp).unwrap();
+        let raw = photo(rel).with_extension("CR3");
+        assert_eq!(sidecar::read(&raw).unwrap().copyright, "© Eiger");
     }
 }
