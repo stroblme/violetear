@@ -546,6 +546,16 @@ drill_dav_batch() {
 		elsewhere COLIBRI_BENCH_DAV_BATCH
 }
 
+drill_remote_import() {
+	expect 'bench remote-import copied=[1-9][0-9]* again=0' "an import into a library over ssh never landed its photos whole on the host with their sidecars, or copied them again, or changed the card" \
+		elsewhere COLIBRI_BENCH_REMOTE_IMPORT
+}
+
+drill_dav_import() {
+	expect 'bench dav-import cut arrived=[1-9]' "an import into a library over WebDAV never landed its photos whole on the server with their sidecars, or one whose link broke off left half a photo or was never finished by the next" \
+		elsewhere COLIBRI_BENCH_DAV_IMPORT
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"

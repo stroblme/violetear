@@ -3,7 +3,7 @@
 //! (`colibri_dav::DavLibrary`), behind one type every view asks alike.
 //!
 //! It is an enum and not a trait, since the three are known and fixed, their roots are of
-//! different types, and what only a folder here offers, as import, is reached through
+//! different types, and what only a folder here offers, as tethering, is reached through
 //! [`Source::local`], so a view asks for it once and never meets a refusal late. [`Source::file`] and [`Source::thumbnail`] answer a local path, the file itself
 //! here and a copy in the cache for a library elsewhere, which the core decodes as it decodes any
 //! file. They wait on the network, so only a worker calls them.
@@ -16,6 +16,7 @@ use colibri_api::remote::Geotagged;
 use colibri_api::ssh::Url;
 use colibri_api::{Error, RemoteLibrary, Result, to_core};
 use colibri_core::config::LibraryConfig;
+use colibri_core::import::{self, Scan};
 use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
 use colibri_core::rename::{self, Plan, Report};
@@ -26,7 +27,7 @@ use colibri_dav::DavLibrary;
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
@@ -116,7 +117,7 @@ impl Source {
         let dav = matches!(self, Source::Dav(_));
         match action {
             _ if self.local().is_some() => None,
-            "win.import" | "win.camera" | "win.search-content" | "win.overwrite" => {
+            "win.camera" | "win.search-content" | "win.overwrite" => {
                 Some("Only for a library on this machine")
             }
             "win.find-duplicates" | "win.find-similar" | "win.find-suspects" if dav => {
@@ -296,6 +297,48 @@ impl Source {
             }
         }
         Ok((written, failed))
+    }
+
+    /// Plan importing the photos of `scan` by `template`, for a library elsewhere against what the
+    /// folders they go into list now.
+    pub fn import_plan(&self, scan: &Scan, template: &str) -> Result<import::Plan> {
+        let there = match self {
+            Source::Local(library) => return Ok(scan.plan(library.root(), template)?),
+            Source::Ssh { library, .. } => library.import_list(&scan.folders(template)?)?,
+            Source::Dav(library) => library.import_list(&scan.folders(template)?)?,
+        };
+        Ok(scan.plan_elsewhere(template, there)?)
+    }
+
+    /// Copy what `plan` copies as [`import::run`] does, or send it to a library elsewhere, whose
+    /// sources always stay.
+    pub fn import(
+        &self,
+        plan: &import::Plan,
+        opts: import::Options,
+        progress: impl Fn(u64, u64) + Sync,
+        cancel: &AtomicBool,
+    ) -> Result<import::Report> {
+        let link = Link::default();
+        Ok(match self {
+            Source::Local(_) => import::run(plan, opts, progress, cancel)?,
+            Source::Ssh { library, .. } => import::run_by(
+                plan,
+                |item, copied| link.run(|| library.import(item, copied)),
+                progress,
+                cancel,
+            ),
+            Source::Dav(library) => {
+                let ran = import::run_by(
+                    plan,
+                    |item, copied| link.run(|| library.import(item, copied)),
+                    progress,
+                    cancel,
+                );
+                library.walk_soon();
+                ran
+            }
+        })
     }
 
     /// Plan renaming the photos at `rels` by `template` in their folders, on the host for a

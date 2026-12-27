@@ -382,7 +382,7 @@
 //!   host through the `colibri-cli serve` beside the app on a local pipe, as no machine logs into
 //!   itself over ssh without a prompt, and prints `bench remote opened <ms>`, `bench remote grid
 //!   <ms> painted=<n>` once the grid's thumbnails came through the server, `bench remote offered
-//!   import=false`, `bench remote loupe <ms>` once the loupe decoded the fetched copy, and `bench
+//!   import=true`, `bench remote loupe <ms>` once the loupe decoded the fetched copy, and `bench
 //!   remote rated <rel> rating=3 <ms>` once `3` there reached the sidecar the server wrote. It
 //!   then saves the photo brightened beside the copy as Save As does and prints `bench remote
 //!   saved <path> rating=3 <ms>` once the rating is in the sidecar beside it.
@@ -418,6 +418,14 @@
 //!   Selection…, pictured into `COLIBRI_BENCH_ELSEWHERE_SHOT` and once it is done into
 //!   `COLIBRI_BENCH_ELSEWHERE_AFTER` where they name files, and print `bench <drill> saved=2
 //!   failed=1 ratings=<r>,<r>` once the two lie there with their ratings and the third alone failed.
+//! - `COLIBRI_BENCH_REMOTE_IMPORT=<library>` and `COLIBRI_BENCH_DAV_IMPORT=<library>` with a library
+//!   inside `/tmp`: open it as `COLIBRI_BENCH_REMOTE` and `COLIBRI_BENCH_DAV` do, import a card
+//!   beside it through the Import dialog twice, its plan pictured into
+//!   `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file, and print `bench <drill> copied=<n>
+//!   again=0 skipped=<n>` once each file lies there whole and the grid lists the photos. Over WebDAV
+//!   it then breaks the link off on the way of another import, pictured into
+//!   `COLIBRI_BENCH_ELSEWHERE_AFTER`, and prints `bench dav-import cut arrived=<n> then=<m>` once an
+//!   import with the link back brought the rest.
 //! - `COLIBRI_BENCH_PALETTE=1` with a folder inside `/tmp`: prints the library's photo count,
 //!   opens the palette on the commands and prints `bench palette commands first-rows <ms>
 //!   rows=<n>`, from asking for it to the first frame with rows, types `3 st` and prints the first

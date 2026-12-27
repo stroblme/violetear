@@ -32,6 +32,11 @@ thread_local! {
     static IN_TREE: Cell<bool> = const { Cell::new(false) };
 }
 
+/// What the last import copied and its plan skipped, once.
+pub(super) fn take_imported() -> Option<(usize, usize)> {
+    IMPORTED.take()
+}
+
 /// Whether the library has reported the photo at `rel` changed since the drill started.
 pub(super) fn heard_of(rel: &str) -> bool {
     HEARD.with_borrow(|h| h.contains(rel))

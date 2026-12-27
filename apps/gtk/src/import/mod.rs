@@ -4,8 +4,8 @@
 //!
 //! The source (`sources.rs`) is scanned once on a worker (`import::Scan`), and each template is
 //! planned from that scan once typing pauses, one plan at a time, as a plan hashes the photos that
-//! may be duplicates and keeps the hashes for the next. The library's watcher sees the copies
-//! land, so the index is not told.
+//! may be duplicates and keeps the hashes for the next, or lists the folders they go into in a
+//! library elsewhere. The library's watcher sees the copies land, so the index is not told.
 
 mod sources;
 
@@ -13,10 +13,11 @@ pub(crate) use sources::mounts;
 pub use sources::watch;
 
 use crate::moves::{self, Row};
+use crate::source::Source as Library;
 use crate::window::{Window, name_of, photos};
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
-use colibri_core::import::{self, Action, Options, Plan, Report, Scan};
+use colibri_core::import::{Action, Options, Plan, Report, Scan};
 use gtk::{gio, glib};
 use sources::{Candidate, Kind, Source, probe};
 use std::cell::{Cell, RefCell};
@@ -69,7 +70,7 @@ pub struct Import {
     /// The header's Cancel at its start and the action at its end, as the Rename dialog has them.
     dismiss: gtk::Button,
     button: gtk::Button,
-    library: PathBuf,
+    library: Arc<Library>,
     /// The source scanned or being scanned, which picking it again leaves alone.
     scanning: RefCell<Option<PathBuf>>,
     /// Its scan, `None` until it lands.
@@ -107,14 +108,13 @@ fn open_on(window: &Rc<Window>, first: Option<Candidate>) {
         }
         return;
     }
-    let library = window.library();
-    let Some(library) = library.as_ref().and_then(|l| l.local()) else {
+    let Some(library) = window.library() else {
         return window.toast("Open a folder to import into first");
     };
     if window.window.visible_dialog().is_some() {
         return;
     }
-    let import = Import::new(window, library.root());
+    let import = Import::new(window, library);
     window.importing.replace(Some(import.clone()));
     let weak = Rc::downgrade(window);
     import.dialog.connect_closed(move |_| {
@@ -128,7 +128,7 @@ fn open_on(window: &Rc<Window>, first: Option<Candidate>) {
 }
 
 impl Import {
-    fn new(window: &Rc<Window>, library: &Path) -> Rc<Import> {
+    fn new(window: &Rc<Window>, library: Arc<Library>) -> Rc<Import> {
         let config = window.shell.config.borrow().clone();
         let dismiss = gtk::Button::with_label("Cancel");
         let button = gtk::Button::with_label("Import");
@@ -158,7 +158,9 @@ impl Import {
         let moving = adw::SwitchRow::builder()
             .title("Move Photos")
             .subtitle("Deletes the originals once copied")
-            .active(config.import_move)
+            .active(config.import_move && library.local().is_some())
+            // Over a link the originals always stay.
+            .visible(library.local().is_some())
             .build();
         let error = gtk::Label::builder()
             .xalign(0.0)
@@ -246,7 +248,7 @@ impl Import {
             progress,
             dismiss,
             button,
-            library: library.to_path_buf(),
+            library,
             scanning: RefCell::default(),
             scan: RefCell::default(),
             plan: RefCell::default(),
@@ -461,7 +463,7 @@ impl Import {
         glib::spawn_future_local(async move {
             let (planned_scan, planned_template) = (scan.clone(), template.clone());
             let planned = off_thread("import plan", move || {
-                planned_scan.plan(&library, &planned_template)
+                library.import_plan(&planned_scan, &planned_template)
             })
             .await;
             let Some(import) = weak.upgrade() else {
@@ -485,7 +487,7 @@ impl Import {
         self.template.remove_css_class("error");
         self.error.set_visible(false);
         let rel = |path: &Path| {
-            let rel = path.strip_prefix(&self.library).unwrap_or(path);
+            let rel = path.strip_prefix(&plan.library).unwrap_or(path);
             rel.display().to_string()
         };
         let named = |path: &Path| name_of(path);
@@ -678,7 +680,9 @@ impl Import {
         let template = self.template.text().to_string();
         window.shell.update(|c| {
             c.import_template = template;
-            c.import_move = move_files;
+            if self.library.local().is_some() {
+                c.import_move = move_files;
+            }
         });
         self.cancel.store(false, Ordering::Relaxed);
         self.progress.set_fraction(0.0);
@@ -696,12 +700,13 @@ impl Import {
             }
         });
         let (cancel, weak) = (self.cancel.clone(), Rc::downgrade(self));
+        let library = self.library.clone();
         glib::spawn_future_local(async move {
             let ran = off_thread("import", move || {
                 let progress = |done, total| {
                     let _ = tx.unbounded_send((done, total));
                 };
-                import::run(&plan, Options { move_files }, progress, &cancel)
+                library.import(&plan, Options { move_files }, progress, &cancel)
             })
             .await;
             if let Some(import) = weak.upgrade() {
@@ -713,7 +718,7 @@ impl Import {
     /// Say what a run did in a toast, then close the dialog, or list what failed. Stop Import
     /// closes it all the same, and Stop and Close the window after it, while a run that failed
     /// whole otherwise leaves it up to try again.
-    fn done(&self, ran: Option<colibri_core::Result<Report>>, moved: bool) {
+    fn done(&self, ran: Option<colibri_api::Result<Report>>, moved: bool) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -754,17 +759,10 @@ impl Import {
         };
         let plan = self.plan.borrow();
         let dest = |source: &Path| {
-            let item = plan
-                .iter()
-                .flat_map(|p| &p.files)
-                .find(|i| i.source == source);
-            item.map(|i| {
-                i.dest
-                    .strip_prefix(&self.library)
-                    .unwrap_or(&i.dest)
-                    .display()
-                    .to_string()
-            })
+            let plan = plan.as_ref()?;
+            let item = plan.files.iter().find(|i| i.source == source)?;
+            let rel = item.dest.strip_prefix(&plan.library).unwrap_or(&item.dest);
+            Some(rel.display().to_string())
         };
         let rows = report.failed.iter().map(|(source, e)| Row {
             from: name_of(source),

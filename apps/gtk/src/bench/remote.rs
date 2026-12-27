@@ -23,6 +23,7 @@ use colibri_dav::DavLibrary;
 use colibri_dav::test_server::Dav;
 use gtk::{gdk, glib};
 use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
@@ -373,11 +374,12 @@ enum Leg {
     Geotag,
     Duplicates,
     Batch,
+    Import,
 }
 
 /// The drills of writes on a library elsewhere, each the variable naming the library, whether it
 /// is served over WebDAV (else through `colibri-cli serve` on a pipe), and the write.
-const LEGS: [(&str, bool, Leg); 9] = [
+const LEGS: [(&str, bool, Leg); 11] = [
     ("COLIBRI_BENCH_REMOTE_DELETE", false, Leg::Delete),
     ("COLIBRI_BENCH_DAV_DELETE", true, Leg::Delete),
     ("COLIBRI_BENCH_REMOTE_RENAME", false, Leg::Rename),
@@ -387,6 +389,8 @@ const LEGS: [(&str, bool, Leg); 9] = [
     ("COLIBRI_BENCH_REMOTE_DUPLICATES", false, Leg::Duplicates),
     ("COLIBRI_BENCH_REMOTE_BATCH", false, Leg::Batch),
     ("COLIBRI_BENCH_DAV_BATCH", true, Leg::Batch),
+    ("COLIBRI_BENCH_REMOTE_IMPORT", false, Leg::Import),
+    ("COLIBRI_BENCH_DAV_IMPORT", true, Leg::Import),
 ];
 
 /// The RAW+JPEG pair the delete legs delete as a closed stack.
@@ -420,6 +424,7 @@ pub fn legs(window: &Rc<Window>) {
                 Leg::Geotag => geotag(&window, &drill, &root).await,
                 Leg::Duplicates => duplicates(&window, &drill, &root).await,
                 Leg::Batch => batch(&window, &drill, &root).await,
+                Leg::Import => import(&window, &drill, &root, dav).await,
             }
             quit(&win);
         });
@@ -730,4 +735,129 @@ async fn shot_after(window: &Rc<Window>) {
         super::tree::next_frame(window).await;
         super::shot(&window.window, Path::new(&shot));
     }
+}
+
+/// Import a card beside the library, the photos of the Alps folder with their sidecars, through the
+/// Import dialog into a new folder there, the dialog with its plan pictured into
+/// `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file, and print `bench <drill> copied=<n>
+/// again=0 skipped=<n>` once each file lies there byte for byte, the grid lists the photos and a
+/// second import skips them all, the card as it was. Over WebDAV it then imports the card into
+/// another folder with the link broken off on the way, pictured into
+/// `COLIBRI_BENCH_ELSEWHERE_AFTER`, and once more with the link back, and prints `bench dav-import
+/// cut arrived=<n> then=<m>` once every photo lies there once under its own name.
+async fn import(window: &Rc<Window>, drill: &str, root: &Path, dav: bool) {
+    let card = root.with_file_name("card");
+    if let Err(e) = copy_files(&root.join("2025/2025-08 Alps"), &card) {
+        fail(drill, &format!("cannot fill {}: {e}", card.display()));
+    }
+    let on_card = files_in(&card);
+    let offered = window.window.lookup_action("import");
+    if !offered.is_some_and(|a| a.is_enabled()) {
+        fail(drill, "Import… is not offered");
+    }
+    let (first, skipped) = import_into(window, drill, &card, "New", true).await;
+    if skipped != 0 || files_in(&root.join("New")) != on_card {
+        let there = files_in(&root.join("New")).into_keys().collect::<Vec<_>>();
+        fail(
+            drill,
+            &format!("{first} were copied, and there are {there:?}"),
+        );
+    }
+    let win = window.window.downgrade();
+    let why = "the grid never listed the photos imported";
+    let photos = || (on_card.keys()).filter(|name| colibri_core::Kind::of(name.as_ref()).is_some());
+    soon(&win, 40, drill, why, || {
+        let heard = photos().all(|name| super::dialogs::heard_of(&format!("New/{name}")));
+        let grid = window.grid()?;
+        (heard && grid.items().any(|i| i.rel().starts_with("New/"))).then_some(())
+    })
+    .await;
+    let (again, skipped) = import_into(window, drill, &card, "New", false).await;
+    println!("bench {drill} copied={first} again={again} skipped={skipped}");
+    if (again, skipped) != (0, first) || files_in(&card) != on_card {
+        fail(
+            drill,
+            "a second import copied photos again, or the card changed",
+        );
+    }
+    if !dav {
+        return shot_after(window).await;
+    }
+    let sever = |at| SERVER.with_borrow(|s| s.as_ref().map(|s| s.sever(at)));
+    // Far enough for a photo at least to have landed, and well before the last.
+    sever(Some((9, false)));
+    let (arrived, _) = import_into(window, drill, &card, "Cut", false).await;
+    shot_after(window).await;
+    // Taken out of the cell first, which the dialog empties as it closes.
+    let dialog = window.importing.borrow().clone();
+    if let Some(dialog) = dialog {
+        dialog.cancel();
+    }
+    sever(None);
+    let (then, skipped) = import_into(window, drill, &card, "Cut", false).await;
+    println!("bench {drill} cut arrived={arrived} then={then}");
+    if arrived == 0 || then == 0 || skipped < arrived || files_in(&root.join("Cut")) != on_card {
+        let there = files_in(&root.join("Cut")).into_keys().collect::<Vec<_>>();
+        fail(
+            drill,
+            &format!("{skipped} were skipped, and there are {there:?}"),
+        );
+    }
+}
+
+/// Import `card` into the folder `folder` of the library through the Import dialog, pictured with
+/// its plan where `shoot`, answering what it copied and what its plan skipped. The dialog is left
+/// up where a photo failed.
+async fn import_into(
+    window: &Rc<Window>,
+    drill: &str,
+    card: &Path,
+    folder: &str,
+    shoot: bool,
+) -> (usize, usize) {
+    let win = window.window.downgrade();
+    let template = format!("{folder}/{{name}}");
+    window.shell.update(|c| c.import_template = template);
+    let why = "the last Import dialog never closed";
+    soon(&win, 10, drill, why, || {
+        window.importing.borrow().is_none().then_some(())
+    })
+    .await;
+    crate::import::open(window, Some(card.to_path_buf()));
+    let why = "the import was never planned";
+    let dialog = soon(&win, 20, drill, why, || window.importing.borrow().clone()).await;
+    let (copies, duplicates) = soon(&win, 20, drill, why, || dialog.planned()).await;
+    if shoot {
+        shot_elsewhere(window).await;
+    }
+    if copies == 0 {
+        dialog.cancel();
+        return (0, duplicates);
+    }
+    dialog.start();
+    let why = "the import never ended";
+    soon(&win, 40, drill, why, super::dialogs::take_imported).await
+}
+
+/// Copy the files of the folder `from` into the new folder `to`.
+fn copy_files(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        if entry.file_type()?.is_file() {
+            std::fs::copy(entry.path(), to.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
+/// The files in `dir`, hidden ones too, by their names, each with its bytes.
+fn files_in(dir: &Path) -> BTreeMap<String, Vec<u8>> {
+    let entries = std::fs::read_dir(dir).into_iter().flatten().flatten();
+    entries
+        .map(|e| {
+            let bytes = std::fs::read(e.path()).unwrap_or_default();
+            (e.file_name().to_string_lossy().into_owned(), bytes)
+        })
+        .collect()
 }
