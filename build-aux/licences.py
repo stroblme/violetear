@@ -91,11 +91,14 @@ def toolchain():
     linked = {re.match(r"lib(\w+)-", f.name)[1] for f in root.glob(f"lib/rustlib/{TARGETS[0]}/lib/*.rlib")}
     about, *parts = read(root / "share/doc/rust/COPYRIGHT-library.html").split("<h3>📦 ")
     # Its own files, a few of which are under a licence of their own.
-    names = {name for said in re.findall(r"License:</b> (.*?)</p>", about) for name in re.findall(r"[\w.-]+", said)} - {"AND", "OR"}
+    said = re.findall(r"License:</b> (.*?)</p>", about)
+    names = {name for one in said for name in re.findall(r"[\w.-]+(?: WITH [\w.-]+)?", one)} - {"AND", "OR"}
     assert linked and {"Apache-2.0", "MIT"} < names
     licence = " AND ".join(["(Apache-2.0 OR MIT)", *sorted(names - {"Apache-2.0", "MIT"})])
     credit = "<br>".join(f"© {holder}" for holder in sorted(set(re.findall(r"Copyright:</b> (.*?)</p>", about))))
-    texts = [read(root / f"share/doc/rust/licenses/{name}.txt") for name in sorted(names)]
+    # A licence and the exception it is given WITH are a text each.
+    files = {file for name in names for file in name.split(" WITH ")}
+    texts = [read(root / f"share/doc/rust/licenses/{file}.txt") for file in sorted(files)]
     found = {("Rust standard library", output("rustc", "--version").split()[1]): (licence, credit, texts)}
     for part in parts:
         name, version = re.match(r"([\w-]+?)-(\d.*?)</h3>", part).groups()
