@@ -914,21 +914,28 @@ pub fn busy(window: &Rc<Window>, shot: Option<PathBuf>) {
     poll(window, move |window| {
         if !started && super::settled(window) {
             started = true;
-            glib::spawn_future_local(busy_steps(window.clone(), done.clone(), shot.clone()));
+            let steps = busy_steps(window.clone(), done.clone(), shot.clone());
+            glib::MainContext::default().spawn_local_with_priority(glib::Priority::HIGH, steps);
         }
         done.get()
     });
 }
 
+/// Halfway to [`OPENING`](crate::loading::OPENING), ahead of the timers of the app, as a busy
+/// machine may get to both at once.
+fn early() -> impl Future<Output = ()> {
+    glib::timeout_future_with_priority(glib::Priority::HIGH, crate::loading::OPENING / 2)
+}
+
 async fn busy_steps(window: Rc<Window>, done: Rc<Cell<bool>>, shot: Option<PathBuf>) {
     let wait = |ms| glib::timeout_future(std::time::Duration::from_millis(ms));
     let quick = window.busy.start();
-    wait(80).await;
+    early().await;
     drop(quick);
     wait(160).await;
     let quick = window.busy.shown();
     let work = window.busy.start();
-    wait(80).await;
+    early().await;
     let before = window.busy.shown();
     wait(240).await;
     let pulsing = window.busy.shown();
@@ -962,7 +969,8 @@ pub fn stop(window: &Rc<Window>, shot: Option<PathBuf>) {
     poll(window, move |window| {
         if !started && super::settled(window) {
             started = true;
-            glib::spawn_future_local(stop_steps(window.clone(), done.clone(), shot.clone()));
+            let steps = stop_steps(window.clone(), done.clone(), shot.clone());
+            glib::MainContext::default().spawn_local_with_priority(glib::Priority::HIGH, steps);
         }
         done.get()
     });
@@ -981,7 +989,7 @@ async fn stop_steps(window: Rc<Window>, done: Rc<Cell<bool>>, shot: Option<PathB
     };
     let height = || window.status.widget().height();
     window.analysed(16, 1234, true);
-    wait(80).await;
+    early().await;
     let (quick, low) = (start(), height());
     wait(240).await;
     let (pass, lined) = (start(), height());
@@ -993,7 +1001,7 @@ async fn stop_steps(window: Rc<Window>, done: Rc<Cell<bool>>, shot: Option<PathB
         move || stopped.set(true)
     ));
     work.fill(0.4);
-    wait(80).await;
+    early().await;
     let before = start();
     wait(240).await;
     let (offered, stopping) = (start(), height());
