@@ -45,6 +45,13 @@ export DISPLAY_NUM ?= 99
 SERVER_ARCHES := x86_64 aarch64
 SERVER_BIN     = $(TARGET_ROOT)/$(1)-unknown-linux-musl/server/colibri-cli
 
+# What a package ships, the servers and the app, names no path of the machine that built it in its
+# panics, while a developer's own build does. The toolchain's own sources go by the name the
+# standard library is built under. cargo's trim-paths would do this were it stable.
+server pkgroot: export RUSTFLAGS += \
+	--remap-path-prefix=$(or $(CARGO_HOME),$(HOME)/.cargo)=/cargo \
+	--remap-path-prefix=$(realpath $(shell rustc --print sysroot))/lib/rustlib/src/rust=/rustc/$(shell rustc -vV | sed -n 's/^commit-hash: //p')
+
 # Android, as accent builds it. The two ABIs the APK ships are the phone's and the emulator's, and
 # `jniLibs/<abi>` is where Gradle packs a bare `.so` and Android's linker finds it by name.
 ANDROID_ABIS    := arm64-v8a x86_64
@@ -237,6 +244,8 @@ pkgroot: dist
 	@# into a package of their own.
 	umask 022 && $(MAKE) --no-print-directory install DESTDIR=$(PKGROOT) PREFIX=/usr && \
 		mkdir -p $(PKGROOT)-debug/usr/lib && mv $(PKGROOT)/usr/lib/debug $(PKGROOT)-debug/usr/lib/
+	@if grep -rlaF -e /.cargo/ -e /.rustup/ -e $(abspath $(TARGET_ROOT))/ $(PKGROOT) $(PKGROOT)-debug; \
+		then echo "these name paths of this machine"; exit 1; fi
 
 DEB_ARCH    = $(shell dpkg --print-architecture)
 MAINTAINER := Melvin Strobl <stroblme@users.noreply.github.com>
