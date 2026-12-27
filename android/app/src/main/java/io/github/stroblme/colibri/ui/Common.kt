@@ -26,6 +26,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
@@ -178,21 +179,29 @@ fun Caption(text: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX
 
 /** Floating action in the system accent, as the app's other primary actions are (`Button`). */
 @Composable
-fun Pill(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) {
-    Surface(
-        modifier = modifier,
-        shape = MaterialTheme.shapes.extraLarge,
-        color = MaterialTheme.colorScheme.primary,
-        contentColor = MaterialTheme.colorScheme.onPrimary,
-        shadowElevation = 6.dp,
-    ) {
-        Text(
-            label,
-            style = MaterialTheme.typography.labelLarge,
-            modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 32.dp, vertical = 18.dp),
-        )
-    }
+fun Pill(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) = Floating(modifier) {
+    Text(
+        label,
+        style = MaterialTheme.typography.labelLarge,
+        modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 32.dp, vertical = 18.dp),
+    )
 }
+
+/** An [icon] as such an action, as high as a [Pill] beside it and round. */
+@Composable
+fun RoundPill(icon: Int, label: String, onClick: () -> Unit) = Floating {
+    Icon(painterResource(icon), label, Modifier.clickable(role = Role.Button, onClick = onClick).size(56.dp).padding(16.dp))
+}
+
+@Composable
+private fun Floating(modifier: Modifier = Modifier, content: @Composable () -> Unit) = Surface(
+    modifier = modifier,
+    shape = MaterialTheme.shapes.extraLarge,
+    color = MaterialTheme.colorScheme.primary,
+    contentColor = MaterialTheme.colorScheme.onPrimary,
+    shadowElevation = 6.dp,
+    content = content,
+)
 
 /** The query field below a panel's list, near the thumb and above the keyboard, [onGo] taking what was typed. */
 @Composable

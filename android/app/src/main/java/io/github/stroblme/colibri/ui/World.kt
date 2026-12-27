@@ -93,6 +93,12 @@ internal class World(private val page: Color, private val ink: Color, private va
         }
     }
 
+    /** Let go of the pictures, since Compose may hold on to a map that is closed. */
+    fun clear() {
+        painted.evictAll()
+        whole = null
+    }
+
     private fun painted(tile: Tile): Bitmap {
         val shapes = worldShapes(tile.zoom.toUInt(), tile.x.toUInt(), tile.y.toUInt(), edge.toUInt())
         val bitmap = Bitmap.createBitmap(edge, edge, Bitmap.Config.ARGB_8888)

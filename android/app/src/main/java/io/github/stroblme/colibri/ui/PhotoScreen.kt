@@ -68,19 +68,24 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.PointerInputScope
+import androidx.compose.ui.input.pointer.changedToDownIgnoreConsumed
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.input.pointer.util.addPointerInputChange
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.round
 import androidx.compose.ui.unit.toSize
@@ -96,6 +101,7 @@ import io.github.stroblme.colibri.Video
 import io.github.stroblme.colibri.ffi.Details
 import io.github.stroblme.colibri.ffi.Mark
 import io.github.stroblme.colibri.ffi.PhotoRow
+import io.github.stroblme.colibri.ffi.Place
 import io.github.stroblme.colibri.ffi.clip
 import io.github.stroblme.colibri.play
 import java.io.File
@@ -115,8 +121,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * The photo at [open] full screen, as far as it [grow]s there, swiped sideways through the list the
- * grid shows, each reported to [onShow]. [aim] brings the tile of one into sight for it to go back
+ * The photo at [open] full screen, as far as it [grow]s there, swiped sideways through [state]'s
+ * photos, each reported to [onShow]. [aim] brings the tile of one into sight for it to go back
  * to. It lies on black in both themes, since a white page around a photo makes it look darker than
  * it is.
  */
@@ -127,6 +133,7 @@ internal fun PhotoScreen(
     open: String,
     grow: Grow,
     onShow: (String) -> Unit,
+    onDetails: (PhotoRow) -> Unit,
     onClose: () -> Unit,
     aim: suspend (PhotoRow) -> Unit,
 ) {
@@ -151,7 +158,6 @@ internal fun PhotoScreen(
     var rating by remember { mutableStateOf(false) }
     // The photo asked about, whatever a walk puts in its place meanwhile.
     var deleting by remember { mutableStateOf<PhotoRow?>(null) }
-    var details by remember { mutableStateOf(false) }
     // The photo is being decoded for the editor, which a swipe to another calls off.
     var opening by remember(photo.rel) { mutableStateOf(false) }
     val root = File(state.root.orEmpty())
@@ -266,7 +272,7 @@ internal fun PhotoScreen(
                                 Action(R.drawable.ic_edit, "Edit") { opening = true }
                             }
                         },
-                        end = { Action(R.drawable.ic_info, "Details") { details = true } },
+                        end = { Action(R.drawable.ic_info, "Details") { onDetails(photo) } },
                     )
                 }
             }
@@ -280,7 +286,6 @@ internal fun PhotoScreen(
             if (photos.all { it.rel == asked.rel }) onClose()
         }
     }
-    if (details) DetailsPanel(model, photo.rel, onClose = { details = false })
     Crossfade(edited, if (edited == null) Modifier.pointerInput(Unit) { deaf() } else Modifier, moves()) { shown ->
         if (shown == null) return@Crossfade
         EditScreen(model, shown, moves = clip?.file == shown.file, onSaved = { rel ->
@@ -459,7 +464,7 @@ private const val SHARP_FROM = 1.2f
 private const val RESTS = 120L
 
 /** How far a second tap that stays down moves to zoom to twice or half as much. */
-private val Doubling = 100.dp
+internal val Doubling = 100.dp
 
 /** This size shrunk or grown to fit [screen]. */
 internal fun Size.fitting(screen: Size): Size = this * minOf(screen.width / width, screen.height / height)
@@ -564,7 +569,7 @@ internal fun Modifier.zoomed(zoom: State<Zoom>) = graphicsLayer {
  * Report a tap once no second one follows, a second one as it lifts, and how far down one goes that
  * stays down and moves, each while the finger is [free].
  */
-private suspend fun PointerInputScope.tapped(
+internal suspend fun PointerInputScope.tapped(
     free: () -> Boolean,
     onTap: () -> Unit,
     onTwice: (at: Offset) -> Unit,
@@ -630,15 +635,25 @@ internal suspend fun AwaitPointerEventScope.holds(onHold: (Boolean) -> Unit) {
     }
 }
 
-/** Report a pinch, and a drag of one finger while [free] says the photo is zoomed, else left to the pager. */
-private suspend fun PointerInputScope.zoomed(free: () -> Boolean, onZoom: (by: Float, at: Offset, pan: Offset) -> Unit) =
+/**
+ * Report a pinch, and a drag of one finger while [free] says the photo is zoomed, else left to the
+ * pager, and to [onEnd] how fast one went as it lifted.
+ */
+internal suspend fun PointerInputScope.zoomed(free: () -> Boolean, onEnd: (Velocity) -> Unit = {}, onZoom: (by: Float, at: Offset, pan: Offset) -> Unit) =
     awaitEachGesture {
         awaitFirstDown(requireUnconsumed = false)
         var moving = false
         var moved = Offset.Zero
+        val speed = VelocityTracker()
+        var fingers = 1
         do {
             val event = awaitPointerEvent()
-            if (event.changes.any { it.isConsumed }) return@awaitEachGesture
+            // Another finger may land on a button, which takes that alone.
+            if (event.changes.any { it.isConsumed && !it.changedToDownIgnoreConsumed() }) return@awaitEachGesture
+            // What is left of a pinch begins anew.
+            if (event.changes.size != fingers) speed.resetTracking()
+            fingers = event.changes.size
+            event.changes.singleOrNull()?.let(speed::addPointerInputChange)
             val pan = event.calculatePan()
             moved += pan
             // A finger that only taps shakes a little.
@@ -649,30 +664,36 @@ private suspend fun PointerInputScope.zoomed(free: () -> Boolean, onZoom: (by: F
                 event.changes.forEach { it.consume() }
             }
         } while (event.changes.any { it.pressed })
+        if (moving) onEnd(speed.calculateVelocity())
     }
 
-/** What the photo at [rel] says of itself, over the photo from the foot of the screen. */
+/** What [photo] says of itself, over it from the foot of the screen, with a tap on its place told to [onPlace]. */
 @Composable
-private fun DetailsPanel(model: LibraryModel, rel: String, onClose: () -> Unit) {
-    val details by produceState<Details?>(null, rel) {
-        value = model.details(rel)
+internal fun DetailsPanel(model: LibraryModel, photo: PhotoRow, onClose: () -> Unit, onPlace: (Place) -> Unit) {
+    val details by produceState<Details?>(null, photo.rel) {
+        // The place may be in the file of its partner alone.
+        value = model.details(photo.rel)?.let { it.copy(place = it.place ?: photo.place) }
         // The reason is in the `Snackbar`, and a panel of nothing says less.
         if (value == null) onClose()
     }
     // Not before it is known how high it is.
     val shown = details ?: return
-    Panel(onClose) {
-        Column(Modifier.verticalScroll(rememberScrollState()).padding(start = Gutter, end = Gutter, bottom = 24.dp)) {
-            for ((what, said) in lines(rel, shown)) Line(what, said)
+    Panel(onClose) { leave ->
+        Column(Modifier.verticalScroll(rememberScrollState()).padding(bottom = 24.dp)) {
+            for ((what, said) in lines(photo.rel, shown)) Line(what, said, shown.place.takeIf { what == PLACE }?.let { { leave { onPlace(it) } } })
         }
     }
 }
 
 @Composable
-private fun Line(what: String, said: String) = Column(Modifier.padding(vertical = 8.dp)) {
-    Caption(what)
-    Text(said, style = MaterialTheme.typography.bodyLarge)
-}
+private fun Line(what: String, said: String, onTap: (() -> Unit)?) =
+    Column(Modifier.fillMaxWidth().then(if (onTap == null) Modifier else Modifier.clickable(role = Role.Button, onClick = onTap)).padding(horizontal = Gutter, vertical = 8.dp)) {
+        Caption(what)
+        Text(said, color = if (onTap == null) Color.Unspecified else MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.bodyLarge)
+    }
+
+/** What Details calls the place, which a tap shows on the map. */
+private const val PLACE = "Place"
 
 /** What Details lists of the photo at [rel], only what is known. */
 internal fun lines(rel: String, details: Details): List<Pair<String, String>> = buildList {
@@ -693,7 +714,7 @@ internal fun lines(rel: String, details: Details): List<Pair<String, String>> = 
     val bytes = details.size.toLong()
     add("Size" to pixels + if (bytes < 1_000_000) "${(bytes + 999) / 1000} kB" else "%.1f MB".format(Locale.getDefault(), bytes / 1e6))
     if ('/' in rel) add("Folder" to rel.substringBeforeLast('/'))
-    details.place?.let { add("Place" to "%.5f, %.5f".format(Locale.ROOT, it.lat, it.lon)) }
+    details.place?.let { add(PLACE to "%.5f, %.5f".format(Locale.ROOT, it.lat, it.lon)) }
 }
 
 /** [value] with a decimal only where it has one, as cameras write it. */

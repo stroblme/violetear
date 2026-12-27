@@ -37,6 +37,7 @@ import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -119,7 +120,7 @@ internal fun Grid(
     onOpen: (String) -> Unit,
     onSelect: (Set<String>) -> Unit,
 ) {
-    val columns = rememberColumns(KEY, COLUMNS)
+    val columns = rememberGridColumns()
     KeepPlace(state, grid)
     Days(state.cells, state.photos, { it.rel }, grid, grow, columns, BarRoom, selected, onSelect, way = way) { photo, edge, rest ->
         Tile(
@@ -143,6 +144,10 @@ internal fun Grid(
         )
     }
 }
+
+/** How many tiles a row of the library's grid has, which is as large as pictures are kept. */
+@Composable
+internal fun rememberGridColumns() = rememberColumns(KEY, COLUMNS)
 
 /**
  * [photos], each known by its [id], under their days as [cells] has them, [columns] of them, with
@@ -300,9 +305,24 @@ internal fun moved(old: LibraryState, now: LibraryState, at: Int): Int? {
     return (at until old.cells.size).firstNotNullOfOrNull { cells[old.cells[it].key(old.photos, PhotoRow::rel)] }
 }
 
-/** One photo's tile, its picture cropped to a square under what is set on it. */
+/**
+ * The picture of [photo] in the library at [root] for a tile [edge] wide. A smaller one, kept from more
+ * columns, stands in until the sharper one is made, and a tile that leaves the screen takes its wish
+ * with it. Only the drawing reads it, so one that lands composes and lays out nothing.
+ */
 @Composable
-private fun Tile(
+internal fun rememberPicture(photo: PhotoRow, root: String, edge: Int, pictures: Pictures): State<Bitmap?> {
+    val key = "${photo.rel} ${photo.stamp}"
+    return produceState(pictures.kept(key), key, edge) {
+        val kept = pictures.kept(key)
+        value = kept
+        if (kept?.fills(edge) != true) pictures.tile(key, File(root, photo.rel), edge)?.let { value = it }
+    }
+}
+
+/** One photo's tile, its picture cropped to a square under what is set on it. Without [onHold] none is selected. */
+@Composable
+internal fun Tile(
     photo: PhotoRow,
     root: String,
     edge: Int,
@@ -310,17 +330,9 @@ private fun Tile(
     pictures: Pictures,
     selected: Boolean,
     onTap: () -> Unit,
-    onHold: () -> Unit,
+    onHold: (() -> Unit)? = null,
 ) {
-    val key = "${photo.rel} ${photo.stamp}"
-    // A smaller picture, kept from more columns, stands in until the sharper one is made, and a
-    // tile that leaves the screen takes its wish with it. Only the drawing reads it, so one that
-    // lands composes and lays out nothing.
-    val picture = produceState(pictures.kept(key), key, edge) {
-        val kept = pictures.kept(key)
-        value = kept
-        if (kept?.fills(edge) != true) pictures.tile(key, File(root, photo.rel), edge)?.let { value = it }
-    }
+    val picture = rememberPicture(photo, root, edge, pictures)
     val name = photo.rel.substringAfterLast('/')
     Box(
         Modifier

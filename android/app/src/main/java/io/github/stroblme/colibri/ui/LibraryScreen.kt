@@ -66,11 +66,30 @@ import io.github.stroblme.colibri.remote.Link
 import io.github.stroblme.colibri.remote.Remote
 import io.github.stroblme.colibri.share
 import java.io.File
+import java.io.Serializable
 import kotlinx.coroutines.launch
+
+/** What fills the screen below a photo. */
+private enum class Ground { Grid, Map, Camera, Settings }
+
+/**
+ * What lies over the grid, a [photo], of the marker known by [from] or of the grid, or the [map], or
+ * both of them, the map [over] the photo or below it. Each is there once at most, so Back never nests.
+ */
+internal data class Over(val photo: String? = null, val from: String? = null, val map: Boolean = false, private val over: Boolean = false) : Serializable {
+    /** Nothing lies over the map. */
+    val mapInFront get() = map && (over || photo == null)
+
+    fun opened(photo: String, from: String? = null) = copy(photo = photo, from = from, over = false)
+
+    fun mapped() = copy(map = true, over = true)
+
+    fun back() = if (mapInFront) copy(map = false, over = false) else copy(photo = null, from = null)
+}
 
 /**
  * The library's photos as a grid under their capture days, one of them full screen, or a selection of
- * them, or the [settings] or the [camera], which leave the grid where it is.
+ * them, or the map, the [settings] or the [camera], which leave the grid where it is.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -87,10 +106,13 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
     val grid = if (state.narrowed == null) whole else part
     val way = remember(grid) { Way() }
     // What is open is so again after Android ended the app in the background.
-    var open by rememberSaveable(state.root) { mutableStateOf<String?>(null) }
-    val grow = remember(state.root) { Grow(open != null) }
+    var over by rememberSaveable(state.root) { mutableStateOf(Over()) }
+    val grow = remember(state.root) { Grow(over.photo != null) }
+    val map = rememberSaveable(state.root, saver = MapState.Saver) { MapState() }
+    val places = remember(state.photos) { Places(state.photos) }
     var browsing by rememberSaveable { mutableStateOf(false) }
     var switching by rememberSaveable { mutableStateOf(false) }
+    var details by remember(state.root) { mutableStateOf<PhotoRow?>(null) }
     var selected by remember(state.root) { mutableStateOf(emptySet<String>()) }
     // The camera's newest photo, asked for before the library listed it.
     var awaited by remember(state.root) { mutableStateOf<String?>(null) }
@@ -135,7 +157,7 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
     LaunchedEffect(awaited, state.photos) {
         if (state.photos.any { it.rel == awaited }) {
             grow.begin()
-            open = awaited
+            over = over.opened(awaited!!)
             awaited = null
         }
     }
@@ -149,17 +171,27 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
         }
     }
 
-    val shown = open?.takeIf { state.photos.isNotEmpty() }
-    val remoteShown = camera && shown == null
+    // A photo opened from a marker is swiped through that marker's.
+    val listed = if (over.from == null) state.photos else places.among(over.from).orEmpty()
+    val shown = over.photo?.takeIf { listed.isNotEmpty() && !over.mapInFront }
+    val ground = if (settings) Ground.Settings else if (over.map) Ground.Map else if (camera) Ground.Camera else Ground.Grid
+    val remoteShown = ground == Ground.Camera && shown == null
     Scaffold(
         snackbarHost = { if (!remoteShown) SnackbarHost(snackbar, Modifier.navigationBarsPadding().padding(bottom = BarRoom)) },
         contentWindowInsets = WindowInsets(0),
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {
-            Pages(if (settings) null else camera, under = switching) { on ->
+            Pages(ground, under = switching || details != null || over.photo != null) { on ->
                 when (on) {
-                    null -> SettingsScreen(model, onClose = { onSettings(false) })
-                    false -> Box(Modifier.fillMaxSize().below(grow, shown != null)) {
+                    Ground.Settings -> SettingsScreen(model, onClose = { onSettings(false) })
+                    Ground.Map -> Box(Modifier.fillMaxSize().below(grow, shown != null)) {
+                        // A photo that was the last of its marker as it went to the trash is not there to go back to.
+                        MapScreen(state, places, map, model.pictures, onClose = { over = if (over.mapInFront) over.back() else Over() }) { photo, from ->
+                            grow.begin(map.rect(photo.rel), shows(photo))
+                            over = over.opened(photo.rel, from.key)
+                        }
+                    }
+                    Ground.Grid -> Box(Modifier.fillMaxSize().below(grow, shown != null)) {
                         // The room of a system's bar a photo hides stays, so the grid does not move as it comes back.
                         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)) {
                             state.narrowed?.let { narrowed ->
@@ -179,7 +211,7 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
                                     grow = grow,
                                     pictures = model.pictures,
                                     selected = selected,
-                                    onOpen = { open = it },
+                                    onOpen = { over = over.opened(it) },
                                     onSelect = { selected = it },
                                 )
                             }
@@ -189,13 +221,16 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
                             Bars(chosen, { it.isEmpty() }) { chosen ->
                                 when {
                                     chosen.isNotEmpty() -> SelectionBar(model, chosen, onDone = { selected = emptySet() })
-                                    !state.opening -> BrowsePill(way, state.photos.isEmpty()) { browsing = true }
+                                    !state.opening -> BrowsePill(way, state.photos.isEmpty(), places.any, onBrowse = { browsing = true }) {
+                                        map.show()
+                                        over = over.mapped()
+                                    }
                                 }
                             }
                         }
                     }
                     // The live view is not fetched under a photo.
-                    true -> if (shown == null || grow.closing) RemoteScreen(
+                    Ground.Camera -> if (shown == null || grow.closing) RemoteScreen(
                         state.root.orEmpty(),
                         model,
                         snackbar,
@@ -211,7 +246,8 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
                 }
             }
             if (shown != null && !settings) {
-                PhotoScreen(model, state, shown, grow, onShow = { open = it }, onClose = { open = null }) { photo ->
+                PhotoScreen(model, remember(state, listed) { state.copy(photos = listed) }, shown, grow, onShow = { over = over.copy(photo = it) }, onDetails = { details = it }, onClose = { over = over.back() }) { photo ->
+                    if (ground == Ground.Map) return@PhotoScreen grow.aim(map.rect(photo.rel), shows(photo))
                     if (!camera) grid.show(state.cells, state.photos.indexOf(photo))
                     grow.aim(grid.takeIf { !camera }, photo.rel, shows(photo))
                 }
@@ -230,6 +266,19 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
             onSettings = { onSettings(true) },
         )
     }
+    details?.let { photo ->
+        DetailsPanel(model, photo, onClose = { details = null }) {
+            map.show(it)
+            over = over.mapped()
+        }
+    }
+    places.among(map.panel)?.let { photos ->
+        if (over.map) MarkerPanel(photos, state.root.orEmpty(), grow, model.pictures, onClose = { map.panel = null }) {
+            // It stands there as the panel slides off it.
+            grow.begin(null, 1f, at = 1f)
+            over = over.opened(it.rel, map.panel)
+        }
+    }
     if (browsing) {
         BrowsePanel(model, state.narrowed, onClose = { browsing = false }) {
             selected = emptySet()
@@ -238,12 +287,18 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
     }
 }
 
-/** The way to Browse, which leaves the photos the whole screen as the grid goes down (user request 2026-12-24), unless it is [empty]. */
+/**
+ * The way to Browse, and to the map where photos are [placed], which leave the photos the whole screen
+ * as the grid goes down (user request 2026-12-24), unless it is [empty].
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun BrowsePill(way: Way, empty: Boolean, onBrowse: () -> Unit) =
+private fun BrowsePill(way: Way, empty: Boolean, placed: Boolean, onBrowse: () -> Unit, onMap: () -> Unit) =
     AnimatedVisibility(!way.down || empty, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
-        Pill("Browse", Modifier.windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility).padding(bottom = 24.dp), onBrowse)
+        Row(Modifier.windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility).padding(bottom = 24.dp), Arrangement.spacedBy(8.dp)) {
+            Pill("Browse", onClick = onBrowse)
+            if (placed) RoundPill(R.drawable.ic_map, "Map", onMap)
+        }
     }
 
 /** The other libraries and the ways to the camera, which [stands] as it says, and to the settings, behind the open library's name, [root]. */

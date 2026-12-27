@@ -86,17 +86,33 @@ internal class Grow(open: Boolean = false) {
 
     /** Begin at the tile [grid] knows by [key], or without one, which [shows] so much of the photo. */
     fun begin(grid: LazyGridState? = null, key: Any? = null, shows: Float = 1f) {
-        way = Animatable(0f)
-        closing = false
+        start()
         aim(grid, key, shows)
+    }
+
+    /** Begin in [tile], the picture of a marker on the map, or stand there at once under a panel that slides off. */
+    fun begin(tile: Rect?, shows: Float, at: Float = 0f) {
+        start(at)
+        aim(tile, shows)
+    }
+
+    private fun start(at: Float = 0f) {
+        way = Animatable(at)
+        closing = false
     }
 
     /** End at that tile. */
     fun aim(grid: LazyGridState?, key: Any?, shows: Float) {
-        this.key = key
-        this.shows = shows
         val corner = area?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero
-        tile = grid?.layoutInfo?.visibleItemsInfo?.find { it.key == key }?.let { Rect(it.offset.toOffset(), it.size.toSize()).translate(corner) }
+        aim(grid?.layoutInfo?.visibleItemsInfo?.find { it.key == key }?.let { Rect(it.offset.toOffset(), it.size.toSize()).translate(corner) }, shows)
+        this.key = key
+    }
+
+    /** End in [tile], which is no tile of a grid. */
+    fun aim(tile: Rect?, shows: Float) {
+        key = null
+        this.shows = shows
+        this.tile = tile
     }
 
     suspend fun open() {

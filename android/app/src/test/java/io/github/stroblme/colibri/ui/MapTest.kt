@@ -4,6 +4,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import io.github.stroblme.colibri.ffi.MapView
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class MapTest {
@@ -35,5 +36,20 @@ class MapTest {
         val names = listOf(label("Bern", 100.0), label("Thun", 103.0), label("Brig", 106.0), label("Sion", 103.0, 102.0), label("Suva", 255.0), label("Apia", 1.0))
         assertEquals(listOf("Bern", "Brig", "Sion", "Suva"), clear(names, scale = 10.0, room = 2f).map { it.text })
         assertEquals(names, clear(names, scale = 40.0, room = 2f))
+    }
+
+    @Test
+    fun `what lies over the grid is there once, so Back never nests`() {
+        val photo = Over().opened("a")
+        val map = photo.mapped()
+        assertTrue(map.mapInFront)
+        assertEquals("the photo is there again", photo.photo, map.back().photo)
+        val other = map.opened("b", from = "4/1/1")
+        assertEquals("b", other.photo)
+        assertTrue(!other.mapInFront && other.back().mapInFront)
+        assertEquals(Over(), other.back().back())
+        // From there its own place, whose map takes that of the one before.
+        assertEquals("b", other.mapped().back().photo)
+        assertEquals(Over(), other.mapped().back().back())
     }
 }
