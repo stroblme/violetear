@@ -1574,6 +1574,44 @@ mod tests {
         let start = Instant::now();
         retouch::apply(&params.retouch, &Frame::of(&source), &mut source);
         println!("bench preview-2048 heal-spot stage {:.1} ms", ms(start));
+        // The largest spot the loupe draws, as it is dragged and on its own.
+        let largest = |x: f32| Retouch {
+            spots: vec![Spot {
+                dst: Disc {
+                    centre: [x, 0.4],
+                    radius: 0.25,
+                },
+                ..heal(x)
+            }],
+            feather: 0.01,
+            ..Retouch::default()
+        };
+        params.geometry = Geometry::default();
+        pipeline.render(&params);
+        let runs = (0..9)
+            .map(|i| {
+                params.retouch = largest(0.3 + i as f32 / 100.0);
+                let start = Instant::now();
+                pipeline.render(&params);
+                ms(start)
+            })
+            .collect();
+        println!(
+            "bench preview-2048 largest heal-spot {:.1} ms",
+            median(runs)
+        );
+        for (name, photo) in [
+            ("preview-2048", &mut source),
+            ("full-24mp", &mut synthetic(6000, 4000)),
+        ] {
+            let frame = Frame::of(photo);
+            let start = Instant::now();
+            (0..5).for_each(|i| retouch::apply(&largest(0.3 + i as f32 / 100.0), &frame, photo));
+            println!(
+                "bench {name} largest heal-spot alone {:.1} ms",
+                ms(start) / 5.0
+            );
+        }
         // Each stage alone, lens correction through the RF 24-105's profile.
         let canon = lens::tests::canon();
         let profile = lens::find(&canon);

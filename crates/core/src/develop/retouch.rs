@@ -1,16 +1,19 @@
 //! Retouching on the source photo, heal and clone spots in their order, then red-eye.
 //!
 //! Every disc fades out over the feather inside its radius, a smoothstep. Clone copies the source
-//! disc as it is. Heal is a frequency separation, the source's details over the destination's own
-//! smooth light, which comes from the ring around the disc blurred inwards (a normalised
-//! convolution, Knutsson and Westin 1993), so a blemish inside the disc leaves no trace and the
-//! patch meets its surroundings without a seam. Red-eye pulls the red of a pixel whose red
-//! dominates towards the mean of its green and blue, after GEGL's red-eye-removal, which GIMP's
-//! Red Eye Removal filter runs.
+//! disc as it is. Heal is Poisson blending (Pérez, Gangnet and Blake, SIGGRAPH 2003), as darktable
+//! and GIMP heal: the source plus the smoothest light that takes it to the destination all around
+//! the disc's rim, so a blemish inside the disc leaves no trace and the patch meets a gradient or
+//! an edge of light without a seam. They solve for that light step by step, while on a disc
+//! Poisson's integral gives it at once, a mean of the rim by its distance squared. Red-eye pulls
+//! the red of a pixel whose red dominates towards the mean of its green and blue, after GEGL's
+//! red-eye-removal, which GIMP's Red Eye Removal filter runs.
 //!
 //! Centres are normalised to the source's width and height, and radii and the feather to its
 //! short edge, so spots stay on the content whatever the geometry and land in the same place on a
 //! preview and on the whole photo.
+
+use std::f32::consts::TAU;
 
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -55,8 +58,8 @@ impl Retouch {
     }
 }
 
-/// How far out the ring a heal takes its light from reaches, in radii.
-const RING: f32 = 1.5;
+/// The arcs a heal reads the rim of its disc in.
+const ARCS: usize = 128;
 
 /// Where red-eye starts and reaches full strength, in how far red exceeds the mean of green and
 /// blue, `(r − gb) / (r + gb)`: red at 3 and 5.7 times that mean in linear light, about 1.6 and
@@ -98,7 +101,7 @@ pub(super) fn apply(retouch: &Retouch, frame: &Frame, image: &mut Rgba32F) {
 
 /// The part `[x0, y0, x1, y1]` of a photo of `size` that the spots read to retouch its part
 /// `rect`: each disc whose spot reaches into it with the disc's own surroundings and its source,
-/// and so on for the spots under those, as a heal blurs as far as its region reaches.
+/// and so on for the spots under those.
 ///
 /// ponytail: one rectangle around them all, so a source far from the part grows it towards the
 /// whole photo. A part per source, read beside the main one, would keep it to the view.
@@ -129,9 +132,8 @@ pub(super) fn reach(retouch: &Retouch, (width, height): (u32, u32), rect: [i64; 
         let before = rect;
         for spot in &retouch.spots {
             let r = spot.dst.radius * short;
-            // A heal's region, the ring and three of its blur's sigmas, else the disc itself.
             let reach = match spot.kind {
-                SpotKind::Heal => RING * r + 1.5 * r,
+                SpotKind::Heal => r + rim(r),
                 SpotKind::Clone => r,
             } + 2.0;
             if meets(around(spot.dst.centre, r + 1.0), rect) {
@@ -215,9 +217,15 @@ impl Region {
     /// The pixels of `image` under this region moved by `offset`, those off the photo taken
     /// from its nearest edge.
     fn read(self, image: &Rgba32F, offset: [isize; 2]) -> Vec<[f32; 4]> {
-        self.pixels()
-            .map(|(_, x, y)| *pixel(image, x + offset[0], y + offset[1]))
-            .collect()
+        let mut read = vec![[0.0; 4]; self.width * self.height];
+        let rows = read.par_chunks_mut(self.width).enumerate();
+        rows.for_each(|(row, read)| {
+            let y = self.y0 + row as isize + offset[1];
+            for (x, read) in read.iter_mut().enumerate() {
+                *read = *pixel(image, self.x0 + x as isize + offset[0], y);
+            }
+        });
+        read
     }
 }
 
@@ -233,19 +241,22 @@ fn pixel_mut(image: &mut Rgba32F, x: isize, y: isize) -> &mut [f32; 4] {
     (&mut image.data[i..i + 4]).try_into().expect("four values")
 }
 
-/// Each pixel of the disc blended towards `edited`, by its mask, alpha kept.
-fn blend(image: &mut Rgba32F, disc: &Circle, region: Region, edited: impl Fn(usize) -> [f32; 3]) {
-    for (i, x, y) in region.pixels() {
-        let m = disc.mask(x, y);
-        if m > 0.0 {
-            let rgb = edited(i);
-            let p = pixel_mut(image, x, y);
-            for c in 0..3 {
-                // Exact at a mask of 1, where a clone copies its source unchanged.
-                p[c] = p[c] * (1.0 - m) + rgb[c] * m;
+/// Each pixel of the disc blended towards the region's pixels `edited` by its mask, alpha kept.
+fn blend(image: &mut Rgba32F, disc: &Circle, region: Region, edited: &[[f32; 4]]) {
+    let rows = (image.data.par_chunks_mut(4 * image.width as usize)).skip(region.y0 as usize);
+    let rows = rows.zip(edited.par_chunks(region.width)).enumerate();
+    rows.for_each(|(row, (pixels, edited))| {
+        let pixels = &mut pixels.as_chunks_mut::<4>().0[region.x0 as usize..];
+        for (x, (p, rgb)) in pixels.iter_mut().zip(edited).enumerate() {
+            let m = disc.mask(region.x0 + x as isize, region.y0 + row as isize);
+            if m > 0.0 {
+                for c in 0..3 {
+                    // Exact at a mask of 1, where a clone copies its source unchanged.
+                    p[c] = p[c] * (1.0 - m) + rgb[c] * m;
+                }
             }
         }
-    }
+    });
 }
 
 fn clone(image: &mut Rgba32F, disc: &Circle, offset: [isize; 2]) {
@@ -254,106 +265,82 @@ fn clone(image: &mut Rgba32F, disc: &Circle, offset: [isize; 2]) {
     };
     // Read before any write, so a source that overlaps the destination is copied as it was.
     let src = region.read(image, offset);
-    blend(image, disc, region, |i| [src[i][0], src[i][1], src[i][2]]);
+    blend(image, disc, region, &src);
 }
 
-/// The source's details, itself less its blur, over the ring's light blurred into the disc.
-///
-/// ponytail: the blur fills the disc with a weighted mean of the ring, which is smooth but not
-/// the smoothest fill. Poisson blending (Pérez et al. 2003), a Laplace solve of the difference
-/// over the disc as darktable's heal (`src/common/heal.c`, after GIMP's healing tool) does, is
-/// the upgrade where a heal across a gradient shows.
+/// How wide the rim outside a disc of `radius` pixels is that a heal meets.
+fn rim(radius: f32) -> f32 {
+    (radius / 16.0).max(2.0)
+}
+
+/// The source plus the light that takes it to the destination, their difference on the rim spread
+/// into the disc by Poisson's integral. That is the one harmonic function with the rim's values,
+/// and inside a circle a mean of them by one over the squared distance to each.
 fn heal(image: &mut Rgba32F, disc: &Circle, offset: [isize; 2]) {
-    let sigma = disc.radius / 2.0;
-    // The ring, and as far again as three of the blur's sigmas reach.
-    let reach = RING * disc.radius + 3.0 * sigma;
-    let Some(region) = disc.bounds(reach, image) else {
+    let width = rim(disc.radius);
+    let Some(region) = disc.bounds(disc.radius + width, image) else {
         return;
     };
-    let src = region.read(image, offset);
-    let dst = region.read(image, [0, 0]);
-    let detail: Vec<[f32; 3]> = {
-        let blurred = blur(src.clone(), region.width, sigma);
-        src.iter()
-            .zip(blurred)
-            .map(|(s, b)| [s[0] - b[0], s[1] - b[1], s[2] - b[2]])
-            .collect()
-    };
-    let ring: Vec<[f32; 4]> = region
-        .pixels()
-        .map(|(i, x, y)| {
-            let d = disc.distance(x, y);
-            let w = if (disc.radius..=RING * disc.radius).contains(&d) {
-                1.0
-            } else {
-                0.0
-            };
-            let p = dst[i];
-            [w * p[0], w * p[1], w * p[2], w]
+    let mut healed = region.read(image, offset);
+    // Each arc's differences summed, with its pixels counted, the photo's edge cutting some off.
+    let mut arcs = [[0.0f32; 4]; ARCS];
+    for (i, x, y) in region.pixels() {
+        let (dx, dy) = (
+            x as f32 + 0.5 - disc.centre[0],
+            y as f32 + 0.5 - disc.centre[1],
+        );
+        let from_rim = (dx * dx + dy * dy).sqrt() - disc.radius;
+        if (0.0..width).contains(&from_rim) {
+            let turn = dy.atan2(dx) / TAU + 0.5;
+            let arc = &mut arcs[(turn * ARCS as f32) as usize % ARCS];
+            let dst = pixel(image, x, y);
+            for c in 0..3 {
+                arc[c] += dst[c] - healed[i][c];
+            }
+            arc[3] += 1.0;
+        }
+    }
+    let arcs: Vec<([f32; 2], [f32; 4])> = (arcs.into_iter().enumerate())
+        .filter(|(_, sum)| sum[3] > 0.0)
+        .map(|(i, sum)| {
+            let (sin, cos) = (((i as f32 + 0.5) / ARCS as f32 - 0.5) * TAU).sin_cos();
+            let r = disc.radius + width / 2.0;
+            ([disc.centre[0] + r * cos, disc.centre[1] + r * sin], sum)
         })
         .collect();
-    let light = blur(ring, region.width, sigma);
-    blend(image, disc, region, |i| {
-        let [r, g, b, w] = light[i];
-        // A disc too small for the blur to reach its ring keeps its own light.
-        let base = if w > 0.0 {
-            [r / w, g / w, b / w]
-        } else {
-            [dst[i][0], dst[i][1], dst[i][2]]
-        };
-        std::array::from_fn(|c| base[c] + detail[i][c])
-    });
-}
-
-/// `data`, rows of `width` pixels, blurred by three passes of a box filter each way, which come
-/// within a few per cent of a Gaussian of `sigma` (Wells 1986) at a cost that does not grow with
-/// it, so a large spot on the whole photo stays quick. The edges repeat their last pixel.
-fn blur(mut data: Vec<[f32; 4]>, width: usize, sigma: f32) -> Vec<[f32; 4]> {
-    let height = data.len() / width;
-    // Three boxes of 2k + 1 pixels have a variance of k(k + 1).
-    let k = (((1.0 + 4.0 * sigma * sigma).sqrt() - 1.0) / 2.0)
-        .round()
-        .max(1.0) as usize;
-    for (w, h) in [(width, height), (height, width)] {
-        data.par_chunks_mut(w).for_each(|row| {
-            let mut line = row.to_vec();
-            for _ in 0..3 {
-                box_pass(&line, row, k);
-                line.copy_from_slice(row);
+    // A disc that covers the whole photo has no rim to meet.
+    if !arcs.is_empty() {
+        let xs: Vec<f32> = (0..region.width)
+            .map(|x| (region.x0 + x as isize) as f32 + 0.5)
+            .collect();
+        let rows = healed.par_chunks_mut(region.width).enumerate();
+        rows.for_each(|(row, healed)| {
+            let y = (region.y0 + row as isize) as f32 + 0.5;
+            // The row's pixels inside the disc, all that the blend takes.
+            let half = (disc.radius.powi(2) - (y - disc.centre[1]).powi(2)).max(0.0);
+            let from = xs.partition_point(|x| *x < disc.centre[0] - half.sqrt());
+            let to = xs.partition_point(|x| *x <= disc.centre[0] + half.sqrt());
+            let (xs, healed) = (&xs[from..to], &mut healed[from..to]);
+            let mut light = [(); 4].map(|()| vec![0.0f32; xs.len()]);
+            let [r, g, b, w] = light.each_mut().map(|plane| &mut plane[..xs.len()]);
+            for ([ax, ay], sum) in &arcs {
+                let dy2 = (y - ay).powi(2);
+                for x in 0..xs.len() {
+                    let near = 1.0 / ((xs[x] - ax).powi(2) + dy2);
+                    r[x] += near * sum[0];
+                    g[x] += near * sum[1];
+                    b[x] += near * sum[2];
+                    w[x] += near * sum[3];
+                }
+            }
+            for (x, px) in healed.iter_mut().enumerate() {
+                for c in 0..3 {
+                    px[c] += light[c][x] / light[3][x];
+                }
             }
         });
-        data = transpose(&data, w, h);
     }
-    data
-}
-
-/// `line` averaged over `2k + 1` pixels into `out`.
-fn box_pass(line: &[[f32; 4]], out: &mut [[f32; 4]], k: usize) {
-    let n = line.len() as isize;
-    let at = |i: isize| line[i.clamp(0, n - 1) as usize];
-    let scale = 1.0 / (2 * k + 1) as f32;
-    let mut sum = [0.0f32; 4];
-    for i in -(k as isize)..=k as isize {
-        let p = at(i);
-        for c in 0..4 {
-            sum[c] += p[c];
-        }
-    }
-    for (i, out) in out.iter_mut().enumerate() {
-        let i = i as isize;
-        *out = sum.map(|v| v * scale);
-        let (add, sub) = (at(i + k as isize + 1), at(i - k as isize));
-        for c in 0..4 {
-            sum[c] += add[c] - sub[c];
-        }
-    }
-}
-
-/// Rows of `width` pixels, `height` of them, turned into rows of `height`.
-fn transpose(data: &[[f32; 4]], width: usize, height: usize) -> Vec<[f32; 4]> {
-    (0..width * height)
-        .map(|i| data[(i % height) * width + i / height])
-        .collect()
+    blend(image, disc, region, &healed);
 }
 
 fn red_eye(image: &mut Rgba32F, disc: &Circle) {
@@ -464,6 +451,51 @@ mod tests {
         let correlation = cov / (var_h * var_s).sqrt();
         assert!(correlation > 0.9, "{correlation}");
         assert!(var_h > 0.5 * var_s, "{var_h} against {var_s}");
+    }
+
+    /// A spot over a sky that darkens to the right and downwards, healed from beside it where the
+    /// light and its slope are others, and one on a horizon healed from along it, where all of the
+    /// scene is lighter.
+    #[test]
+    fn a_heal_meets_a_gradient_and_a_horizon_without_a_seam() {
+        let sky = |x: u32, y: u32| {
+            let (x, y) = (x as f32 / 300.0, y as f32 / 150.0);
+            [0.6 - 0.3 * x * x, 0.5 - 0.2 * x - 0.2 * y, 0.8 - 0.3 * y]
+        };
+        let horizon = |x: u32, y: u32| {
+            let ground = if y < 80 {
+                [0.5, 0.6, 0.8]
+            } else {
+                [0.05, 0.1, 0.1]
+            };
+            ground.map(|v| v + x as f32 / 1500.0)
+        };
+        for clean in [&sky as &dyn Fn(u32, u32) -> [f32; 3], &horizon] {
+            let before = paint(300, 150, clean);
+            let mut image = paint(300, 150, |x, y| {
+                match (x as f32 - 80.0).hypot(y as f32 - 80.0) < 8.0 {
+                    true => [0.02; 3],
+                    false => clean(x, y),
+                }
+            });
+            let retouch = Retouch {
+                spots: vec![Spot {
+                    kind: SpotKind::Heal,
+                    dst: Disc {
+                        centre: [80.0 / 300.0, 80.0 / 150.0],
+                        radius: 0.2,
+                    },
+                    src: [200.0 / 300.0, 80.0 / 150.0],
+                }],
+                feather: 0.01,
+                ..Retouch::default()
+            };
+            apply(&retouch, &Frame::of(&image), &mut image);
+            let off = |(a, b): (&f32, &f32)| (a - b).abs();
+            let worst = image.data.iter().zip(&before.data).map(off);
+            let worst = worst.fold(0.0, f32::max);
+            assert!(worst < 0.01, "{worst}");
+        }
     }
 
     #[test]
