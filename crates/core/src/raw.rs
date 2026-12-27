@@ -278,6 +278,16 @@ fn developed(
         Some(cfa) => cfa.color_at(row, col),
         None => col % cpp,
     };
+    if let (Some(config), None, RawImageData::Integer(data)) = (mosaic, &curves, &raw.data) {
+        let levels = (
+            raw.blacklevel.levels[0].as_f32(),
+            raw.whitelevel.0[0] as f32,
+        );
+        let color = |row, col| config.cfa.color_at(row, col);
+        if let Some(white) = highlights::reached(data, raw.width, levels, color) {
+            raw.whitelevel.0 = vec![white.into()];
+        }
+    }
     let mut data = balanced(&raw, curves.as_ref(), active, wb, color);
     raw.data = RawImageData::Float(Vec::new());
     let (width, height) = (active.d.w, active.d.h);

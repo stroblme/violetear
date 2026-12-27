@@ -22,8 +22,34 @@ const BLOWN: f32 = 0.987;
 /// How full the least filled colour is where a highlight starts to turn white.
 const FILLED: f32 = 0.6;
 
-/// The photosites of a colour close to blown ones that its mean offset takes, or it has none.
+/// The photosites of a colour close to blown ones that its mean offset takes, or it has none, and
+/// those on its highest value where that stands for the sensor's white.
 const ENOUGH: u32 = 100;
+
+/// The value the samples of a mosaic stop at, `width` a row, where that is below the `white` its
+/// file names over `black`, as in the DNGs of a Huawei P10, which stop at 959 of 1023 as if a black
+/// of 64 had been taken off the samples alone, and of a YIAC 3. Nothing in them would count as
+/// blown, which left a blown sky in the pink of the white balance's gains.
+///
+/// All three colours stop at the one value there and many photosites hold it, as only blown ones
+/// do. The highest sample alone, which LibRaw goes by from three quarters of the white on, may as
+/// well be the brightest spot of a photo with nothing blown.
+pub(super) fn reached(
+    data: &[u16],
+    width: usize,
+    (black, white): (f32, f32),
+    color: impl Fn(usize, usize) -> usize,
+) -> Option<u16> {
+    let top = data.iter().copied().max()?;
+    if !(0.75..BLOWN).contains(&((f32::from(top) - black) / (white - black))) {
+        return None;
+    }
+    let mut held = [0; 3];
+    for (at, _) in data.iter().enumerate().filter(|(_, v)| **v == top) {
+        held[color(at / width, at % width)] += 1;
+    }
+    held.iter().all(|&n| n > ENOUGH).then_some(top)
+}
 
 /// Rebuild the blown photosites of `data`, `width` a row, whose colours `color` tells by row and
 /// column and whose sensor's white lies at the gain in `wb` of each colour, `cpp` of them to a
@@ -219,5 +245,23 @@ mod tests {
                 _ => assert_eq!(now, was),
             }
         }
+    }
+
+    /// A sky that stops at 959 of the 1023 its file names in all three colours, as a P10's does,
+    /// puts the white there, where one colour that stops short of it, a level the samples come
+    /// close enough to and one far above them leave it.
+    #[test]
+    fn a_white_no_sample_reaches_is_put_where_all_colours_stop() {
+        let end = |data: &[u16], white| reached(data, WIDTH, (0.0, white), bayer);
+        let mut data: Vec<u16> = (0..48 * WIDTH)
+            .map(|i| if i % WIDTH < 100 { 959 } else { 400 })
+            .collect();
+        assert_eq!(end(&data, 1023.0), Some(959));
+        assert_eq!(end(&data, 965.0), None);
+        assert_eq!(end(&data, 4095.0), None);
+        for (i, v) in data.iter_mut().enumerate() {
+            *v -= u16::from(bayer(i / WIDTH, i % WIDTH) == 2);
+        }
+        assert_eq!(end(&data, 1023.0), None);
     }
 }
