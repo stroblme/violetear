@@ -48,6 +48,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo whose name, or that of a folder it lies in, is no UTF-8 gets no row, since the index and a host's link hold names in UTF-8, so the walk of an open counts such photos and says so once (`Event::Unnamed`).
 - **A walk reports what it wrote**, every row it wrote or deleted reaching the window as `Event::Changed` or `Event::Removed` before `Event::Walked`, since the watcher's news of the same change then finds the row up to date.
   A folder the watcher sees made or removed comes as `Event::Folders`, since an empty one has no photo to tell of it.
+  A library opened for a window elsewhere (`Library::open_served_at`) also says which photos a walk has listed and has yet to read (`Event::Coming`), reads them oldest first by their mtime and says each one's `Event::Changed` once its row is in.
+  A walk of a library here says none of that, since it lands too soon to be waited for.
   A walk the watcher's news asks for, of a folder moved in or of the whole library after the kernel dropped news, says that it starts and ends with `Event::Walking`, which the first walk does not, as the window knows of that one already.
 - **The watch set** (`watch`) is one non-recursive inotify watch per folder the walk kept, added before the folder is listed and debounced for 300 ms.
   Its news is only which paths changed, and the worker looks at the disk for what each one now is.
@@ -79,17 +81,19 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Sidecars** are read by a small XMP module of colibri's own over `roxmltree`, which finds each property by its namespace URI, whatever its prefix, its form or the `rdf:Description` it sits in.
   Each field reads from the first property that holds it, since digiKam and darktable both read the first alias they find.
   The flag comes from `xmp:Rating="-1"`, `xmpDM:pick`, `digiKam:PickLabel` and `xmpDM:good` in that order, the stars from `xmp:Rating`, and the colour label from `xmp:Label`, `digiKam:ColorLabel` and `darktable:colorlabels`.
-  Tags come from `lr:hierarchicalSubject` without darktable's own `darktable|…` entries, else `digiKam:TagsList`, else `dc:subject`, and the title, caption and copyright are the `x-default` items of `dc:title`, `dc:description` and `dc:rights`.
+  A label colibri has no name for, as digiKam's orange, gray, black and white or a name in Lightroom's own language, reads as none and never as one another field still holds from before it, and it stays in the sidecar until the user sets a label.
+  Tags come from `lr:hierarchicalSubject`, else `digiKam:TagsList`, else `dc:subject`, each without darktable's own `darktable|…` entries, which digiKam takes for the user's and spreads as `darktable/…`, and the title, caption and copyright are the `x-default` items of `dc:title`, `dc:description` and `dc:rights`.
   The copyright is read from `tiff:Copyright` where a sidecar holds no `dc:rights`, as digiKam reads the two, while darktable and Lightroom write `dc:rights` alone.
   A write changes only the fields that differ from what the file reads as, in `xmp:Rating`, `xmpDM:pick`, `xmp:Label`, `lr:hierarchicalSubject`, `dc:subject`, `dc:title`, `dc:description` and `dc:rights`.
   It also updates or removes each alias of a changed field that the file already holds, such as `digiKam:ColorLabel`, because digiKam would read the stale one first.
-  A reject is `xmp:Rating="-1"` as darktable writes it, so a rejected photo's sidecar keeps no stars, and a label name colibri does not know, such as digiKam's `Orange`, stays until the user sets another.
+  A tag change therefore also reaches ACDSee's `acdsee:categories` where a sidecar holds them, in the nested form digiKam writes, and a category there that is no tag of colibri's stays.
+  A reject is `xmp:Rating="-1"` as darktable writes it, so a rejected photo's sidecar keeps no stars.
   Each edit is spliced into the original text and read back before the safe save, so every other byte stays as another tool wrote it.
   An edit's write (`sidecar::change`) carries only the fields the edit changed and sets them over what the sidecar reads as under the same etag gate, so another tool's change to any other field stays, while one to the same field gives way to the later write, the stars and a reject together since `xmp:Rating` holds both.
   A packet whose `rdf:RDF` holds no `rdf:Description` gets an empty one to take the write.
   A sidecar that already says what colibri would write is left alone, and a changed one gets a new mtime, which darktable compares to notice it.
 - **Lightroom's sidecar** of a RAW, DNG included, is `<stem>.xmp`, as `IMG_1.CR3` has `IMG_1.xmp`, and it is read as `.XMP` too.
-  It belongs to the RAW whose extension its `photoshop:SidecarForExtension` names in any case, or to the only RAW of its stem in the folder where it names none.
+  It belongs to the RAW whose extension its `photoshop:SidecarForExtension` names in any case, or to the only RAW of its stem in the folder where it names none, for which a walk lists the folder once for all its RAWs.
   A `<stem>.xmp` that names no extension beside a CR3 and a DNG of one stem is therefore read and written for neither, and where none is there yet the first of them written makes one naming its own.
   A JPEG partner never reads or writes it, since Lightroom keeps a JPEG's metadata embedded, so a RAW+JPEG pair keeps a sidecar each and Lightroom's beside the RAW.
   A RAW whose stem names a photo, as `a.jpg.CR3`, has none, because `a.jpg.xmp` is the JPEG's own.
@@ -257,7 +261,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A journal of an earlier boot of this machine is played back at once, while one this `/proc` cannot see, another machine's or one from beside a Flatpak's sandbox, waits until its ctime is a day old, as a walk's leftover temp file does, and a journal from before the machine was kept counts as this machine's.
   A file whose old name was taken since stays under its new one, so nothing in sight is hidden, and the journal waits for a later open, while one that leads out of the library is never played.
   A journal whose every file lies under its new name belongs to a run that finished before its journal went, so it goes and nothing moves.
+  A journal that a run of a process still going left behind, since a file could not go back or its link broke off, is played back at the next open in that process too.
   It returns the reverse plan, so an Undo is one more run.
+  The plan, the run and the journal reach the files through `rename::Files`, which the disk and a WebDAV server each answer, so both go by the same rules (Nextcloud).
   Neither an import nor a rename tells the index, since the watcher sees their files land.
   A sidecar write (`set_meta`, `edit_meta`) therefore looks for its photo on the disk, so a culling key just after a rename lands before the watcher's news, and a photo gone from the disk never gets a sidecar.
 - **Edits are held in memory** with undo until they are saved to a new folder or written over the original on request.
@@ -672,7 +678,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A library on a host over ssh follows accent's remote vaults (`crates/api`).
   The system `ssh` holds one ControlMaster per host (`ControlMaster=auto`, `ControlPersist=60`), so `~/.ssh/config`, ProxyJump and the agent stay ssh's job and two libraries on one host share one login.
   A library on an sshfs mount needs none of this, since it is read as a local one.
-- The host runs `colibri-cli serve <library>`, which opens the library with `Library::open` as the app does, so its index lives in the host's `~/.cache/colibri/` and its thumbnails in the host's `~/.cache/thumbnails`.
+- The host runs `colibri-cli serve <library>`, which opens the library as the app does but with `Library::open_served_at`, so its index lives in the host's `~/.cache/colibri/` and its thumbnails in the host's `~/.cache/thumbnails`.
   The host's files and sidecars stay the truth, and the server writes nothing into the library but the sidecars `set_meta` and `edit_meta` ask for, the names a batch rename gives and the deletes Delete asks for.
 - **The server is uploaded** by a connection, the static musl `colibri-cli` built for the machine `uname -sm` names, to `~/.cache/colibri/server/colibri-cli-<hash>` on the host.
   The hash is the blake3 of every build's hash, so the host's copy is named before the host says what it runs, a rebuild is uploaded once, and an upload removes the older builds no process runs.
@@ -694,10 +700,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The host's writer queues one line at most, so an answer that comes meanwhile takes its turn among the parts, where `photos_under("")` of 50,000 photos would otherwise hold every other line up behind its 25 MB.
   A call sent during the listing of 10,000 photos over a pipe slowed to 0.7 MB/s waited 0.8 s for its answer where it waited 5.3 s behind one line, while the listing itself took its 7.2 s either way and the window still gets it whole (2026-12-17).
   Over ssh the channel's window and the network's buffers lie after the host's writer, so there an answer can still wait behind what they hold.
-  The library's events come as `event` notifications, and a link lost unasked reaches the window as `Event::WorkerGone`, whose Reopen connects again.
+  The library's events come as `event` notifications, the photos its walk has yet to read among them in parts of 256, from which `RemoteLibrary::coming` answers without a call.
+  While those land, the window asks for the grid's photos again only once the last answer is in, since each crosses the link whole.
+  The host's walk of 50,000 photos took 9.0 s over a pipe where it took 10.0 s before it told them, with 1.2 MB for what is coming and 4.0 MB for what landed (AMCOMP at a load of about 48, 2026-12-27).
+  A link lost unasked reaches the window as `Event::WorkerGone`, whose Reopen connects again.
   The window pings every 10 s, and a host that has been pinged ends after 90 s without a line, so a link that died without closing leaves no server behind.
   A call waits 30 s from the last byte either side read, so a long answer crossing a slow link is a busy link and not a lost one, and four threads answer on the host, so a thumbnail being made never holds up a query.
-- **The methods** are `hello`, `folders`, `tags`, `photos`, `photos_under`, `photos_at`, `rels`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `duplicates`, `set_meta`, `edit_meta`, `rename_plan`, `rename_run`, `delete`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name, `rename::plan`, `rename::run` and `trash::delete` among them.
+- **The methods** are `hello`, `folders`, `tags`, `photos`, `photos_under`, `photos_at`, `rels`, `timeline`, `located`, `quality_suspects`, `unanalysed`, `similar`, `duplicates`, `set_meta`, `edit_meta`, `geotag`, `rename_plan`, `rename_run`, `delete`, `thumbnail`, `thumbnails` and `read`, each answered by the `Library` method or the core function of its name, `rename::plan`, `rename::run` and `trash::delete` among them.
   A method that may work longer than a call's deadline, as a first find of duplicates reading every file that shares its size, sends an empty part every 10 s meanwhile, so the window takes the link for a busy one.
   `RemoteLibrary` offers them as `Library` does, so the window can hold either behind one type, which works out the stacks from the answer of `photos_under` alike for both.
   Its `thumbnail` and `read` answer the path of a local copy, as `thumb::thumbnail` does, since the core decodes from a path.
@@ -705,7 +714,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **A batch rename** is planned and run on the host through `rename_plan` and `rename_run`, which send the moves alone and run them under the host's root, so its journal lies in the library's root there.
   A run a lost link or a kill stopped on its way is put back as the host's server next opens the library, by the rule of the host's machine, boot and pid namespace, and the window hears it as `Event::PutBack`.
 - **Delete** deletes for good through `delete`, since the host's server has no trash, each photo with the files `trash::files` names, a photo that stays keeping its sidecars, and the host's watcher then tells the window they are gone.
-- **Duplicates** are read and hashed on the host through `duplicates`, whose index keeps each hash for the next find, and geotagging reads the GPX track here and writes each place through `edit_meta`, a call a photo.
+- **Duplicates** are read and hashed on the host through `duplicates`, whose index keeps each hash for the next find, and geotagging reads the GPX track here and sends the places of a run in one call, `geotag`, whose answer names each photo it could not write.
   The quality scan and similar photos are reads of the host's index, so they work as on a local library.
 - **The drills** open a library through `RemoteLibrary::on_pipe` (the `test-server` feature), the `colibri-cli serve` beside the app on a local pipe with a local `sh` fetching the bytes, since neither development machine logs into itself over ssh without a prompt.
   Only ssh itself is left out of what they run.
@@ -734,7 +743,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A login name may be an email address while the files lie under the user's id, so the id comes from the OCS API with the new password before the library's address is made.
 - **`list_folders`** lists the folders directly in a folder, one level a request, as the window's folder chooser walks an account a level at a time.
   It offers the reads and writes of `Library` and `RemoteLibrary` with colibri-api's errors, so a window holds any of the three behind one type.
-  The server's files and sidecars stay the truth, and nothing but the sidecars `set_meta` and `edit_meta` write is ever written there, while Delete deletes photos with their sidecars.
+  The server's files and sidecars stay the truth, and nothing but the sidecars `set_meta` and `edit_meta` write and a batch rename's journal is ever written there, while Delete deletes photos with their sidecars and a batch rename gives both new names.
 - **HTTP** is ureq 3, blocking and with no async runtime, over rustls with aws-lc-rs, the provider rustls maintains since it deprecated ring's for lacking post-quantum key exchange.
   TLS trusts the system's root certificates through `rustls-native-certs`, as GNOME's own apps do, so a server signed by the user's own CA works once the system trusts it.
   The stack adds 18 crates and about 4.1 MB to a stripped binary, where ring would have added 2.0 MB (2026-12-14).
@@ -766,9 +775,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   An ORF's maker note also holds a preview of up to 2 MiB, so zeros stand for what follows its head.
   A CR3's lens may then read as the camera named it or not at all where only the file's end tells it apart, as in two of 29 samples.
   A RAW's size is known there too where its header or that head gives it, though a NEF's or a PEF's counts the few pixels of the sensor's border, the DSC-R1's SR2 states its preview's, and a RAF gives none.
-  A video is read in parts of 64 KiB where its boxes lie, 32 at most, which reach a stated time past the tables of many long tracks, and the first fragment of a fragmented movie ends the read.
+  A video is read in parts of 64 KiB where its boxes lie, 32 at most until its movie box is reached and 256 from there on, so a time stated behind the tables of many long tracks counts as it does on the disk, and the first fragment of a fragmented movie ends the read.
   Sidecars are fetched whole, and an empty placeholder is not read.
-- **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and at once after a delete, and finds the root's etag unmoved at the cost of one request.
+- **Watching** has no inotify to go by, so the worker walks again every 30 s (`POLL`), as often as the Nextcloud desktop client asks, and at once after a delete or a rename, and finds the root's etag unmoved at the cost of one request.
   A walk that listed anything reports each row it wrote as `Event::Changed` or `Event::Removed` as it writes it, and then `Event::Walked`, while one that found the root's etag unmoved says nothing.
   Dropping the library ends a walk with the requests it has in flight, and the next one goes on from what it wrote.
   A walk whose link broke off is tried again at the next poll, since a link that drops for a while comes back, while a login the server refuses ends the worker with `Event::WorkerGone`.
@@ -787,9 +796,18 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Deleting** sends a `DELETE` for each photo, its own sidecar and a RAW's Lightroom sidecar where it names the RAW.
   Nextcloud moves what is deleted under the user's files into their trash bin while its files_trashbin app is on, as that app wraps every delete of the files' storage, so there the question offers to move the photos to Nextcloud's trash and the toast says they went there.
   The library reads `files.undelete` from the server's capabilities (`/ocs/v2.php/cloud/capabilities`) as it opens, and a plain WebDAV server, or one whose answer does not say so, deletes for good after a "Delete Permanently?" question.
+- **A batch rename** (`moves`) sends a `MOVE` for each file with `Overwrite: F`, so the server refuses a name that something holds.
+  Its journal lies in the library's root on the server as `.colibri-rename-<pid>-<n>.dav-journal`, so whichever machine walks the library next finds it, and the other ending keeps a folder a sync client holds of the library from playing it back.
+  A file is told by its `oc:fileid`, which Nextcloud keeps through a rename, and on a server without one by its size and mtime.
+  A `MOVE` whose answer got lost may still reach the server, so each carries an `If` that names the journal at the etag its run wrote it at, and whoever plays the journal back first writes it anew under `If-Match`, after which the server refuses what is left of the run.
+  sabre/dav, which Nextcloud builds on, goes by that header for every method, and a server that does not is told by one write that has to be refused, before anything moves, and gets no rename.
+  Once an answer is missing nothing more is asked, since what the server did is unknown, and the next walk puts every file back or finds the run finished, and says so as `Event::PutBack`.
+  Each walk looks for a journal as it lists the root, waits for a rename of this window and lets go of a listing one crossed.
+  The index takes the new names with the etags the photos had, which Nextcloud keeps, so no photo is read again.
+  A journal is removed past Nextcloud's trash bin (`X-NC-Skip-Trashbin`), which would keep one of each rename otherwise.
 - **The analysis pass** does not run, since it would download every photo whole, so `unanalysed` answers 0 and the quality scan and similar photos find nothing.
   Running it from the previews is left for later, as their resampling and compression would move the sharpness measure by an amount not measured yet.
-- **Not offered yet** are import and export, as for the ssh remote, the editor's saves into the library, duplicates, whose blake3 hashes need whole files, and batch rename, whose plan lists folders on the disk and whose journal goes by this machine's `/proc`.
+- **Not offered yet** are import and export, as for the ssh remote, the editor's saves into the library, and duplicates, whose blake3 hashes need whole files.
 
 ## Layout map
 
@@ -858,7 +876,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   On a busy development server the tree drill opens a folder of 3000 photos in about 370 ms, most of it the query on a worker, and the chunks cut the longest the main loop is held meanwhile from about 65 ms to about 20 ms, where a splice of 25 rows takes 3 to 7 ms and the longest turns hold no splice.
   A row makes its menu only as it opens, since a popover made with each row held the main loop for 40 to 80 ms as GTK made the 200 rows around the view.
 - A folder's arrow shows while it holds folders or photos, and until its photos are first listed.
-- A photo a walk over WebDAV has listed and not yet read has its row already, by its name among the others and dimmed until its photo lands, so a folder's rows keep their places as the walk goes on (user decision 2026-12-17).
+- A photo the walk of a library elsewhere has listed and not yet read has its row already, by its name among the others and dimmed until its photo lands, so a folder's rows keep their places as the walk goes on (user decision 2026-12-17).
   Such a row picks nothing and opens no menu, as the index does not hold its photo yet.
 - The folders are read again with the grid, after a burst of the library's news.
 - A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal on a folder, which opens a shell in it, Open in Files in a library here, which asks the file manager on the session bus to show the folder (`org.freedesktop.FileManager1`) and opens it with the default app for a folder only where nothing answers there, since that default may be colibri (user decision 2026-12-22), and Hide from Grid, or Show in Grid on a hidden one, on every folder but the root, and is the photo menu on a photo, which it picks first, as the photo menu acts on the photos in front.
@@ -946,7 +964,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each batch takes the cells nearest the middle of the view once GTK has laid them out, so a jump fills the view before the rows around it.
   A photo of the batch on its way whose cell lets it go is dropped as its turn comes, before it is made, fetched over WebDAV or copied in a host's wave, unless a cell shows it again by then, and is asked for again once one does.
   A cell is tinted until its thumbnail lands, and a photo without one (a RAW that neither holds a picture rawler reads nor develops, a video GTK's media shows no frame of, or a HEIC with no thumbnail GNOME made) shows the broken-image sign, a video's only until its frame lands.
-- While a walk over WebDAV reads the photos it has listed, a tinted cell after the photos holds the place of each one the folder will show, while nothing is searched, so the grid keeps its length as each lands and its last held place goes (user decision 2026-12-17).
+- While the walk of a library elsewhere reads the photos it has listed, a tinted cell after the photos holds the place of each one the folder will show, while nothing is searched, so the grid keeps its length as each lands and its last held place goes (user decision 2026-12-17).
   The places are a store of their own after the grid's under one selection, so no view steps onto one and a click neither selects nor opens it.
   A photo lands where its capture time puts it, unknown before its EXIF is read, and one that joins a stack takes no cell of its own, so only the cells already landed may move.
   GTK keeps the cell at the top of the view in place as cells land above it, so a grid scrolled to its top stays there while places are held, where it would otherwise follow a held place down.
@@ -1348,7 +1366,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each pause in typing plans the template on a worker after 200 ms, and the preview lists each photo with its new name, then the partners that go along, each conflict in the error colour under its photo.
 - Rename waits while a conflict is listed, while no name changes and while the plan is on its way, and Enter in the entry presses it.
 - The renames run on the window's writer after the sidecar writes asked for before them, and a toast says "Renamed 3 photos" with Undo, which runs the plan back.
-  In a library over ssh the plan and the renames run on the host (Remote libraries), and over WebDAV Rename… is not offered.
+  In a library over ssh the plan and the renames run on the host (Remote libraries), and over WebDAV against the server's listing (Nextcloud).
 - The window's Undo or Redo of a rename that fails puts its step back where it was, and so does a toast's Undo of an earlier one, so the next one tries it again.
 - An open that put back a rename stopped on its way says so in a toast, "Undid a stopped rename of 3 photos".
 - An open whose walk left photos out for their names says how many in a toast, "Left out 3 photos without a UTF-8 name", and the log names them.
@@ -1372,7 +1390,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A scroll over the dialog's spin buttons scrolls the dialog and leaves their values as they are (user decision 2026-12-17).
 - The preview draws the track on a small map with the photos it places as dots, its line drawn by colibri as libshumate's ends at the antimeridian, counts the photos placed and lists each photo left with why, whether it has a place already, was taken outside the track or in a gap of it, or has no capture time.
 - In a dialog narrower than 544 px, as in a window of 360 px, the small map gives way down to 300 px with the track fitted to that, and the clock's spin buttons stand upright side by side, as GNOME Clocks has them.
-- Apply writes the places on the window's writer through `Library::geotag`, or in a library elsewhere through `edit_meta` photo by photo, and gives the grid's items their places at once, as Undo writes what changed from what an item holds.
+- Apply writes the places on the window's writer through `Library::geotag`, on the host for a library over ssh, or over WebDAV through `edit_meta` photo by photo, and gives the grid's items their places at once, as Undo writes what changed from what an item holds.
   A toast says how many photos it placed, and how many could not be with why the first could not, and its Undo writes back the place each photo written held before.
 
 ### Slideshow
@@ -1513,7 +1531,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A locked keyring is unlocked in the desktop's own prompt, which comes only as FTP Transfer is turned on or a remembered camera is picked, and a prompt dismissed counts as a keyring that refuses.
 - **What a library elsewhere does not offer** is turned off as it opens, so nothing fails late, and each item of the primary menu says why in its tooltip, set on the menu's own button for the item as a `GMenu` item holds none.
   A photo's menu hides it and the palette leaves it out, as any command that does not apply (Palette).
-  Those are Import, Camera, Overwrite Original and Apply a Preset to the Selection, which work on this machine, and over WebDAV Batch Rename, Find Duplicates, which would download every photo, and Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
+  Those are Import, Camera, Overwrite Original and Apply a Preset to the Selection, which work on this machine, and over WebDAV Find Duplicates, which would download every photo, and Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
 - Save As saves a photo elsewhere from the copy the editor decoded into a folder here, the Pictures folder until another is picked, and writes the metadata the window holds, or its copyright alone, into a sidecar of its own beside the file, since the copy has none beside it.
   That sidecar holds colibri's own fields alone, so what another tool wrote into the original stays behind.
 - A video elsewhere shows as its thumbnail in the loupe, since playing it would fetch it whole into the cache.
@@ -1577,7 +1595,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A work that starts while the bar is up for another comes up at once, so a work that takes over from another never has it go out between them.
   The analysis pass never touches it, as the status bar says how far that has got (Status bar).
 - A library holds the bar until its first walk has landed or its worker has gone, a Nextcloud folder from its connection, a library over ssh from once its dialog has connected it and a folder here from its opening, and meanwhile neither the grid nor the Folders pane says it is empty (user decisions 2026-12-17 and 2026-12-22).
-  The bar pulses until a walk over WebDAV has listed what it reads, and then fills by the photos read, while a library over ssh, whose host's walk tells nothing before its end, pulses throughout.
+  The bar pulses until the walk of a library elsewhere has listed what it reads, and then fills by the photos read, while a library here, whose walk says nothing before its end, pulses throughout.
   A first walk whose link broke off leaves the bar up until the next poll's walk lands.
 
 ## Colour
