@@ -416,6 +416,9 @@ fn run(window: &Rc<Window>, plan: Plan, how: Run) -> impl Future<Output = Option
     window.renames.asked.set(n);
     let (made, landed) = (window.renames.made.clone(), moves.clone());
     let ran = window.library().map(|library| {
+        if let Some(grid) = window.grid() {
+            grid.rename_asked(&moves);
+        }
         window.writes.run(move || {
             let ran = library.rename(&plan);
             if ran.is_ok() {
@@ -430,6 +433,11 @@ fn run(window: &Rc<Window>, plan: Plan, how: Run) -> impl Future<Output = Option
     async move {
         let ran = ran?.await;
         drop(busy);
+        if let Some(grid) = window.grid() {
+            grid.rename_ran(&moves);
+        }
+        // The news of a long run may all have come before its end.
+        window.refresh_soon();
         land(&window, ran, &moves, n, how)
     }
 }

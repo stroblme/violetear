@@ -32,12 +32,12 @@ impl Grid {
     }
 
     /// Lay the store out from the last answer, each stack its top alone or, opened, its top and
-    /// the rest after it.
-    pub(super) fn lay_out(&self) {
+    /// the rest after it, `same` saying that it lists the folder and the search it did.
+    pub(super) fn lay_out(&self, same: bool) {
         let rows = rows(&self.answer.borrow(), &self.opened.borrow());
-        let (left, placed) = self.merge(rows, self.answered.get());
+        let (left, placed) = self.merge(rows, self.answered.get(), same);
         let mut kept: HashSet<Item> = self.hide_partners(left, &placed);
-        kept.extend(placed.into_values());
+        kept.extend(self.items());
         // The other views' photos stay waited for, as a scan of theirs may still name them as they
         // were.
         kept.extend(self.window.upgrade().map(|w| w.held()).unwrap_or_default());
@@ -48,7 +48,8 @@ impl Grid {
     /// Keep an item for each partner a closed stack hides under its top's item in `placed`, by
     /// the path the answer gives the top: the item renamed away from its path, or the item `known`
     /// gives its path, the store's, a tab's or a partner's before, so an edit of the top reaches
-    /// it. Answers the partners' items.
+    /// it. One renamed that the answer lacks for the moment stays its top's. Answers the partners'
+    /// items.
     fn hide_partners(
         &self,
         mut known: HashMap<String, Item>,
@@ -81,7 +82,15 @@ impl Grid {
                 partners.insert(item.clone(), hidden);
             }
         }
-        let hidden = partners.values().flatten().cloned().collect();
+        let mut hidden: HashSet<Item> = partners.values().flatten().cloned().collect();
+        for (top, mut stay) in self.partners.take() {
+            stay.retain(|item| renamed.waits(item) && !hidden.contains(item));
+            stay.retain(|item| self.store.find(item).is_none());
+            if !stay.is_empty() && self.store.find(&top).is_some() {
+                hidden.extend(stay.iter().cloned());
+                partners.entry(top).or_default().extend(stay);
+            }
+        }
         self.partners.replace(partners);
         hidden
     }
@@ -157,7 +166,7 @@ impl Grid {
             opened.extend(tops);
         }
         drop(opened);
-        self.lay_out();
+        self.lay_out(true);
         if let Some(top) = self.items().find(|i| i.photo().rel == first) {
             self.select(&top);
         }

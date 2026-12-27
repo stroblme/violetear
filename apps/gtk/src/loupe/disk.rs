@@ -274,6 +274,9 @@ impl Window {
     /// drop what they show of them.
     pub(crate) fn step_on(&self, gone: &HashSet<String>, next: Option<&Item>) {
         self.leaving.borrow_mut().retain(|rel| !gone.contains(rel));
+        if let Some(grid) = self.grid() {
+            grid.gone(gone);
+        }
         let front = self.front_loupe_page();
         let mut moved = false;
         for loupe in gone.iter().flat_map(|rel| self.loupes_on(rel)) {

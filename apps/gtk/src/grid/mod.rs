@@ -563,8 +563,14 @@ impl Grid {
             self.busy.take();
         }
         let grid = Rc::downgrade(self);
+        let renamed = self.renamed.borrow().names();
         glib::spawn_future_local(async move {
             let found = off_thread("query", move || {
+                // Before the photos too, so one the index knows by its new name by now, or that is
+                // gone, is missing from them for good.
+                let known = library.photos_at(&renamed)?;
+                let mut gone = renamed;
+                gone.retain(|rel| library.local().is_some() && library.is_gone(rel));
                 // Before the photos, so each photo still coming is in the one or the other.
                 let coming = library.coming();
                 let stacks = match gap {
@@ -582,7 +588,7 @@ impl Grid {
                     Some(library) => library.unlooked()?,
                     None => 0,
                 };
-                Ok((stacks, coming, unlooked))
+                Ok((stacks, coming, unlooked, (known, gone)))
             })
             .await;
             let Some(grid) = grid.upgrade() else {
@@ -603,7 +609,10 @@ impl Grid {
             // answer, which is shown until then.
             if grid.ticket.get() == ticket || shows && *grid.asked.borrow() == asked {
                 match found {
-                    Some(Ok((stacks, coming, unlooked))) => {
+                    Some(Ok((stacks, coming, unlooked, (known, gone)))) => {
+                        grid.renamed
+                            .borrow_mut()
+                            .heard(&known, |rel| gone.contains(rel));
                         grid.unlooked.set(unlooked);
                         grid.land(&window, ticket, asked, stacks, &coming);
                     }
@@ -651,7 +660,7 @@ impl Grid {
         self.answered.set(ticket);
         self.busy.take();
         let keyboard = self.has_keyboard();
-        self.lay_out();
+        self.lay_out(!other);
         self.hold_places(window, coming);
         window.fill_loading(coming);
         if top && self.view.model().is_some_and(|m| m.n_items() > 0) {
@@ -717,9 +726,16 @@ impl Grid {
     /// stays as the same item, so its row, selection and thumbnail stay, and splicing only the
     /// runs that changed.
     /// A photo renamed since is found under its old name until the index has caught up
-    /// ([`Renamed::take`]). Answers the items it did not place, by path, which the partners of
-    /// a stack it closed take (`stacks.rs`), and those it placed, by the path the answer gives.
-    fn merge(&self, rows: Vec<Row>, ticket: u64) -> (HashMap<String, Item>, HashMap<String, Item>) {
+    /// ([`Renamed::take`]), and while that knows it by neither it stays after the photo it stood
+    /// after, where the store lists the `same` folder and search as before. Answers the items the
+    /// rows did not name, by path, which the partners of a stack it closed take (`stacks.rs`), and
+    /// those they did, by the path the answer gives.
+    fn merge(
+        &self,
+        rows: Vec<Row>,
+        ticket: u64,
+        same: bool,
+    ) -> (HashMap<String, Item>, HashMap<String, Item>) {
         let Some(window) = self.window.upgrade() else {
             return Default::default();
         };
@@ -760,6 +776,10 @@ impl Grid {
             if placed.insert(item.clone()) {
                 items.push(item);
             }
+        }
+        if same {
+            let stays = |item: &Item| !placed.contains(item) && renamed.waits(item);
+            items = crate::loupe::keeping(&old, items, stays);
         }
         drop(renamed);
         let unselected = self.selection.selection().is_empty();
@@ -808,15 +828,36 @@ impl Grid {
         }
     }
 
-    /// Give the photos `moves` renames, each `(from, to)` relative to the library, their new
-    /// names at once, those the store shows, those its closed stacks hide and those the other
-    /// views hold. Their old names in the index's answers are taken as theirs until it answers with
-    /// the new ones.
-    pub fn rename(&self, moves: &[(String, String)]) {
+    /// The photos the store shows, those its closed stacks hide and those the other views hold.
+    fn known(&self) -> impl Iterator<Item = Item> + '_ {
         let hidden: Vec<Item> = self.partners.borrow().values().flatten().cloned().collect();
         let held = self.window.upgrade().map(|w| w.held()).unwrap_or_default();
-        let items = self.items().chain(hidden).chain(held);
-        self.renamed.borrow_mut().rename(items, moves);
+        self.items().chain(hidden).chain(held)
+    }
+
+    /// Take the new names in the index's answers as those of the photos `moves` are to rename, each
+    /// `(from, to)` relative to the library, until [`Self::rename_ran`].
+    pub fn rename_asked(&self, moves: &[(String, String)]) {
+        self.renamed.borrow_mut().ask(self.known(), moves);
+    }
+
+    /// The run of `moves` is over, landed or failed.
+    pub fn rename_ran(&self, moves: &[(String, String)]) {
+        let mut renamed = self.renamed.borrow_mut();
+        for (_, to) in moves {
+            renamed.coming.remove(to);
+        }
+    }
+
+    /// Give the photos `moves` renames their new names at once. Their old names in the index's
+    /// answers are taken as theirs until it answers with the new ones.
+    pub fn rename(&self, moves: &[(String, String)]) {
+        self.renamed.borrow_mut().rename(self.known(), moves);
+    }
+
+    /// Wait no more for the renamed photos among `gone`, which are deleted.
+    pub fn gone(&self, gone: &HashSet<String>) {
+        (self.renamed.borrow_mut()).heard(&[], |rel| gone.contains(rel));
     }
 
     /// The item renamed away from the name an answer gives `photo`, while the file there is still
@@ -827,7 +868,7 @@ impl Grid {
 
     /// The name the photo renamed away from `old` has now, until an answer of the index names it so.
     pub fn renamed_from(&self, old: &str) -> Option<String> {
-        self.renamed.borrow().0.get(old).map(Item::rel)
+        self.renamed.borrow().away.get(old).map(Item::rel)
     }
 
     /// The status page in place of the photos while there are none, saying why, but while a
@@ -910,7 +951,7 @@ impl Grid {
             if top.as_ref() == Some(&was) {
                 self.revealed.replace(Some(was));
             } else if self.opened.borrow_mut().remove(&was) {
-                self.lay_out();
+                self.lay_out(true);
             }
         }
         let find = || self.items().find(|i| i.photo().rel == rel);
@@ -922,7 +963,7 @@ impl Grid {
             return None;
         }
         self.revealed.replace(Some(top));
-        self.lay_out();
+        self.lay_out(true);
         find()
     }
 
@@ -1040,7 +1081,7 @@ impl Grid {
     /// How many renamed photos the index has yet to answer with under their new names.
     #[cfg(feature = "bench")]
     pub fn renaming(&self) -> usize {
-        self.renamed.borrow().0.len()
+        self.renamed.borrow().away.len()
     }
 
     /// How many batches of thumbnails went with a cell off screen while one on screen waited.
@@ -1162,12 +1203,27 @@ fn run_binding(widget: &gtk::Widget, bar: &gtk::Widget, event: &gdk::Event) {
     }
 }
 
-/// The photos renamed since the index last answered with their new names, by the name each had
-/// before.
+/// The photos on their way to a new name and those renamed since the index last answered with it,
+/// whose files its answers may give either name or, as it reads them again, none.
 #[derive(Default)]
-struct Renamed(HashMap<String, Item>);
+struct Renamed {
+    /// Those whose run is still on its way, by the name each is to have.
+    coming: HashMap<String, Item>,
+    /// Those renamed, by the name each had before.
+    away: HashMap<String, Item>,
+}
 
 impl Renamed {
+    /// Wait for `items`, the grid's, under the names `moves` are to give them, each `(from, to)`.
+    fn ask(&mut self, items: impl Iterator<Item = Item>, moves: &[(String, String)]) {
+        let by_rel: HashMap<String, Item> = items.map(|i| (i.rel(), i)).collect();
+        for (from, to) in moves {
+            if let Some(item) = by_rel.get(from) {
+                self.coming.insert(to.clone(), item.clone());
+            }
+        }
+    }
+
     /// Give `items`, the grid's, the new names `moves` give them, each `(from, to)`, and wait for
     /// each under its old name.
     fn rename(&mut self, items: impl Iterator<Item = Item>, moves: &[(String, String)]) {
@@ -1177,41 +1233,67 @@ impl Renamed {
             if let Some(item) = by_rel.get(from) {
                 item.set_rel(to);
                 // An undo before the watcher's news leaves no name it waited under before.
-                self.0.retain(|_, held| held != item);
-                self.0.insert(from.clone(), item.clone());
+                self.away.retain(|_, held| held != item);
+                self.away.insert(from.clone(), item.clone());
             }
         }
     }
 
     /// The item an answer's `photo` is, and whether the answer is news of it. That is the item
-    /// renamed away from the photo's name while the file there is still its file by size and
-    /// mtime, which a rename keeps, else the item `by_rel` gives that name, which has then caught
-    /// up with its rename. The file tells a swap's answers before the watcher's news and after it
-    /// apart.
+    /// [`Self::get`] finds, else the item `by_rel` gives that name, which has then caught up with its
+    /// rename. The file tells a swap's answers before the watcher's news and after it apart.
     fn take(&mut self, photo: &Photo, by_rel: &mut HashMap<String, Item>) -> Option<(Item, bool)> {
         if let Some(item) = self.get(photo) {
             return Some((item, false));
         }
         let item = by_rel.remove(&photo.rel)?;
-        self.0.retain(|_, held| *held != item);
+        self.away.retain(|_, held| *held != item);
         Some((item, true))
     }
 
-    /// The item renamed away from `photo`'s name while the file there is still its file by size
-    /// and mtime.
+    /// The item renamed away from `photo`'s name, or on its way to it, while the file there is its
+    /// file.
     fn get(&self, photo: &Photo) -> Option<Item> {
-        let same_file = |item: &&Item| {
-            let had = item.photo();
-            (had.size, had.mtime_ns) == (photo.size, photo.mtime_ns)
-        };
-        self.0.get(&photo.rel).filter(same_file).cloned()
+        [&self.away, &self.coming]
+            .into_iter()
+            .filter_map(|by_rel| by_rel.get(&photo.rel))
+            .find(|item| same_file(item, photo))
+            .cloned()
+    }
+
+    /// Whether `item` is on its way to a new name, or has one the index has yet to answer with.
+    fn waits(&self, item: &Item) -> bool {
+        let mut held = self.away.values().chain(self.coming.values());
+        held.any(|held| held == item)
+    }
+
+    /// The new names the index has yet to answer with.
+    fn names(&self) -> Vec<String> {
+        self.away.values().map(Item::rel).collect()
+    }
+
+    /// Stop waiting for the photos the index has under their new names, `known` being its rows
+    /// there, and for those `gone` from there.
+    fn heard(&mut self, known: &[Photo], gone: impl Fn(&String) -> bool) {
+        let known: HashMap<&str, &Photo> = known.iter().map(|p| (p.rel.as_str(), p)).collect();
+        self.away.retain(|_, item| {
+            let rel = item.rel();
+            let there = known.get(rel.as_str()).is_some_and(|p| same_file(item, p));
+            !there && !gone(&rel)
+        });
     }
 
     /// Stop waiting for the photos an answer left out, `placed` being its items, as the grid lets
     /// go of them.
     fn left(&mut self, placed: &HashSet<Item>) {
-        self.0.retain(|_, item| placed.contains(item));
+        self.away.retain(|_, item| placed.contains(item));
     }
+}
+
+/// Whether `photo` is the file of `item` by size and mtime, which a rename keeps.
+fn same_file(item: &Item, photo: &Photo) -> bool {
+    let had = item.photo();
+    (had.size, had.mtime_ns) == (photo.size, photo.mtime_ns)
 }
 
 /// The items `selection` has selected, in its order.
@@ -1445,12 +1527,45 @@ mod tests {
             renamed.take(&photo("p2", 1), &mut after),
             Some((a.clone(), true))
         );
-        assert!(renamed.0.is_empty());
+        assert!(renamed.away.is_empty());
 
         // A photo that leaves the grid before the news is waited for no more.
         renamed.rename([a.clone(), b.clone()].into_iter(), &swap);
         renamed.left(&HashSet::from([a.clone()]));
-        assert_eq!(renamed.0, HashMap::from([("p2".to_string(), a.clone())]));
+        assert_eq!(renamed.away, HashMap::from([("p2".to_string(), a.clone())]));
+        // Nor is one the index has under its new name, where another's file says nothing.
+        renamed.heard(&[photo("p1", 2)], |_| false);
+        assert!(renamed.waits(&a));
+        renamed.heard(&[photo("p1", 1)], |_| false);
+        assert!(!renamed.waits(&a));
+    }
+
+    #[test]
+    fn a_photo_on_its_way_to_a_new_name_is_known_by_it() {
+        let photo = |rel: &str| Photo {
+            rel: rel.to_string(),
+            kind: Kind::Image,
+            size: 1,
+            mtime_ns: 1,
+            exif: Default::default(),
+            meta: Default::default(),
+        };
+        let item = Item::new(photo("old"));
+        let mut renamed = Renamed::default();
+        renamed.ask(
+            [item.clone()].into_iter(),
+            &[("old".to_string(), "new".to_string())],
+        );
+        let mut by_rel = HashMap::from([(item.rel(), item.clone())]);
+        let took = renamed.take(&photo("new"), &mut by_rel);
+        assert_eq!(took, Some((item.clone(), false)));
+        assert_eq!(item.rel(), "old", "until its run has landed");
+        assert!(renamed.waits(&item));
+        let taken = Photo {
+            size: 2,
+            ..photo("new")
+        };
+        assert_eq!(renamed.take(&taken, &mut by_rel), None, "another's file");
     }
 
     #[test]

@@ -206,9 +206,11 @@ fn temps(dir: &Path) -> usize {
 }
 
 /// Rename the grid's first three photos through the Rename dialog, print the selection's names
-/// once the watcher has brought the new ones in, then undo and print them again. Then rename the
-/// loupe's photo while its decode is on its way, print its name once the loupe shows it, and undo
-/// that rename first against a file at its old name and then once that file is gone. Then rename
+/// once the watcher has brought the new ones in, then undo and print them again, with the undo held
+/// back while the library takes in the photos under neither name and then under their old ones, as
+/// it may where a run is slow, through which the grid keeps them. Then rename the loupe's photo
+/// while its decode is on its way, print its name once the loupe shows it, and undo that rename
+/// first against a file at its old name and then once that file is gone. Then rename
 /// compare's and survey's active photos the same way and print each once its view shows it.
 /// Last, leave that photo parked by a rename whose process is gone, open the library again and
 /// print what the open put back.
@@ -222,8 +224,11 @@ pub fn rename(window: &Rc<Window>) {
     let mut active = String::new();
     // The grid's photos before the library opens again, which the new grid takes the place of.
     let mut earlier: Option<glib::WeakRef<gtk::GridView>> = None;
-    // When the undo was asked for.
+    // When the undo was asked for, what holds the writer before it, and the grid's photos and those
+    // selected then.
     let mut waited = Instant::now();
+    let mut held: Option<std::sync::mpsc::Sender<()>> = None;
+    let (mut listed, mut picked): (Vec<Item>, Vec<Item>) = (Vec::new(), Vec::new());
     // Whether the rating asked for during the undo has landed.
     let rated = Rc::new(Cell::new(false));
     poll(window, move |window| {
@@ -289,13 +294,10 @@ pub fn rename(window: &Rc<Window>) {
                         std::process::exit(1);
                     }
                     HEARD.with_borrow_mut(HashSet::clear);
-                    // The writer is held, so the undo waits on it for longer than the operation
-                    // bar takes to come up.
-                    drop(
-                        window
-                            .writes
-                            .run(|| std::thread::sleep(Duration::from_secs(1))),
-                    );
+                    // The writer is held, so the undo waits on it while the operation bar comes up.
+                    let (hold, end) = std::sync::mpsc::channel();
+                    drop(window.writes.run(move || end.recv()));
+                    held = Some(hold);
                     if let Some(undo) = UNDO.take() {
                         crate::rename::undo(window, undo);
                     }
@@ -319,7 +321,46 @@ pub fn rename(window: &Rc<Window>) {
                         writes.run(|| ()).await;
                         rated.set(true);
                     });
-                    step = 4;
+                    (listed, picked) = (grid.items().collect(), grid.selected());
+                    go(&root, &selected, &parked(&before));
+                    step = 24;
+                }
+            }
+            // The grid keeps the photos and the selection while the library knows them by neither
+            // name and then by the ones the undo gives them.
+            24 | 25 => {
+                let answer: HashSet<String> = grid.photos().into_iter().map(|p| p.rel).collect();
+                let renamed: Vec<String> = picked.iter().map(Item::rel).collect();
+                let (leg, there) = match step {
+                    24 => (
+                        "halfway",
+                        before.iter().chain(&renamed).all(|r| !answer.contains(r)),
+                    ),
+                    _ => ("early", before.iter().all(|r| answer.contains(r))),
+                };
+                if there {
+                    // Undated photos stand by name, so the new ones may bring them another place.
+                    let mut shown: Vec<Item> = grid.items().collect();
+                    if step == 25 {
+                        shown.sort_by_key(Item::rel);
+                        listed.sort_by_key(Item::rel);
+                    }
+                    let kept = shown == listed && grid.selected() == picked;
+                    println!("bench rename {leg} {} kept={kept}", names(&selected));
+                    if !kept {
+                        eprintln!(
+                            "bench rename: a photo left its place or the selection on its way"
+                        );
+                        std::process::exit(1);
+                    }
+                    if step == 24 {
+                        go(&root, &parked(&before), &before);
+                        step = 25;
+                    } else {
+                        go(&root, &before, &renamed);
+                        held.take();
+                        step = 4;
+                    }
                 }
             }
             4 => {
@@ -505,6 +546,24 @@ pub fn rename(window: &Rc<Window>) {
         }
         false
     });
+}
+
+/// The hidden names a rename of `rels` would park them under.
+fn parked(rels: &[String]) -> Vec<String> {
+    let hidden = |(i, rel): (usize, &String)| {
+        let name = format!(".colibri-rename-held-{i}");
+        Path::new(rel).with_file_name(name).display().to_string()
+    };
+    rels.iter().enumerate().map(hidden).collect()
+}
+
+/// Rename the files `from` of the library at `root` to `to`, as a run on its way does.
+fn go(root: &Path, from: &[String], to: &[String]) {
+    for (from, to) in from.iter().zip(to) {
+        if let Err(e) = std::fs::rename(root.join(from), root.join(to)) {
+            fail("rename", &format!("cannot rename {from}: {e}"));
+        }
+    }
 }
 
 /// What the last import did, as the Import dialog reports it.
