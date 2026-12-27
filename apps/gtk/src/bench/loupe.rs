@@ -391,11 +391,12 @@ async fn edited(window: &Rc<Window>, shot: &Path) {
         window.edit.change("exposure", |p| p.exposure = 1.0);
         soon(|| viewer.zoom().map(|_| ())).await;
     }
-    crate::decodes::DELAY_MS.store(400, Ordering::Relaxed);
+    hold(10_000);
     let start = Instant::now();
     window.open_loupe(first as u32);
     soon(|| viewer.spinning().then_some(())).await;
     let spun = ms(start);
+    hold(400);
     let mut pictured = shot == Path::new("1");
     loop {
         let spinning = viewer.spinning();
@@ -530,18 +531,25 @@ async fn in_place(window: &Rc<Window>, large: &str, shot: &Path) {
     };
     window.grid_with(Some(&item));
     soon(|| item.thumbnail()).await;
+    let viewer = loupe.viewer();
     let size = (win.width(), win.height());
-    let before = loupe.viewer().room();
+    // The photo decodes once its stand-in has followed the view, however late a busy machine lays
+    // that out.
+    let shrink = async || {
+        soon(|| viewer.standing().map(drop)).await;
+        super::tree::next_frame(window).await;
+        let stood = viewer.placed();
+        win.set_default_size(size.0 - 200, size.1 - 150);
+        soon(|| (viewer.placed() != stood).then_some(())).await;
+        hold(400);
+    };
+    hold(10_000);
     loupe.show(&item);
     window.bring_child(&loupe.page);
-    win.set_default_size(size.0 - 200, size.1 - 150);
-    let (w, h) = lands_in_place(&[loupe.viewer()]).await;
-    let resized = loupe.viewer().room() != before;
+    shrink().await;
+    let (w, h) = lands_in_place(&[viewer]).await;
     win.set_default_size(size.0, size.1);
     println!("bench loading resized photo={w:.0}x{h:.0}");
-    if !resized {
-        fail("loading", "the window kept its size");
-    }
 
     // Those the drill took no thumbnail from and edited none of.
     let items: Vec<_> = grid.items().collect();
@@ -565,7 +573,6 @@ async fn in_place(window: &Rc<Window>, large: &str, shot: &Path) {
     println!("bench loading compared photo={w:.0}x{h:.0} zoomed={zw:.0}x{zh:.0}");
 
     // Off the middle, so a stand-in that kept its corner as the view shrinks would stand elsewhere.
-    let viewer = loupe.viewer();
     loupe.show(&four[0]);
     window.bring_child(&loupe.page);
     soon(|| viewer.zoom_now()).await;
@@ -573,8 +580,9 @@ async fn in_place(window: &Rc<Window>, large: &str, shot: &Path) {
     viewer.set_view((Some(4.0), [Some(0.4); 2]));
     glib::timeout_future(Duration::from_millis(100)).await;
     loupe.decodes().clear();
+    hold(10_000);
     loupe.step(1);
-    win.set_default_size(size.0 - 200, size.1 - 150);
+    shrink().await;
     if shot != Path::new("1") {
         glib::timeout_future(Duration::from_millis(150)).await;
         super::shot(win, &shot.with_extension("resized-zoomed.png"));
@@ -719,6 +727,11 @@ async fn ahead(window: &Rc<Window>) {
     }
 }
 
+/// Hold each decode and render back this long, those waiting by now too.
+fn hold(ms: u64) {
+    crate::decodes::DELAY_MS.store(ms, Ordering::Relaxed);
+}
+
 /// How many spinners have come up so far.
 fn shown() -> u32 {
     crate::loading::SHOWN.load(Ordering::Relaxed)
@@ -752,11 +765,10 @@ fn soon<T>(ready: impl Fn() -> Option<T>) -> impl Future<Output = T> {
 pub fn loading(window: &Rc<Window>, shot: PathBuf) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());
     glib::spawn_future_local(async move {
+        // The grid's thumbnails made first, as one on its way would put back in the cache what the
+        // drill takes out of it, and stand in for the slow photo with no spinner.
         let images = until(&win, || {
-            let window = weak.upgrade()?;
-            let grid = window
-                .grid()
-                .filter(|g| WALKED.get() && g.store.n_items() > 0)?;
+            let grid = super::grid::painted(&weak)?;
             let images = grid.items().enumerate();
             let images = images.filter(|(_, i)| i.photo().kind == colibri_core::Kind::Image);
             Some(
@@ -788,7 +800,8 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
                 "a decode quicker than the spinner's wait showed it",
             );
         }
-        crate::decodes::DELAY_MS.store(400, Ordering::Relaxed);
+        // Until the spinner is up, however late a busy machine shows it.
+        hold(10_000);
         // Far enough from the first that the loupe has not decoded it ahead.
         let Some(&(slow, _)) = images
             .iter()
@@ -818,6 +831,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         window.open_loupe(slow);
         soon(|| viewer.spinning().then_some(())).await;
         let spun = ms(start);
+        hold(400);
         if shot != Path::new("1") {
             glib::timeout_future(Duration::from_millis(60)).await;
             super::shot(&window.window, &shot);
@@ -877,9 +891,11 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         };
         grid.select_images(3);
         let (start, before) = (Instant::now(), shown());
+        hold(10_000);
         crate::survey::open(&window);
         soon(|| (shown() > before).then_some(())).await;
         let spun = ms(start);
+        hold(400);
         soon(|| {
             let (_, painted, tiles) = survey.laid();
             (painted == tiles).then_some(())

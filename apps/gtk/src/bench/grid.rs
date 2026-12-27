@@ -15,7 +15,7 @@ use std::rc::{Rc, Weak};
 use std::time::Duration;
 
 /// The grid once the walk has landed and the cells on screen are painted.
-fn painted(window: &Weak<Window>) -> Option<Rc<Grid>> {
+pub(super) fn painted(window: &Weak<Window>) -> Option<Rc<Grid>> {
     let grid = window.upgrade()?.grid()?;
     let ready = WALKED.get() && grid.settled() && grid.store.n_items() > 0;
     (ready && grid.painted().is_some()).then_some(grid)

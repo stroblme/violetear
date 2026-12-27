@@ -555,7 +555,8 @@ fn let_go() {
 }
 
 /// How long each decode, and each render of an edit, waits before it starts, in milliseconds,
-/// which `COLIBRI_BENCH_LOADING` sets to see one that takes a moment.
+/// which `COLIBRI_BENCH_LOADING` sets to see one that takes a moment, one waiting going on as soon
+/// as a drill lowers it.
 #[cfg(feature = "bench")]
 pub static DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
@@ -565,8 +566,10 @@ pub static DROPPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32:
 
 #[cfg(feature = "bench")]
 pub(crate) fn bench_delay() {
-    let ms = DELAY_MS.load(Ordering::Relaxed);
-    std::thread::sleep(std::time::Duration::from_millis(ms));
+    let start = std::time::Instant::now();
+    while start.elapsed().as_millis() < DELAY_MS.load(Ordering::Relaxed).into() {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }
 
 /// The longest side a preview for `widget` is decoded at: its monitor's, in that monitor's pixels.
