@@ -541,6 +541,8 @@ if [ -n "${HEADLESS_DIR-}" ]; then
 else
 	# shellcheck disable=SC2046 # one word per drill name
 	[ $# -gt 0 ] || set -- $(sed -n 's/^drill_\([a-z_]*\)() {$/\1/p' "$0")
+	# What a drill ended midway held down stays down on an X server that never resets.
+	python3 "$repo/build-aux/xtest.py" ":${DISPLAY_NUM:-99}" release
 	for drill; do
 		echo "drill $drill"
 		"$repo/build-aux/headless.sh" "$0" "$colibri" "$library" "$drill" || {

@@ -9,7 +9,8 @@ the pointer, which no window manager does under Xvfb), `resize w h` (resize the 
 pointer, as a window manager would), `place x y` (move that window there, so two stand beside each
 other), `key <chord>` (keysym names joined by `+`, e.g.
 `ctrl+Return`), `type <text>` (letters, digits and spaces), `keydown <name>`/`keyup <name>` (one
-key held across the steps between them) and `scroll <n>` (n wheel clicks, up when positive).
+key held across the steps between them), `scroll <n>` (n wheel clicks, up when positive) and
+`release` (let go of every key and button).
 Coordinates are the screen's; with no window manager under Xvfb a window sits at 0,0 until it is
 placed elsewhere, so they are the window's too. Needs only libX11 and libXtst.
 """
@@ -46,6 +47,11 @@ def focus():
     x11.XSetInputFocus(ctypes.c_void_p(dpy), under_pointer(), 1, 0); x11.XFlush(ctypes.c_void_p(dpy))
 def button(down, b=1):
     xt.XTestFakeButtonEvent(ctypes.c_void_p(dpy), b, 1 if down else 0, 0); x11.XFlush(ctypes.c_void_p(dpy))
+def release():
+    held = (ctypes.c_ubyte * 32)(); x11.XQueryKeymap(ctypes.c_void_p(dpy), held)
+    for c in range(256):
+        if held[c // 8] >> c % 8 & 1: xt.XTestFakeKeyEvent(ctypes.c_void_p(dpy), c, 0, 0)
+    for b in 1, 2, 3: button(False, b)
 for line in sys.argv[2].split(";"):
     w = line.split()
     if not w: continue
@@ -54,6 +60,7 @@ for line in sys.argv[2].split(";"):
     elif w[0] == "up": button(False, int(w[1]) if len(w) > 1 else 1)
     elif w[0] == "sleep": time.sleep(float(w[1]))
     elif w[0] == "focus": focus()
+    elif w[0] == "release": release()
     elif w[0] == "resize":
         x11.XResizeWindow(ctypes.c_void_p(dpy), under_pointer(), int(w[1]), int(w[2])); x11.XFlush(ctypes.c_void_p(dpy))
     elif w[0] == "place":
