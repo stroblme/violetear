@@ -158,7 +158,7 @@ pub fn save_as(window: &Rc<Window>) -> Option<Rc<Output>> {
     let name = Path::new(&rel)
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned());
-    let (dialog, page, _, save) = dialog("Save As", "_Save");
+    let (dialog, _, page, _, save) = dialog("Save As", "_Save");
     let target = Target::One(name.unwrap_or_default(), local.map(|_| source));
     let output = Output::new(window, folder, target, &save);
     output.add_to(&page);
@@ -319,7 +319,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
         1 => "Apply a Preset to One Photo".to_string(),
         n => format!("Apply a Preset to {n} Photos"),
     };
-    let (dialog, page, cancel, save) = dialog(&title, "_Save");
+    let (dialog, toolbar, page, cancel, save) = dialog(&title, "_Save");
     let labels: Vec<&str> = std::iter::once("None")
         .chain(names.iter().map(String::as_str))
         .collect();
@@ -335,15 +335,17 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     let sources: Vec<PathBuf> = items.iter().map(|i| root.join(i.rel())).collect();
     let output = Output::new(window, folder, Target::Batch(sources.clone()), &save);
     output.add_to(&page);
+    // Below the page, so it shows however short the window is.
     let progress = gtk::ProgressBar::builder()
         .focusable(true)
         .show_text(true)
-        .margin_start(12)
-        .margin_end(12)
+        .visible(false)
+        .margin_start(18)
+        .margin_end(18)
+        .margin_top(12)
+        .margin_bottom(18)
         .build();
-    let progress_group = adw::PreferencesGroup::builder().visible(false).build();
-    progress_group.add(&progress);
-    page.add(&progress_group);
+    toolbar.add_bottom_bar(&progress);
     let weak = Rc::downgrade(window);
     let form = output.clone();
     save.connect_clicked(glib::clone!(
@@ -368,13 +370,8 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
             let folder = form.folder.borrow().clone();
             form.remember();
             save.set_sensitive(false);
-            // The progress stays readable while every row over it waits.
-            progress_group.set_visible(true);
-            let mut row = progress_group.prev_sibling();
-            while let Some(child) = row {
-                child.set_sensitive(false);
-                row = child.prev_sibling();
-            }
+            page.set_sensitive(false);
+            progress.set_visible(true);
             // From Save, whose keyboard would go to Cancel, where Enter stops the batch.
             progress.grab_focus();
             progress.set_text(Some(&format!("0 of {n}")));
@@ -485,12 +482,18 @@ fn run_batch(
     held
 }
 
-/// A dialog titled `title` with Cancel and an `action` button in its header over a page, and
-/// the two buttons.
+/// A dialog titled `title` with Cancel and an `action` button in its header over a page, the view
+/// that holds them, the page and the two buttons.
 fn dialog(
     title: &str,
     action: &str,
-) -> (adw::Dialog, adw::PreferencesPage, gtk::Button, gtk::Button) {
+) -> (
+    adw::Dialog,
+    adw::ToolbarView,
+    adw::PreferencesPage,
+    gtk::Button,
+    gtk::Button,
+) {
     let page = adw::PreferencesPage::new();
     let header = adw::HeaderBar::builder()
         .show_start_title_buttons(false)
@@ -519,7 +522,7 @@ fn dialog(
             dialog.close();
         }
     ));
-    (dialog, page, cancel, save)
+    (dialog, toolbar, page, cancel, save)
 }
 
 #[cfg(test)]
