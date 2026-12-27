@@ -48,6 +48,15 @@ pub enum Error {
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
+/// `e` as the core's code takes it: the core's own errors kept, ChangedOnDisk above all, and the
+/// others as the I/O they are.
+pub fn to_core(e: Error) -> colibri_core::Error {
+    match e {
+        Error::Core(e) => e,
+        e => colibri_core::Error::Io(e.to_string()),
+    }
+}
+
 /// A lock that a panic on another thread leaves as usable as it was.
 pub(crate) fn locked<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)

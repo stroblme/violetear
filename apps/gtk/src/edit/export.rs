@@ -62,8 +62,9 @@ pub enum Target {
     /// Save As's one photo under the name typed, which starts as `.0`, from its file here, `None`
     /// in a library elsewhere.
     One(String, Option<PathBuf>),
-    /// The batch's photos, each named by the template.
-    Batch(Vec<PathBuf>),
+    /// The batch's photos, each named by the template from what is known of them, which the first
+    /// plan reads from the files here.
+    Batch(Vec<PathBuf>, Arc<NameFields>),
 }
 
 /// The folder, the name or template and the extension a save is planned by.
@@ -102,9 +103,6 @@ pub struct Output {
     /// colour space of its own (`own_space`), which Save As learns once the dialog is up.
     space: gtk::Label,
     own_space: Cell<bool>,
-    /// What the batch's names are made from, read by the first plan for all while the dialog is
-    /// open.
-    fields: Arc<NameFields>,
     /// The watermark's size and margin, kept from the preset picked, as no row edits them.
     mark_shape: Cell<(f32, f32)>,
     /// Counts the plans asked for, so only the newest lands.
@@ -183,12 +181,12 @@ impl Output {
         color_row.set_activatable_widget(Some(&color));
         let (title, text) = match &target {
             Target::One(name, _) => ("Name", name.clone()),
-            Target::Batch(_) => ("Name Template", ExportOptions::default().template),
+            Target::Batch(..) => ("Name Template", ExportOptions::default().template),
         };
         let name = adw::EntryRow::builder().title(title).text(text).build();
         // Save As shows it only to say why it cannot save.
         let example = gtk::Label::builder()
-            .visible(matches!(target, Target::Batch(_)))
+            .visible(matches!(target, Target::Batch(..)))
             .xalign(0.0)
             .wrap(true)
             .margin_top(6)
@@ -252,7 +250,6 @@ impl Output {
             planned: RefCell::default(),
             space,
             own_space: Cell::new(false),
-            fields: Arc::default(),
             mark_shape: Cell::new((Watermark::default().size, Watermark::default().margin)),
             ticket: Cell::new(0),
             soon: Later::default(),
@@ -345,7 +342,7 @@ impl Output {
         let preset = adw::PreferencesGroup::new();
         preset.add(&self.preset);
         preset.add(&self.space);
-        let batch = matches!(self.target, Target::Batch(_));
+        let batch = matches!(self.target, Target::Batch(..));
         let template = adw::PreferencesGroup::builder().visible(batch).build();
         let file = adw::PreferencesGroup::new();
         let named = if batch { &template } else { &file };
@@ -412,7 +409,7 @@ impl Output {
             color: [rgba.red(), rgba.green(), rgba.blue()].map(|v| (v * 255.0).round() as u8),
         });
         let template = match &self.target {
-            Target::Batch(_) => self.name.text().trim().to_string(),
+            Target::Batch(..) => self.name.text().trim().to_string(),
             Target::One(..) => self
                 .chosen()
                 .map_or_else(|| "{name}".into(), |p| p.template),
@@ -556,7 +553,7 @@ impl Output {
         let [r, g, b] = mark.color.map(|v| f32::from(v) / 255.0);
         self.color.set_rgba(&gdk::RGBA::new(r, g, b, 1.0));
         self.mark_shape.set((mark.size, mark.margin));
-        if let Target::Batch(sources) = &self.target {
+        if let Target::Batch(sources, _) = &self.target {
             let mut template = preset.template;
             // Named after itself alone, a photo beside itself would be saved over itself.
             if template == ExportOptions::default().template {
@@ -651,18 +648,18 @@ impl Output {
         let wanted = self.wanted();
         let (folder, name, ext) = wanted.clone();
         let opts = self.preset("").options();
-        let (one, sources) = match &self.target {
-            Target::One(_, source) => (true, source.iter().cloned().collect()),
-            Target::Batch(sources) => (false, sources.clone()),
+        let (sources, fields) = match &self.target {
+            Target::One(_, source) => (source.iter().cloned().collect(), None),
+            Target::Batch(sources, fields) => (sources.clone(), Some(fields.clone())),
         };
-        let fields = self.fields.clone();
+        let one = fields.is_none();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
             let planned = off_thread("plan", move || {
-                let dests = match one {
-                    false => export::destinations(&sources, &fields, &folder, &opts),
-                    true if name.is_empty() => Vec::new(),
-                    true => {
+                let dests = match fields {
+                    Some(fields) => export::destinations(&sources, &fields, &folder, &opts),
+                    None if name.is_empty() => Vec::new(),
+                    None => {
                         let dest = folder.join(format!("{name}.{ext}"));
                         match sources.first().is_some_and(|s| export::same_file(s, &dest)) {
                             true => vec![Err(Error::Itself(name))],

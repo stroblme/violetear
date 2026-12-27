@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use chrono::{DateTime, Datelike as _, Local, NaiveDateTime, Timelike as _};
 use rayon::prelude::*;
@@ -179,6 +180,15 @@ pub(crate) fn groups(photos: Vec<PathBuf>) -> Result<Vec<Group>> {
 
 /// [`groups`] of photos that are `on` a server or the disk.
 pub(crate) fn groups_in(photos: Vec<PathBuf>, on: &impl Files) -> Result<Vec<Group>> {
+    groups_by(photos, |photo| on.taken(photo), |photo| on.mtime(photo))
+}
+
+/// [`groups`] of photos whose capture time and camera `taken` tells, and whose mtime `mtime`.
+pub(crate) fn groups_by(
+    photos: Vec<PathBuf>,
+    taken: impl Fn(&Path) -> Option<(NaiveDateTime, String)> + Sync,
+    mtime: impl Fn(&Path) -> Result<SystemTime> + Sync,
+) -> Result<Vec<Group>> {
     let mut by_stem: BTreeMap<(PathBuf, String), Vec<PathBuf>> = BTreeMap::new();
     for photo in photos {
         let folder = photo.parent().unwrap_or(Path::new("")).to_path_buf();
@@ -191,10 +201,10 @@ pub(crate) fn groups_in(photos: Vec<PathBuf>, on: &impl Files) -> Result<Vec<Gro
         .into_par_iter()
         .map(|((_, name), mut files)| {
             files.sort_by_key(|f| (Kind::of(f) != Some(Kind::Image), f.clone()));
-            let (taken, camera) = match files.iter().find_map(|f| on.taken(f)) {
+            let (taken, camera) = match files.iter().find_map(|f| taken(f)) {
                 Some(found) => found,
                 None => {
-                    let modified = DateTime::<Local>::from(on.mtime(&files[0])?);
+                    let modified = DateTime::<Local>::from(mtime(&files[0])?);
                     (modified.naive_local(), String::new())
                 }
             };

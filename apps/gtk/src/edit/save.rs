@@ -6,19 +6,20 @@
 //!
 //! The core's `export` does the work and carries the original's EXIF and sidecar along. Each
 //! dialog sits over a function that saves without asking, which the export drill calls, since a
-//! dialog takes no response under Xvfb. A photo of a library elsewhere saves from the copy the
-//! editor decoded, whose sidecar is not beside it, so its metadata as the window holds it goes
-//! along in a sidecar of its own.
+//! dialog takes no response under Xvfb. A photo of a library elsewhere saves from its copy in the
+//! cache, whose sidecar is not beside it, so its metadata as the window holds it goes along in a
+//! sidecar of its own.
 
 use super::export::{Output, Target};
 use crate::item::Item;
+use crate::source::{Link, Source};
 use crate::statusbar::Operation;
 use crate::window::{Window, name_of};
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_core::develop::Params;
-use colibri_core::export::{self, ExportOptions, Format, Metadata};
-use colibri_core::{Kind, Meta, sidecar};
+use colibri_core::export::{self, ExportOptions, Format, Metadata, NameFields};
+use colibri_core::{Library, Meta, Photo, decode, sidecar};
 use gtk::glib;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
@@ -116,6 +117,17 @@ fn beside(source: &Path) -> PathBuf {
     }
 }
 
+/// The folder the photo at `rel` of the library open is saved into until another is picked, the
+/// one [`beside`] it, and the Pictures folder here for a photo of a library elsewhere.
+fn starts_in(local: Option<&Library>, rel: &str) -> PathBuf {
+    match local {
+        Some(library) => beside(&library.root().join(rel)),
+        None => {
+            glib::user_special_dir(glib::UserDirectory::Pictures).unwrap_or_else(glib::home_dir)
+        }
+    }
+}
+
 /// What follows the photo's own name in the one a save of `source` into `folder` with the
 /// extension `ext` starts at: nothing, but in the photo's own folder the first of nothing, `-1`,
 /// `-2` … that no file there has, as the phone names a copy, since a save never writes a photo
@@ -146,14 +158,7 @@ pub fn save_as(window: &Rc<Window>) -> Option<Rc<Output>> {
     let library = window.library();
     let local = library.as_ref().and_then(|l| l.local());
     let source = local.map(|l| l.root().join(&rel)).unwrap_or_default();
-    // A photo saves into `edited` beside it, and one elsewhere into the Pictures folder here,
-    // until another is picked.
-    let here = match local {
-        Some(_) => beside(&source),
-        None => {
-            glib::user_special_dir(glib::UserDirectory::Pictures).unwrap_or_else(glib::home_dir)
-        }
-    };
+    let here = starts_in(local, &rel);
     let folder = window.edit.folder.borrow().clone().unwrap_or(here.clone());
     let name = Path::new(&rel)
         .file_stem()
@@ -311,9 +316,9 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
         window.toast("Select the photos to save first");
         return None;
     }
-    let root = window.library()?.local()?.root().to_path_buf();
-    let first = root.join(items[0].rel());
-    let folder = (window.edit.folder.borrow().clone()).unwrap_or_else(|| beside(&first));
+    let library = window.library()?;
+    let folder = (window.edit.folder.borrow().clone())
+        .unwrap_or_else(|| starts_in(library.local(), &items[0].rel()));
     let n = items.len();
     let title = match n {
         1 => "Apply a Preset to One Photo".to_string(),
@@ -332,8 +337,29 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     let group = adw::PreferencesGroup::new();
     group.add(&preset);
     page.add(&group);
-    let sources: Vec<PathBuf> = items.iter().map(|i| root.join(i.rel())).collect();
-    let output = Output::new(window, folder, Target::Batch(sources.clone()), &save);
+    // A photo elsewhere is planned by its address, which names no file here, and named by its row.
+    let root = PathBuf::from(library.address());
+    let photos: Vec<Photo> = items.iter().map(|i| i.photo().clone()).collect();
+    let sources: Vec<PathBuf> = photos.iter().map(|p| root.join(&p.rel)).collect();
+    let known = match library.local() {
+        Some(_) => NameFields::default(),
+        None => NameFields::of(
+            &sources
+                .iter()
+                .cloned()
+                .zip(photos.iter().cloned())
+                .collect(),
+        ),
+    };
+    let known = Arc::new(known);
+    let target = Target::Batch(sources.clone(), known.clone());
+    let batch = Arc::new(Batch {
+        library,
+        photos,
+        sources,
+        names: known,
+    });
+    let output = Output::new(window, folder, target, &save);
     output.add_to(&page);
     // Below the page, so it shows however short the window is.
     let progress = gtk::ProgressBar::builder()
@@ -379,7 +405,7 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
                 &window,
                 &dialog,
                 &progress,
-                sources.clone(),
+                batch.clone(),
                 params,
                 folder,
                 form.options(),
@@ -397,21 +423,63 @@ pub fn batch(window: &Rc<Window>) -> Option<(Rc<Output>, gtk::Button)> {
     Some((output, save))
 }
 
-/// Save `sources` with `params`, or each at its baseline without, into `folder` off the main thread, the dialog's bar and the
-/// window's operation bar counting them, then close `dialog` and say how it went. The answer is
+/// The photos of a batch as the grid had them, the paths they are planned by and what names them.
+struct Batch {
+    library: Arc<Source>,
+    photos: Vec<Photo>,
+    sources: Vec<PathBuf>,
+    names: Arc<NameFields>,
+}
+
+impl Batch {
+    /// Save each photo into `to` with `params`, or at its baseline without, one of a library
+    /// elsewhere from a copy fetched as its turn comes, with its metadata as the window holds it.
+    fn save(
+        &self,
+        params: Option<&Params>,
+        to: &Path,
+        opts: &ExportOptions,
+        stop: &AtomicBool,
+        progress: impl Fn(usize) + Sync,
+    ) -> Vec<colibri_core::Result<PathBuf>> {
+        let dests = export::destinations(&self.sources, &self.names, to, opts);
+        let link = Link::default();
+        let fetch = |i: usize| {
+            let source = &self.sources[i];
+            if !decode::decodes(source) {
+                return Err(decode::unsupported(source));
+            }
+            link.run(|| self.library.file(&self.photos[i].rel))
+        };
+        let save = |i: usize, source: &Path, dest: &Path| {
+            let photo = &self.photos[i];
+            let baseline = || Params::baseline(photo.kind);
+            let params = params.cloned().unwrap_or_else(baseline);
+            export::export(source, &params, dest, opts)?;
+            match self.library.local() {
+                Some(_) => Ok(()),
+                None => carry(dest, photo.meta.clone(), opts.metadata),
+            }
+        };
+        export::export_each(&dests, fetch, save, stop, progress)
+    }
+}
+
+/// Save `batch` with `params`, or each photo at its baseline without, into `folder` off the main
+/// thread, the dialog's bar and the window's operation bar counting them, then close `dialog` and say how it went. The answer is
 /// its hold on the operation bar until it ends, which stops it once the photos in flight are
 /// saved.
 fn run_batch(
     window: &Rc<Window>,
     dialog: &adw::Dialog,
     progress: &gtk::ProgressBar,
-    sources: Vec<PathBuf>,
+    batch: Arc<Batch>,
     params: Option<Params>,
     folder: PathBuf,
     opts: ExportOptions,
 ) -> Weak<Operation> {
     let stop = Arc::new(AtomicBool::new(false));
-    let n = sources.len();
+    let n = batch.photos.len();
     let hid = hide_new(window, &folder);
     let (tx, mut rx) = futures_channel::mpsc::unbounded::<usize>();
     let (bar, busy) = (progress.downgrade(), Rc::new(window.busy.start()));
@@ -440,12 +508,7 @@ fn run_batch(
         let results = off_thread("batch", move || {
             // A sender is not shared between threads, so the progress takes it in turn.
             let tx = Mutex::new(tx);
-            // Without a preset each photo saves as it starts, a RAW at its baseline.
-            let params = |file: &Path| match &params {
-                Some(params) => params.clone(),
-                None => Params::baseline(Kind::of(file).unwrap_or(Kind::Image)),
-            };
-            export::export_batch(&sources, params, &to, &opts, &stopping, |done| {
+            batch.save(params.as_ref(), &to, &opts, &stopping, |done| {
                 if let Ok(tx) = tx.lock() {
                     let _ = tx.unbounded_send(done);
                 }

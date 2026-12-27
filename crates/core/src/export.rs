@@ -14,7 +14,8 @@ use std::io::{Cursor, Seek, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use tiff::encoder::colortype::{ColorType, RGB16, RGBA16};
@@ -26,7 +27,7 @@ use crate::decode::{self, Rgba32F};
 use crate::develop::{self, Params};
 use crate::fs::Etag;
 use crate::rename::{self, Template};
-use crate::{Error, Kind, Result, sidecar};
+use crate::{Error, Kind, Photo, Result, sidecar};
 
 /// The watermark's typeface, DejaVu Sans Bold 2.37, under the Bitstream Vera licence.
 const FONT: &[u8] = include_bytes!("../fonts/DejaVuSans-Bold.ttf");
@@ -581,35 +582,63 @@ pub fn export_batch(
     progress: impl Fn(usize) + Sync,
 ) -> Vec<Result<PathBuf>> {
     let dests = destinations(sources, &NameFields::default(), dest_dir, opts);
-    let save = |i: usize| {
+    let save = |_, source: &Path, dest: &Path| export(source, &params(source), dest, opts);
+    export_each(&dests, |i| Ok(sources[i].clone()), save, cancel, progress)
+}
+
+/// [`export_batch`] into `dests`, as [`destinations`] names them, of photos that take a step to
+/// get, as one of a library elsewhere does. `fetch` answers the file of the photo at a place in
+/// `dests`, and `save` saves that file as its destination.
+///
+/// A photo is fetched as its turn comes, one at a time, so no more of them are here than are being
+/// saved and the next. One that cannot be fetched fails alone.
+pub fn export_each(
+    dests: &[Result<PathBuf>],
+    fetch: impl Fn(usize) -> Result<PathBuf> + Sync,
+    save: impl Fn(usize, &Path, &Path) -> Result<()> + Sync,
+    cancel: &AtomicBool,
+    progress: impl Fn(usize) + Sync,
+) -> Vec<Result<PathBuf>> {
+    // What each photo saves from and as, told as its turn comes.
+    let ready: Vec<OnceLock<Result<(PathBuf, &Path)>>> = vec![OnceLock::new(); dests.len()];
+    let peak = |i: usize| {
         let taken = |dest| dests[..i].iter().any(|d| d.as_ref().ok() == Some(dest));
-        match &dests[i] {
+        let ready = ready[i].get_or_init(|| match &dests[i] {
             Err(e) => Err(e.clone()),
             Ok(dest) if taken(dest) => Err(Error::Exists(dest.display().to_string())),
-            Ok(dest) => {
-                let dir = dest.parent().unwrap_or(dest_dir);
-                (std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e)))
-                    .and_then(|()| export(&sources[i], &params(&sources[i]), dest, opts))
-                    .map(|()| dest.clone())
-            }
-        }
+            Ok(dest) => fetch(i).map(|source| (source, dest.as_path())),
+        });
+        // A photo that saves nothing takes nothing.
+        ready.as_ref().map_or(0, |(source, _)| {
+            pixels(source).unwrap_or(24_000_000) * PEAK_PER_PIXEL
+        })
+    };
+    let save = |i: usize| {
+        let (source, dest) = match ready[i].get() {
+            Some(ready) => ready.clone()?,
+            None => return Err(Error::Cancelled),
+        };
+        let dir = dest.parent().unwrap_or(dest);
+        std::fs::create_dir_all(dir).map_err(|e| Error::io(dir.display(), e))?;
+        save(i, &source, dest)?;
+        Ok(dest.to_path_buf())
     };
     let turns = Turns::new(available_memory().unwrap_or(u64::MAX));
-    let peak = |i: usize| pixels(&sources[i]).unwrap_or(24_000_000) * PEAK_PER_PIXEL;
     let cores = std::thread::available_parallelism().map_or(1, |n| n.get());
     // Threads of their own, each taking the next file, so the stages inside each file keep the
     // whole of rayon's pool.
     let done = AtomicUsize::new(0);
-    let mut results = vec![Err(Error::Cancelled); sources.len()];
+    let mut results = vec![Err(Error::Cancelled); dests.len()];
     std::thread::scope(|scope| {
-        let workers: Vec<_> = (0..cores.min(sources.len()))
+        let workers: Vec<_> = (0..cores.min(dests.len()))
             .map(|_| {
                 scope.spawn(|| {
                     let mut saved = Vec::new();
-                    while let Some(turn) = turns.next(sources.len(), cancel, peak) {
+                    while let Some(turn) = turns.next(dests.len(), cancel, peak) {
                         saved.push((turn.file, save(turn.file)));
-                        drop(turn);
+                        // Told first, since giving the turn back waits for a photo being fetched.
                         progress(done.fetch_add(1, Ordering::Relaxed) + 1);
+                        drop(turn);
                     }
                     saved
                 })
@@ -792,6 +821,25 @@ fn left_in_cgroup(dir: &Path) -> Option<u64> {
 /// typed reads each photo's EXIF once.
 #[derive(Default)]
 pub struct NameFields(Mutex<Option<Vec<rename::Group>>>);
+
+impl NameFields {
+    /// What an index says of `photos`, each at the path it is planned by, for ones of a library
+    /// elsewhere, whose files are not read for their names.
+    pub fn of(photos: &HashMap<PathBuf, Photo>) -> NameFields {
+        let groups = rename::groups_by(
+            photos.keys().cloned().collect(),
+            |photo| {
+                let exif = &photos[photo].exif;
+                Some((exif.taken?, exif.model.clone()))
+            },
+            |photo| {
+                let since = Duration::from_nanos(photos[photo].mtime_ns.max(0) as u64);
+                Ok(SystemTime::UNIX_EPOCH + since)
+            },
+        );
+        NameFields(Mutex::new(groups.ok()))
+    }
+}
 
 /// Where each of `sources` goes in `dest_dir`, named as [`export_batch`] says. Partners, files of
 /// one folder that share a stem, are named alike, as an import names them, and a source that is

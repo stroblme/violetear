@@ -14,7 +14,7 @@
 
 use colibri_api::remote::Geotagged;
 use colibri_api::ssh::Url;
-use colibri_api::{RemoteLibrary, Result};
+use colibri_api::{Error, RemoteLibrary, Result, to_core};
 use colibri_core::config::LibraryConfig;
 use colibri_core::index::Timeline;
 use colibri_core::quality::{Suspect, Thresholds};
@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{PoisonError, RwLock};
+use std::sync::{OnceLock, PoisonError, RwLock};
 use std::time::Duration;
 
 /// The folders hidden from the grid of each library, by its address, as the one config of the
@@ -65,6 +65,27 @@ macro_rules! each {
     };
 }
 
+/// The link a run of many photos goes over. Once it broke off, or the server refused the login, the
+/// rest of the run fails at once, where each photo would wait for a try of its own.
+#[derive(Default)]
+pub struct Link(OnceLock<colibri_core::Error>);
+
+impl Link {
+    pub fn run<T>(&self, work: impl FnOnce() -> Result<T>) -> colibri_core::Result<T> {
+        if let Some(broken) = self.0.get() {
+            return Err(broken.clone());
+        }
+        work().map_err(|e| {
+            let broke = matches!(e, Error::Lost(_) | Error::Login(_));
+            let e = to_core(e);
+            if broke {
+                let _ = self.0.set(e.clone());
+            }
+            e
+        })
+    }
+}
+
 impl Source {
     /// The library, where it is a folder on this machine.
     pub fn local(&self) -> Option<&Library> {
@@ -95,7 +116,7 @@ impl Source {
         let dav = matches!(self, Source::Dav(_));
         match action {
             _ if self.local().is_some() => None,
-            "win.import" | "win.camera" | "win.search-content" | "win.overwrite" | "win.batch" => {
+            "win.import" | "win.camera" | "win.search-content" | "win.overwrite" => {
                 Some("Only for a library on this machine")
             }
             "win.find-duplicates" | "win.find-similar" | "win.find-suspects" if dav => {

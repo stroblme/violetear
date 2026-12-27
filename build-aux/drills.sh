@@ -536,6 +536,16 @@ drill_remote_duplicates() {
 		elsewhere COLIBRI_BENCH_REMOTE_DUPLICATES
 }
 
+drill_remote_batch() {
+	expect 'bench remote-batch saved=2 failed=1' "Apply a Preset to the Selection on a library over ssh never saved its photos here with their ratings, or a photo gone from the host failed more than itself" \
+		elsewhere COLIBRI_BENCH_REMOTE_BATCH
+}
+
+drill_dav_batch() {
+	expect 'bench dav-batch saved=2 failed=1' "Apply a Preset to the Selection on a library over WebDAV never saved its photos here with their ratings, or a photo gone from the server failed more than itself" \
+		elsewhere COLIBRI_BENCH_DAV_BATCH
+}
+
 if [ -n "${HEADLESS_DIR-}" ]; then
 	# Inside the launch headless.sh set up for the one drill named.
 	"drill_$1"

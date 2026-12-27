@@ -412,6 +412,12 @@
 //! - `COLIBRI_BENCH_REMOTE_DUPLICATES=<library>` with a library inside `/tmp`: opens it as
 //!   `COLIBRI_BENCH_REMOTE` does, copies `IMG_0105.JPG` on the host, opens Find Duplicates…, read
 //!   on the host, and prints `bench remote-duplicates groups=<n> <paths>` once a group holds both.
+//! - `COLIBRI_BENCH_REMOTE_BATCH=<library>` and `COLIBRI_BENCH_DAV_BATCH=<library>` with a library
+//!   inside `/tmp`: open it as `COLIBRI_BENCH_REMOTE` and `COLIBRI_BENCH_DAV` do, save two rated
+//!   photos and one removed on the host meanwhile into a folder here through Apply a Preset to the
+//!   Selection…, pictured into `COLIBRI_BENCH_ELSEWHERE_SHOT` and once it is done into
+//!   `COLIBRI_BENCH_ELSEWHERE_AFTER` where they name files, and print `bench <drill> saved=2
+//!   failed=1 ratings=<r>,<r>` once the two lie there with their ratings and the third alone failed.
 //! - `COLIBRI_BENCH_PALETTE=1` with a folder inside `/tmp`: prints the library's photo count,
 //!   opens the palette on the commands and prints `bench palette commands first-rows <ms>
 //!   rows=<n>`, from asking for it to the first frame with rows, types `3 st` and prints the first

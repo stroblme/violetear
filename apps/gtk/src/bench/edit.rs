@@ -28,6 +28,11 @@ pub fn exported(results: &[colibri_core::Result<PathBuf>]) {
     EXPORTED.replace(Some(results.collect()));
 }
 
+/// What the last batch saved, once.
+pub(super) fn take_exported() -> Option<Vec<Result<PathBuf, String>>> {
+    EXPORTED.take()
+}
+
 /// The generated photo at a camera's size, whose preview fills the screen.
 const LARGE: &str = "DSCF0401.JPG";
 /// How many moves each slider makes.

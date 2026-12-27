@@ -599,6 +599,65 @@ fn a_batch_names_by_the_source_and_gives_a_shared_name_to_the_first() {
     assert_eq!(calls.into_inner(), 3);
 }
 
+/// Photos of a library elsewhere are named by what its index says of them, a pair alike, and each
+/// is fetched for its own save, but for one whose name another has. One that does not come fails
+/// alone.
+#[test]
+fn a_batch_from_elsewhere_names_by_the_index_and_fetches_each_photo_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let copy = photo(dir.path());
+    let there = |rel: &str| Path::new("ssh://host/photos").join(rel);
+    let row = |rel: &str, taken: Option<&str>| {
+        let photo = Photo {
+            rel: rel.into(),
+            kind: Kind::Image,
+            size: 1,
+            // Noon in UTC, the same day in the zones a build runs in.
+            mtime_ns: 1_577_880_000_000_000_000,
+            exif: crate::Exif {
+                taken: taken.map(|t| t.parse().unwrap()),
+                ..Default::default()
+            },
+            meta: Default::default(),
+        };
+        (there(rel), photo)
+    };
+    let rows = HashMap::from([
+        row("a/one.jpg", Some("2024-05-06T07:08:09")),
+        row("a/one.png", None),
+        row("b/two.jpg", None),
+        row("b/lost.jpg", None),
+    ]);
+    let sources = ["a/one.jpg", "a/one.png", "b/two.jpg", "b/lost.jpg"].map(there);
+    let opts = ExportOptions {
+        template: "{year}/{name}".into(),
+        ..ExportOptions::default()
+    };
+    let out = dir.path().join("out");
+    let dests = destinations(&sources, &NameFields::of(&rows), &out, &opts);
+    let fetched = Mutex::new(Vec::new());
+    let lost = Error::Io("the link broke off".into());
+    let results = export_each(
+        &dests,
+        |i| {
+            fetched.lock().unwrap().push(i);
+            match i {
+                3 => Err(lost.clone()),
+                _ => Ok(copy.clone()),
+            }
+        },
+        |_, source, dest| export(source, &Params::default(), dest, &opts),
+        &AtomicBool::new(false),
+        |_| {},
+    );
+    let one = out.join("2024/one.jpg");
+    assert_eq!(results[0], Ok(one.clone()));
+    assert_eq!(results[1], Err(Error::Exists(one.display().to_string())));
+    assert_eq!(results[2], Ok(out.join("2020/two.jpg")));
+    assert_eq!(results[3], Err(lost));
+    assert_eq!(fetched.into_inner().unwrap(), [0, 2, 3]);
+}
+
 /// A batch that would write a photo over itself plans an error for it and writes nothing
 /// there, even where writing over files is allowed.
 #[test]

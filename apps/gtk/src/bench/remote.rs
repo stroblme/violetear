@@ -372,11 +372,12 @@ enum Leg {
     Rename,
     Geotag,
     Duplicates,
+    Batch,
 }
 
 /// The drills of writes on a library elsewhere, each the variable naming the library, whether it
 /// is served over WebDAV (else through `colibri-cli serve` on a pipe), and the write.
-const LEGS: [(&str, bool, Leg); 7] = [
+const LEGS: [(&str, bool, Leg); 9] = [
     ("COLIBRI_BENCH_REMOTE_DELETE", false, Leg::Delete),
     ("COLIBRI_BENCH_DAV_DELETE", true, Leg::Delete),
     ("COLIBRI_BENCH_REMOTE_RENAME", false, Leg::Rename),
@@ -384,6 +385,8 @@ const LEGS: [(&str, bool, Leg); 7] = [
     ("COLIBRI_BENCH_REMOTE_GEOTAG", false, Leg::Geotag),
     ("COLIBRI_BENCH_DAV_GEOTAG", true, Leg::Geotag),
     ("COLIBRI_BENCH_REMOTE_DUPLICATES", false, Leg::Duplicates),
+    ("COLIBRI_BENCH_REMOTE_BATCH", false, Leg::Batch),
+    ("COLIBRI_BENCH_DAV_BATCH", true, Leg::Batch),
 ];
 
 /// The RAW+JPEG pair the delete legs delete as a closed stack.
@@ -416,6 +419,7 @@ pub fn legs(window: &Rc<Window>) {
                 Leg::Rename => rename(&window, &drill, &root).await,
                 Leg::Geotag => geotag(&window, &drill, &root).await,
                 Leg::Duplicates => duplicates(&window, &drill, &root).await,
+                Leg::Batch => batch(&window, &drill, &root).await,
             }
             quit(&win);
         });
@@ -651,4 +655,79 @@ async fn duplicates(window: &Rc<Window>, drill: &str, root: &Path) {
     })
     .await;
     println!("bench {drill} groups={groups} {}", group.join(","));
+}
+
+/// Save three JPEGs, the first two rated, into a folder here through the
+/// batch dialog, the third removed on the host or the server once the dialog is up, and print
+/// `bench <drill> saved=2 failed=1 ratings=<r>,<r>` once the two are there with their ratings
+/// beside them and the third alone failed, the dialog pictured into
+/// `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file.
+async fn batch(window: &Rc<Window>, drill: &str, root: &Path) {
+    let win = window.window.downgrade();
+    let Some(grid) = window.grid() else {
+        fail(drill, "no grid");
+    };
+    let jpegs = grid.items().filter(|i| i.rel().ends_with(".JPG"));
+    let (rated, plain): (Vec<Item>, Vec<Item>) = jpegs.partition(|i| i.meta().rating.is_some());
+    let (Some(rated), Some(gone)) = (rated.get(..2), plain.first()) else {
+        fail(
+            drill,
+            "the grid lists no two rated JPEGs and one without a rating",
+        );
+    };
+    let picked = [rated, std::slice::from_ref(gone)].concat();
+    grid.select_items(&picked);
+    let offered = window.window.lookup_action("batch");
+    if !offered.is_some_and(|a| a.is_enabled()) {
+        fail(drill, "Apply a Preset to the Selection… is not offered");
+    }
+    let Some((output, button)) = save::batch(window) else {
+        fail(drill, "the batch dialog did not open");
+    };
+    let folder = root.with_file_name("batch");
+    output.folder.replace(folder.clone());
+    shot_elsewhere(window).await;
+    if let Err(e) = std::fs::remove_file(root.join(gone.rel())) {
+        fail(drill, &format!("cannot remove {}: {e}", gone.rel()));
+    }
+    // The grid may sort them another way than they were picked.
+    let order: Vec<Item> = grid.selected();
+    button.emit_clicked();
+    let why = "the batch never ended";
+    let results = soon(&win, 30, drill, why, super::edit::take_exported).await;
+    let mut ratings = Vec::new();
+    for (item, result) in order.iter().zip(&results) {
+        match result {
+            Ok(saved) if item != gone => {
+                let rating = sidecar::read(saved).ok().and_then(|m| m.rating);
+                if rating != item.meta().rating || !saved.starts_with(&folder) {
+                    fail(
+                        drill,
+                        &format!("{} has the rating {rating:?}", saved.display()),
+                    );
+                }
+                ratings.push(rating.unwrap_or(0).to_string());
+            }
+            Err(_) if item == gone => {}
+            _ => fail(drill, &format!("{} ended as {result:?}", item.rel())),
+        }
+    }
+    let failed = results.len() - ratings.len();
+    println!(
+        "bench {drill} saved={} failed={failed} ratings={}",
+        ratings.len(),
+        ratings.join(",")
+    );
+    // The toast that names the one photo that failed.
+    shot_after(window).await;
+}
+
+/// Picture the window as a leg left it into `COLIBRI_BENCH_ELSEWHERE_AFTER`, where it names a
+/// file.
+async fn shot_after(window: &Rc<Window>) {
+    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_ELSEWHERE_AFTER") {
+        glib::timeout_future(Duration::from_millis(800)).await;
+        super::tree::next_frame(window).await;
+        super::shot(&window.window, Path::new(&shot));
+    }
 }

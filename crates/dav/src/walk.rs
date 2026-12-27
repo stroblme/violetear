@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use colibri_api::transfer::SESSIONS;
-use colibri_api::{Error, Result};
+use colibri_api::{Error, Result, to_core};
 use colibri_core::index::{self, File, Index, Stat};
 use colibri_core::rename::{self, Move};
 use colibri_core::sidecar::{self, Store};
@@ -656,15 +656,6 @@ impl Store for Sidecars<'_> {
 /// `path` as the walk names it, with `/` between folders.
 pub(crate) fn rel(path: &Path) -> String {
     path.to_string_lossy().into_owned()
-}
-
-/// What the core's sidecar code takes from a store: the core's own errors kept, ChangedOnDisk
-/// above all, and the others as the I/O they are.
-pub(crate) fn to_core(e: Error) -> colibri_core::Error {
-    match e {
-        Error::Core(e) => e,
-        e => colibri_core::Error::Io(e.to_string()),
-    }
 }
 
 fn sql<T>(r: rusqlite::Result<T>) -> Result<T> {

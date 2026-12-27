@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use chrono::NaiveDateTime;
-use colibri_api::Error;
+use colibri_api::{Error, to_core};
 use colibri_core::fs::Etag;
 use colibri_core::index::Index;
 use colibri_core::rename::{self, Files};
@@ -22,7 +22,7 @@ use colibri_core::{Result, sidecar};
 
 use crate::http::{Entry, Server};
 use crate::lock;
-use crate::walk::{Sidecars, rel, to_core};
+use crate::walk::{Sidecars, rel};
 
 /// The files of one plan, run or playing back.
 pub(crate) struct Moves<'a> {
