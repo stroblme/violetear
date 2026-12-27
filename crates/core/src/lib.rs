@@ -16,6 +16,7 @@ pub mod geotag;
 mod heif;
 pub mod import;
 pub mod index;
+mod jxl;
 pub mod library;
 pub mod motion;
 pub mod order;

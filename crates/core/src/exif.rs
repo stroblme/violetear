@@ -1,7 +1,7 @@
 //! A photo's embedded EXIF: capture time, camera, lens, exposure, GPS and orientation.
 //!
-//! `kamadak-exif` reads it from JPEG, TIFF and the TIFF-based raws, PNG, WebP and HEIF, and
-//! `rawler` from a RAW it cannot read, as a CR3, a RAF, an ORF or
+//! `kamadak-exif` reads it from JPEG, TIFF and the TIFF-based raws, PNG, WebP and HEIF, from a
+//! JPEG XL once `jxl` found it, and `rawler` from a RAW it cannot read, as a CR3, a RAF, an ORF or
 //! an RW2. A video says the same of itself in its boxes (`video`). A file none of them reads, a
 //! placeholder among them, has no EXIF, which is no error.
 
@@ -17,7 +17,7 @@ use ::exif::{Context, In, Reader, Tag, Value};
 use chrono::{FixedOffset, NaiveDateTime};
 
 use crate::photo::{Exif, Kind};
-use crate::{Error, Result, raw, video};
+use crate::{Error, Result, jxl, raw, video};
 
 /// How much of a TIFF a save reads first of its fields, since the crate reads a whole TIFF into
 /// memory.
@@ -81,7 +81,9 @@ pub fn read_head(head: &[u8]) -> (Exif, bool) {
         // with any other error.
         Err(e) => raw::head(head).unwrap_or_else(|| {
             use ::exif::Error::{InvalidFormat, NotFound};
-            let whole = matches!(e, NotFound(_) | InvalidFormat("Unknown image format"));
+            // A JPEG XL's may follow its picture.
+            let whole = matches!(e, NotFound(_) | InvalidFormat("Unknown image format"))
+                && !jxl::boxed(head);
             (Exif::default(), !whole && !shows_none(head))
         }),
     };
@@ -89,15 +91,15 @@ pub fn read_head(head: &[u8]) -> (Exif, bool) {
     (out, cut)
 }
 
-/// The size the HEIF or the AVIF in `file` declares, upright as it turns itself,
+/// The size the HEIF, the AVIF or the JPEG XL in `file` declares, upright as it turns itself,
 /// `None` for any other file.
 pub(crate) fn turned(file: &mut (impl Read + Seek)) -> Option<(u32, u32)> {
-    dimensions::heif(file)
+    dimensions::heif(file).or_else(|| jxl::size(file))
 }
 
 /// Give `exif` the size the header of `file` declares wherever it says none itself, and a HEIF's,
-/// an AVIF's always, which the file turns upright and not its EXIF (ISO/IEC
-/// 23008-12).
+/// an AVIF's and a JPEG XL's always, which the file turns upright and not its EXIF (ISO/IEC
+/// 23008-12 and 18181-2).
 fn size(exif: &mut Exif, file: &mut (impl Read + Seek)) {
     if let Some((width, height)) = turned(file) {
         (exif.width, exif.height, exif.orientation) = (width, height, 1);
@@ -231,6 +233,9 @@ fn directories(file: &mut (impl Read + Seek)) -> Option<Vec<u8>> {
 fn parse(file: &mut (impl BufRead + Seek)) -> Result<::exif::Exif, ::exif::Error> {
     if let Some(exif) = parse_tiff(file) {
         return Ok(exif);
+    }
+    if let Some(tiff) = jxl::exif(file) {
+        return in_part(reader().read_raw(tiff));
     }
     file.rewind()?;
     in_part(reader().read_from_container(file))

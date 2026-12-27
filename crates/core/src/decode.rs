@@ -1,7 +1,7 @@
 //! A photo's pixels in linear light, the input of the editing pipeline.
 //!
 //! `image` decodes the rendered formats and hands out the ICC profile and EXIF it finds, as
-//! [`heif`] does of a HEIF and an AVIF. The pixels are turned upright by
+//! [`heif`] does of a HEIF and an AVIF and [`jxl`] of a JPEG XL. The pixels are turned upright by
 //! the EXIF orientation, and [`crate::color`] converts them into linear Rec.2020.
 
 use std::ffi::OsStr;
@@ -15,7 +15,7 @@ use image::metadata::Orientation;
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgba32FImage};
 
 use crate::photo::Kind;
-use crate::{Error, Result, color, heif, raw};
+use crate::{Error, Result, color, heif, jxl, raw};
 
 /// Linear Rec.2020 RGBA in f32, four values a pixel, row by row from the top left.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -122,10 +122,8 @@ pub fn decode_scaled(path: &Path, max_edge: u32) -> Result<Decoded> {
 /// HEVC but for a few, so without that decoder it counts as none.
 pub fn decodes(path: &Path) -> bool {
     let heif = |ext: &OsStr| (["heic", "heif", "hif"].iter()).any(|e| ext.eq_ignore_ascii_case(e));
-    let jxl = |ext: &OsStr| ext.eq_ignore_ascii_case("jxl");
     match Kind::of(path) {
         Some(Kind::Raw) => true,
-        Some(Kind::Image) if path.extension().is_some_and(jxl) => false,
         Some(Kind::Image) => cfg!(feature = "hevc") || !path.extension().is_some_and(heif),
         _ => false,
     }
@@ -158,7 +156,7 @@ pub(crate) fn read(path: &Path) -> Result<Source> {
 }
 
 /// [`read`] on at most `threads` threads, or as many as it finds where that is 0, which only the
-/// decoder of HEIF and AVIF works on more than one of.
+/// decoders of HEIF, AVIF and JPEG XL work on more than one of.
 pub(crate) fn read_on(path: &Path, threads: usize) -> Result<Source> {
     let opened = |e| Error::io(path.display(), e);
     let mut head = Vec::new();
@@ -166,6 +164,9 @@ pub(crate) fn read_on(path: &Path, threads: usize) -> Result<Source> {
     file.take(12).read_to_end(&mut head).map_err(opened)?;
     if decodes(path) && heif::is(&head) {
         return heif::read(path, threads);
+    }
+    if decodes(path) && jxl::is(&head) {
+        return jxl::read(path, threads);
     }
     let mut reader = ImageReader::open(path)
         .map_err(opened)?
@@ -486,7 +487,7 @@ mod tests {
             ("a.heic", cfg!(feature = "hevc")),
             ("a.HIF", cfg!(feature = "hevc")),
             ("a.avif", true),
-            ("a.jxl", false),
+            ("a.jxl", true),
             ("a.CR3", true),
             ("a.mp4", false),
         ] {

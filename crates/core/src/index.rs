@@ -37,8 +37,8 @@ pub use vectors::{Vector, content_path_in, put_hash, put_vector};
 /// preview, 11 reads when an MKV, a WebM and an AVI were filmed, names a RAW's camera as its file
 /// does and reads the size of a HEIF, an AVIF and a RAW, 12 keeps when a photo counts as taken and
 /// reads the size a HEIF or an AVIF is cropped to, 13 reads what a CRW's records say and the size of
-/// a RAW whose photosites are not square, and 14 came with the decoding of HEIF and AVIF,
-/// which the analysis pass had left unmeasured.
+/// a RAW whose photosites are not square, and 14 came with the decoding of HEIF, AVIF and JPEG XL,
+/// which the analysis pass had left unmeasured, and reads a JPEG XL's size and EXIF.
 const SCHEMA_VERSION: i64 = 14;
 
 const SCHEMA: &str = r#"

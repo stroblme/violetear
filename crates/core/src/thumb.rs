@@ -455,12 +455,13 @@ fn developed(path: &Path, edge: u32) -> Result<Picture> {
 /// but the smallest.
 const PEAK: u64 = 18;
 
-/// The memory a HEIF or an AVIF takes at its peak for each of its pixels, the most measured, where [`WHOLE`] has a JPEG's three bytes.
+/// The memory a HEIF, an AVIF or a JPEG XL takes at its peak for each of its pixels, the most
+/// measured of the three, where [`WHOLE`] has a JPEG's three bytes.
 const PIXEL: u64 = 13;
 
 /// Run `develop`, which takes `bytes` of memory, once those running leave it room in a quarter
 /// of the memory available, or alone where none leaves that much, so a grid of RAWs that hold no
-/// picture or of large HEIFs never holds more of them at once than the machine takes.
+/// picture or of large JPEG XLs never holds more of them at once than the machine takes.
 ///
 /// It runs on a thread of its own, as a thumbnail thread waiting for its rows would take up
 /// another photo meanwhile (`capped`), whose wait here would then keep the first from ending.

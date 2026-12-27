@@ -56,6 +56,12 @@ zune-core = "0.5"
 heifer = { version = "=1.11.0", default-features = false, features = ["avif"] }
 heifer-isobmff = "=1.11.0"
 heifer-hevc-dec = { version = "=1.11.0", optional = true }
+# JPEG XL (`jxl`), the libjxl project's own decoder in Rust, which Chrome and Firefox ship. Pinned as
+# its interface still changes. Its packed EXIF and XMP are unpacked here, with a limit it has not.
+jxl = "=0.8.0"
+brotli-decompressor = "5"
+# The bytes of the samples `jxl` writes into.
+bytemuck = "1"
 # Colour conversion, exact in f32 with `extended_range` (`color`). 0.8 shares the copy `image` pulls in.
 moxcms = { version = "0.8", features = ["extended_range"] }
 # Previews and thumbnails shrunk on several threads, straight from a `DynamicImage`.
@@ -98,8 +104,9 @@ tokenizers = { version = "1", default-features = false, features = ["bpe"], opti
 anyhow = "1"
 # The generator's EXIF, written into the JPEGs it encoded.
 little_exif = "0.6"
-# The HEIFs and the AVIFs the tests write, which no build ships.
+# The HEIFs, the AVIFs and the JPEG XLs the tests write, which no build ships.
 heifer = { version = "=1.11.0", default-features = false, features = ["avif-encoder"] }
+jixel = { version = "=0.6.0", default-features = false, features = ["avx", "sse"] }
 
 # Repo tooling, not a library target (see the example's own docs).
 [[example]]
