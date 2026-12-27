@@ -27,7 +27,7 @@ use crate::quality::{Suspect, Thresholds};
 use crate::query::{Query, Term};
 use crate::similar::{self, Alike};
 use crate::stack::Stack;
-use crate::walk::{self, Walked};
+use crate::walk::{self, Stat, Walked};
 use crate::watch::{News, Watcher};
 use crate::{Error, Result, paths, sidecar};
 #[cfg(feature = "content")]
@@ -141,6 +141,8 @@ enum Msg {
     Rescan,
     /// Take up content search or let go of it, as asked for by [`Library::set_content`].
     Content(Option<Content>),
+    /// The library wrote this photo's sidecars and row itself, so the news of it is none.
+    Wrote(String, Stat),
 }
 
 pub struct Library {
@@ -288,7 +290,8 @@ impl Library {
                     let (news, asked_for) = match msg {
                         Msg::News(news) => (news, false),
                         Msg::Rescan => (News::Rescan, true),
-                        Msg::Content(_) => continue,
+                        // No other process shares its index.
+                        Msg::Content(_) | Msg::Wrote(..) => continue,
                         Msg::Stop => break,
                     };
                     match take_loose(&shared, &root, news, &mut links) {
@@ -470,7 +473,18 @@ impl Library {
             return Err(Error::NotFound(rel.to_string()));
         }
         sidecar::write(&path, meta)?;
-        self.index().set_meta(rel, meta, walk::xmp_stamp(&path))
+        self.put_meta(rel, meta, &path)
+    }
+
+    /// Bring the row of the photo at `rel` up to the sidecars just written beside `path`.
+    fn put_meta(&self, rel: &str, meta: &Meta, path: &Path) -> Result<()> {
+        let mut index = self.index();
+        index.set_meta(rel, meta, walk::xmp_stamp(path))?;
+        if let Some(stat) = index.stat(rel)? {
+            // Nobody hears it in a library opened for one command.
+            let _ = self.inbox.send(Msg::Wrote(rel.to_string(), stat));
+        }
+        Ok(())
     }
 
     /// [`set_meta`](Self::set_meta) of what an edit changed, the fields that differ between
@@ -484,7 +498,7 @@ impl Library {
             return Err(Error::NotFound(rel.to_string()));
         }
         let meta = sidecar::change(&path, before, after)?;
-        self.index().set_meta(rel, &meta, walk::xmp_stamp(&path))?;
+        self.put_meta(rel, &meta, &path)?;
         Ok(meta)
     }
 
@@ -700,6 +714,7 @@ fn work(
         model: None,
         pass: None,
         links: HashSet::new(),
+        known: HashMap::new(),
     };
     put_back(root, events);
     let (unnamed, journals) = worker.walk("")?;
@@ -764,6 +779,10 @@ fn work(
                 taken
             }
             Msg::Content(content) => worker.set_content(content),
+            Msg::Wrote(rel, stat) => {
+                worker.known.insert(rel, stat);
+                continue;
+            }
         };
         unanalysed = true;
         match done {
@@ -800,6 +819,9 @@ struct Worker<'a> {
     pass: Option<Pass>,
     /// The library's file links, shown or not, as the last walk of all of it found them.
     links: HashSet<String>,
+    /// The stat of each photo's row as the window last heard of it by the watcher's news or wrote it
+    /// itself.
+    known: HashMap<String, Stat>,
 }
 
 impl Worker<'_> {
@@ -894,7 +916,18 @@ impl Worker<'_> {
             }
             return self.walk("").map(drop);
         }
-        let walked = walk::sync(&mut self.index, self.root, &photos, self.stop)?;
+        let mut walked = walk::sync(&mut self.index, self.root, &photos, self.stop)?;
+        // A row may be up to date already, brought there by another process that shares the index, as
+        // `colibri-cli` does, of which the window hears here alone.
+        let told: HashSet<String> = walked.changed.iter().cloned().collect();
+        for photo in photos {
+            if let Some(stat) = self.index.stat(&photo)?
+                && self.known.insert(photo.clone(), stat) != Some(stat)
+                && !told.contains(&photo)
+            {
+                walked.changed.push(photo);
+            }
+        }
         report(self.events, walked);
         Ok(())
     }
@@ -1395,6 +1428,30 @@ mod tests {
             heard.ends_with(&[Event::Walking(true), Event::Walking(false), Event::Walked]),
             "{heard:?}"
         );
+    }
+
+    /// A write of another process, as `colibri-cli` makes one, brings the row they share up to date
+    /// itself, so only the watcher's news tells the window, while a write of its own stays silent.
+    #[test]
+    fn the_window_hears_of_another_process_write_and_not_of_its_own() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
+        until(&events, &Event::Walked);
+        let other = Library::open_once_at(root.path(), cache.path()).unwrap();
+        let (first, second) = ("2025/2025-08 Alps/IMG_0101.JPG", "Scans/z.jpg");
+        fs::write(root.path().join(second), "x").unwrap();
+        until(&events, &Event::Changed(second.to_string()));
+        let rated = |stars| Meta {
+            rating: Some(stars),
+            ..Meta::default()
+        };
+        library.set_meta(first, &rated(3)).unwrap();
+        other.set_meta(second, &rated(4)).unwrap();
+        let heard = until(&events, &Event::Changed(second.to_string()));
+        assert!(!heard.contains(&Event::Changed(first.to_string())));
+        other.set_meta(first, &rated(5)).unwrap();
+        until(&events, &Event::Changed(first.to_string()));
     }
 
     #[test]

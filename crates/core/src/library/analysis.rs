@@ -330,6 +330,7 @@ mod tests {
             model: None,
             pass: None,
             links: Default::default(),
+            known: Default::default(),
         }
     }
 
