@@ -156,15 +156,23 @@ requirements:
 	if test $$missing = 0; then echo "All requirements met."; \
 	else echo "make install-requirements installs all but Rust on openSUSE, Fedora, Debian, Ubuntu and Arch."; exit 1; fi
 
-# What `requirements` checks for, as each distribution packages it, plus git. The one list README.md
-# and CI rely on. Rust comes from rustup, as a distribution's may be older than RUST_MIN.
+# What `requirements` checks for, as each distribution packages it, plus git and curl. The one list
+# README.md, install.sh and CI rely on. Rust comes from rustup, as a distribution's may be older
+# than RUST_MIN.
 PKGS_suse   := gcc make pkgconf-pkg-config gtk4-devel libadwaita-devel libshumate-devel libsoup-devel \
-               vte-devel git-core openssh-clients
+               vte-devel git-core openssh-clients curl
 PKGS_fedora := gcc make pkgconf-pkg-config gtk4-devel libadwaita-devel libshumate-devel libsoup3-devel \
-               vte291-gtk4-devel git openssh-clients
+               vte291-gtk4-devel git openssh-clients curl
 PKGS_debian := build-essential pkgconf libgtk-4-dev libadwaita-1-dev libshumate-dev libsoup-3.0-dev \
-               libvte-2.91-gtk4-dev git openssh-client
-PKGS_arch   := base-devel gtk4 libadwaita libshumate libsoup3 vte4 git openssh
+               libvte-2.91-gtk4-dev git openssh-client curl
+PKGS_arch   := base-devel gtk4 libadwaita libshumate libsoup3 vte4 git openssh curl
+# What the headless checks run beside the app: Xvfb and the private bus, libXtst for xtest.py's keys
+# and pointer, psmisc for the fuser that ends a held shell and poppler for the pages a print wrote.
+# Debian's list also has what native-package.sh takes its pictures and makes its clip with. The
+# video drill skips itself on Fedora, which has no H.264 encoder.
+CHECKS_fedora := python3 xorg-x11-server-Xvfb dbus-daemon libXtst psmisc poppler-utils dejavu-sans-fonts
+CHECKS_debian := python3 xvfb dbus libxtst6 psmisc poppler-utils fonts-dejavu-core imagemagick \
+                 gstreamer1.0-tools gstreamer1.0-plugins-good gstreamer1.0-plugins-ugly
 # Root (a CI container) installs directly; anyone else through sudo.
 SUDO := $(if $(filter 0,$(shell id -u)),,sudo)
 
@@ -176,6 +184,14 @@ install-requirements:
 	*" debian "* | *" ubuntu "*) $(SUDO) apt-get update && $(SUDO) apt-get install -y $(PKGS_debian) ;; \
 	*" arch "*) $(SUDO) pacman -S --needed --noconfirm $(PKGS_arch) ;; \
 	*) echo "No package list for $$ID: make requirements names what is missing."; exit 1 ;; \
+	esac
+
+## install-check-requirements: install what make check and native-package.sh run beside the app (Fedora, Debian, Ubuntu)
+install-check-requirements:
+	@. /etc/os-release; case " $$ID $$ID_LIKE " in \
+	*" fedora "*) $(SUDO) dnf install -y $(CHECKS_fedora) ;; \
+	*" debian "* | *" ubuntu "*) $(SUDO) apt-get update && $(SUDO) apt-get install -y $(CHECKS_debian) ;; \
+	*) echo "No package list for $$ID, but Fedora's is $(CHECKS_fedora)"; exit 1 ;; \
 	esac
 
 # An installed binary's symbols, in a file named by its build id under $(LIBDIR)/debug, where gdb
@@ -349,6 +365,25 @@ clippy:
 
 ## check: the pre-flight gate
 check: fmt-check clippy test drills
+
+# The same gate in the two halves CI runs side by side. Without --no-fail-fast the first failing
+# test binary would hide every one after it.
+## check-core: the gate without the desktop app, which needs no GTK
+check-core: fmt-check $(LIBRARY)/.gen-library
+	$(CARGO) clippy --workspace --exclude colibri --all-targets --locked -- -D warnings
+	$(CARGO) clippy -p colibri-core --all-targets --locked --no-default-features -- -D warnings
+	COLIBRI_TEST_LIBRARY=$(abspath $(LIBRARY)) $(CARGO) test --workspace --exclude colibri --locked --no-fail-fast
+
+## check-gtk: the gate of the desktop app alone, with its drills
+check-gtk:
+	$(CARGO) clippy -p colibri --all-targets --locked -- -D warnings
+	$(CARGO) clippy -p colibri --all-targets --locked --features bench -- -D warnings
+	$(CARGO) test -p colibri --locked --no-fail-fast
+	$(MAKE) drills
+
+## doc: build and open the API documentation
+doc:
+	$(CARGO) doc --workspace --no-deps --open
 
 ## validate: check the desktop file and the AppStream metainfo
 validate:

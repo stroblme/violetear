@@ -4,12 +4,22 @@ on:
   push:
     branches: ['**']
   pull_request:
+  # The Release workflow runs these first.
+  workflow_call:
 
 permissions:
   contents: read
 
+# A newer push of a branch ends the run of the one before it.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   CARGO_TERM_COLOR: always
+  # The disk of a runner has room for 14 GB, which the Android job fills with full debug info, and
+  # a backtrace names its functions without it.
+  CARGO_PROFILE_DEV_DEBUG: 0
 
 jobs:
   core:
@@ -21,42 +31,34 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
-      # `--all` covers apps/gtk as well: rustfmt only parses the sources, so the missing GTK dev
-      # headers on this runner do not matter.
-      - run: cargo fmt --all --check
-      # apps/gtk links GTK, libadwaita, libshumate and VTE at versions ubuntu-latest does not carry,
-      # so the gtk job below lints and tests it instead.
-      - run: cargo clippy --workspace --exclude colibri --all-targets --locked -- -D warnings
-      # The tests on a generated library skip themselves without one.
-      - run: make library PROFILE=debug
-      # Without --no-fail-fast the first failing test binary hides every crate after it.
-      - run: COLIBRI_TEST_LIBRARY=$PWD/testlibrary cargo test --workspace --exclude colibri --locked --no-fail-fast
+        with:
+          cache-on-failure: true
+      # In debug, as the tests build most of what the library's generator needs that way.
+      - run: make check-core PROFILE=debug
 
   gtk:
     name: desktop app
     runs-on: ubuntu-latest
-    # Fedora packages the whole current GNOME stack, which Ubuntu 24.04 is too old for.
     container: fedora:44
+    env:
+      # The drills run a release build, whose link-time optimisation took a sixth of its time.
+      CARGO_PROFILE_RELEASE_LTO: off
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: 16
     steps:
-      # Before checkout: the base image has no git, so actions/checkout would fall back to the API.
-      # The rest is for the drills: Xvfb and the private bus they run on, libXtst for xtest.py's
-      # keys and pointer, psmisc for the fuser that ends a held shell and poppler-utils for the
-      # pages a print wrote. The video drill skips itself, as Fedora has no H.264 encoder.
-      - run: dnf install -y git make python3 xorg-x11-server-Xvfb dbus-daemon libXtst psmisc poppler-utils dejavu-sans-fonts
+      # Before checkout, as the base image has no git and actions/checkout would fall back to the
+      # API. Again after a while where it fails, as Fedora's mirrors can be out of step for some
+      # minutes, and all of what follows comes from the metadata this leaves in dnf's cache.
+      - run: for wait in 60 120 240 0; do dnf install -y git make && exit; sleep $wait; done; exit 1
       - uses: actions/checkout@v7
-      # The build requirements, from the Makefile's one list; as root, without sudo.
-      - run: make install-requirements
+      - run: make install-requirements install-check-requirements
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
       - run: make requirements
       - uses: Swatinem/rust-cache@v2
-      # Twice: as it ships, and with the `COLIBRI_BENCH_*` drills compiled in.
-      - run: cargo clippy -p colibri --all-targets --locked -- -D warnings
-      - run: cargo clippy -p colibri --all-targets --locked --features bench -- -D warnings
-      - run: cargo test -p colibri --locked
-      # Builds the app with its drills and colibri-cli, generates the library and runs every drill.
-      - run: make drills
+        with:
+          cache-on-failure: true
+      - run: make check-gtk
 
   android:
     name: android app
@@ -64,7 +66,5 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: ./.github/actions/android
-      # fmt, clippy and the ffi tests on the host, then both cross builds and the 16 KB check.
-      - run: make android-check
-      - run: make apk
-      - run: make android-test
+      # The FFI crate's host tests are in check-core.
+      - run: make android-cross apk android-test PROFILE=debug
