@@ -541,15 +541,12 @@ async fn in_place(window: &Rc<Window>, large: &str, shot: &Path) {
     soon(|| item.thumbnail()).await;
     let viewer = loupe.viewer();
     let size = (win.width(), win.height());
-    // The photo decodes once its stand-in has followed the view, however late a busy machine lays
-    // that out.
+    // A stand-in follows the view before its photo lands, however late a busy machine lays it out.
     let shrink = async || {
-        soon(|| viewer.standing().map(drop)).await;
-        super::tree::next_frame(window).await;
+        soon(|| stands(viewer)).await;
         let stood = viewer.placed();
         win.set_default_size(size.0 - 200, size.1 - 150);
         soon(|| (viewer.placed() != stood).then_some(())).await;
-        hold(400);
     };
     hold(10_000);
     loupe.show(&item);
@@ -570,9 +567,11 @@ async fn in_place(window: &Rc<Window>, large: &str, shot: &Path) {
         fail("loading", "the grid holds no run of four images");
     };
     window.grid_with(Some(&four[0]));
+    hold(10_000);
     crate::compare::open(window);
     let (w, h) = lands_in_place(&compare.viewers()).await;
     compare.set_zoom(Some(2.0));
+    hold(10_000);
     // To the one after the one decoded ahead.
     for _ in 0..2 {
         compare.press(gtk::gdk::Key::Right, gtk::gdk::ModifierType::empty());
@@ -631,6 +630,7 @@ async fn filed(window: &Rc<Window>, large: &str, shot: &Path) {
         soon(|| item.thumbnail()).await;
         item.forget_thumbnail();
         loupe.decodes().clear();
+        hold(10_000);
         let start = Instant::now();
         loupe.show(&item);
         window.bring_child(&loupe.page);
@@ -655,9 +655,19 @@ async fn filed(window: &Rc<Window>, large: &str, shot: &Path) {
     }
 }
 
-/// Wait until the photo of each of `viewers` has landed, exiting 1 unless each is drawn where its
-/// stand-in was last, to half a pixel. Answers the size the last one is drawn at.
+/// Whether `viewer` has a stand-in laid out.
+fn stands(viewer: &crate::viewer::Viewer) -> Option<()> {
+    let [_, (width, _)] = viewer.standing().and_then(|_| viewer.placed())?;
+    (width > 0.0).then_some(())
+}
+
+/// Let the photo of each of `viewers`, whose decode is held back, land once its stand-in is laid
+/// out, exiting 1 unless each is drawn where its stand-in was last, to half a pixel. Answers the
+/// size the last one is drawn at.
 async fn lands_in_place(viewers: &[&crate::viewer::Viewer]) -> (f64, f64) {
+    soon(|| viewers.iter().try_for_each(|v| stands(v))).await;
+    caught_up().await;
+    hold(400);
     let stood = std::cell::RefCell::new(vec![None; viewers.len()]);
     soon(|| {
         for (viewer, stood) in viewers.iter().zip(stood.borrow_mut().iter_mut()) {
