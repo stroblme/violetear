@@ -15,9 +15,13 @@ set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # Under /tmp whatever the caller's TMPDIR is, because a unix socket path is at most 108 bytes.
 dir=$(mktemp -d /tmp/colibri-headless-XXXXXX)
-# What the command exits with stays the answer, as a server it started may still write a thumbnail
-# there while the folder goes, which then takes a second try.
-trap 'rm -rf "$dir" 2>/dev/null || { sleep 1; rm -rf "$dir"; } || :' EXIT
+# The folder goes once every process of the launch has ended, or after ten seconds, as a server still
+# making the thumbnails it was asked for would make it anew. Each inherits a lock on it through
+# descriptor 9. What the command exits with stays the answer, and a signal removes the folder too.
+exec 9<"$dir"
+flock -s 9
+trap 'exec 9<&-; flock -w 10 "$dir" true || :; rm -rf "$dir" || :' EXIT
+trap 'exit 143' HUP INT TERM
 mkdir -p "$dir/tmp" "$dir/library" "$dir/config/glib-2.0/settings"
 # The accent colour, which a distribution may change (Ubuntu: orange), so a screenshot looks the
 # same everywhere. libadwaita reads it from GSettings only with ADW_DISABLE_PORTAL. gvfs's volume
