@@ -19,9 +19,11 @@ const NOTCHES: usize = 5;
 /// How far the point under the pointer may move in a step, in pixels, for rounding to whole ones.
 const SLACK: f64 = 2.0;
 
-/// Run `build-aux/xtest.py` on this display, back once its last step is done and the app has
-/// handled the input, however far behind a busy machine leaves it.
+/// Run `build-aux/xtest.py` on this display once the app has caught up, as GTK runs no key binding
+/// on a widget it has not shown yet, back once its last step is done and the app has caught up
+/// with that too.
 pub(super) async fn xtest(steps: &str) {
+    caught_up().await;
     let script = concat!(env!("CARGO_MANIFEST_DIR"), "/../../build-aux/xtest.py");
     let display = std::env::var("DISPLAY").unwrap_or_default();
     let argv = ["python3", script, &display, steps].map(std::ffi::OsStr::new);
@@ -33,6 +35,12 @@ pub(super) async fn xtest(steps: &str) {
         eprintln!("bench failed: xtest.py {steps:?}: {e}");
         std::process::exit(1);
     }
+    caught_up().await;
+}
+
+/// Wait until the app has handled the input sent to it and drawn what it was told to, however far
+/// behind a busy machine leaves it.
+async fn caught_up() {
     if let Some(display) = gtk::gdk::Display::default() {
         display.sync();
     }
