@@ -8,9 +8,9 @@
 //! such a marker stands on the antimeridian and its own layout draws its child the rest of the
 //! way ([`stand`]).
 
-use super::cluster::{self, Cluster};
 use crate::item::Item;
 use crate::window::Window;
+use colibri_core::cluster::{self, Cluster};
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};

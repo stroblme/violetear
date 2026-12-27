@@ -302,7 +302,7 @@ icons:
 # The versions the committed tiles were made with, so a run changes them only where the data did.
 world:
 	uv run --no-project --with shapely==2.2.0 --with pyshp==3.2.0 --with mapbox-vector-tile==2.3.0 \
-		python3 -I build-aux/world-tiles.py apps/gtk/src/map/world.tiles
+		python3 -I build-aux/world-tiles.py crates/core/src/world.tiles
 
 ## run: build and run the desktop app
 run: gtk

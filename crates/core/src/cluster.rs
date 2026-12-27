@@ -10,6 +10,12 @@ use std::f64::consts::PI;
 
 /// The world's width in pixels at zoom 0, one tile.
 pub const TILE: f64 = 256.0;
+/// The grid square that gathers a cluster, a little larger than a marker so two seldom overlap.
+pub const CELL: f64 = 64.0;
+/// The closest zoom a fit or Show on Map goes to, a city across, where the bundled world still
+/// draws a coast or a name (user decision 2026-12-15). The map itself goes on to 18, so photos close
+/// together still part.
+pub const CLOSE: f64 = 12.0;
 /// The farthest latitude Web Mercator draws, where the world is square.
 const MAX_LATITUDE: f64 = 85.051_128_78;
 

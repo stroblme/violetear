@@ -5,11 +5,11 @@
 //! A click on a photo's marker selects it in the grid and a double-click opens the loupe on it,
 //! as Space and Enter do on the one that has the keyboard, while a cluster of several fans its
 //! photos out around its point (`fan.rs`). The clusters are worked out
-//! once for each whole zoom level (`cluster.rs`), and only those on screen or within half a screen
-//! of it get a marker (`pin.rs`), so a large library costs a few dozen widgets. A marker steps
-//! off the cities' names it would cover (`names.rs`), and the world comes from `tiles.rs`.
+//! once for each whole zoom level (`colibri_core::cluster`), and only those on screen or within
+//! half a screen of it get a marker (`pin.rs`), so a large library costs a few dozen widgets. A
+//! marker steps off the cities' names it would cover (`names.rs`), and the world comes from
+//! `tiles.rs`.
 
-mod cluster;
 mod fan;
 mod names;
 mod pin;
@@ -17,7 +17,7 @@ mod tiles;
 #[cfg(feature = "bench")]
 pub(crate) use tiles::ASKED;
 
-pub use cluster::{across, fit, world};
+pub use colibri_core::cluster::{CLOSE, across, fit, world};
 pub use pin::{css, stand};
 
 use crate::content;
@@ -28,6 +28,7 @@ use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
 use colibri_core::Query;
+use colibri_core::cluster::{self, CELL};
 use gtk::{gdk, glib};
 use pin::{PIN, Pin};
 use shumate::prelude::*;
@@ -36,12 +37,6 @@ use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
 
-/// The grid square that gathers a cluster, a little larger than a marker so two seldom overlap.
-const CELL: f64 = 64.0;
-/// The closest zoom a fit or Show on Map goes to, a city across, where the bundled world still
-/// draws a coast or a name (user decision 2026-12-15). The map itself goes on to libshumate's 18,
-/// so photos close together still part.
-pub const CLOSE: f64 = 12.0;
 /// The thumbnail each marker asks for, the spec's normal size, sharp at twice a marker's edge.
 const THUMB: u32 = 128;
 /// How long a step of `+` or `-` takes, libshumate's own zoom animation.

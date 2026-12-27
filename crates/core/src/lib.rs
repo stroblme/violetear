@@ -1,5 +1,6 @@
 //! colibri's core: the library, its photos and their metadata, with no UI types.
 
+pub mod cluster;
 pub mod color;
 pub mod config;
 #[cfg(feature = "content")]
@@ -35,6 +36,7 @@ pub mod trash;
 pub mod video;
 mod walk;
 mod watch;
+pub mod world;
 
 pub use error::{Error, Result};
 pub use library::{Coming, Event, Library};

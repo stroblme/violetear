@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make the map's bundled world, apps/gtk/src/map/world.tiles, from Natural Earth (public domain).
+"""Make the map's bundled world, crates/core/src/world.tiles, from Natural Earth (public domain).
 
 Usage: build-aux/world-tiles.py <out-file>, run by `make world`, which supplies shapely, pyshp and
 mapbox-vector-tile through uv.

@@ -4,8 +4,8 @@
 //! a large cluster compact, where rings would grow wide.
 
 use super::Map;
-use super::cluster::{self, Cluster};
 use super::pin::{PIN, Pin};
+use colibri_core::cluster::{self, Cluster};
 use gtk::gdk;
 use gtk::prelude::*;
 use shumate::prelude::*;
