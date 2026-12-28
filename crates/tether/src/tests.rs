@@ -177,6 +177,7 @@ fn a_full_landing_leaves_shots_in_the_camera_until_there_is_room() {
     let say = |news| lock(&told).push(news);
     let refused = |news: &News| matches!(news, News::Note(why) if why.starts_with("Cannot shoot"));
     let full = |news: &News| matches!(news, News::Waiting(now) if now.full);
+    let landed = |news: &&News| matches!(news, News::Landed(_));
     std::thread::scope(|s| {
         let link = Box::new(fake.clone());
         let (landing_of, say_of, slot_of) = (&landing, &say, &slot);
@@ -190,7 +191,8 @@ fn a_full_landing_leaves_shots_in_the_camera_until_there_is_room() {
         std::thread::sleep(Duration::from_millis(1500));
         assert_eq!(lock(&landing).waiting(), 1);
         lock(&landing).move_to(tmp.path().to_path_buf(), &say);
-        until("landed", || names(tmp.path()).len() == 2);
+        // Not by the folder's names, as a file still being written has one too.
+        until("landed", || lock(&told).iter().filter(landed).count() == 2);
         std::fs::remove_dir_all(tmp.path()).unwrap();
         fake.press();
         until("full", || lock(&landing).waiting() == 1);
