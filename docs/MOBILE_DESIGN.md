@@ -13,7 +13,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 1. **One thing at a time.** A screen shows one photo or one list, and there are no tabs, since photos are stepped through and not kept open (user decision 2026-12-23).
 2. **Flat pages.** Rows go without cards, elevation or tonal containers, and `ui/Theme.kt` maps Material's containers to the page.
 3. **Typographic hierarchy.** Size and weight give emphasis, and the system accent marks what can be tapped.
-4. **Near the thumb.** Controls sit at the foot of the screen where they can, and whatever a phone does not need stays on the desktop.
+4. **Near the thumb.** Controls sit at the foot of the screen where they can, except Browse and Map, and whatever a phone does not need stays on the desktop.
 5. **The same files.** A library is a folder, ratings, flags and labels go into the desktop's XMP sidecars and edits stay in memory until they are saved, so nothing writes into a photo for metadata, all as on the desktop.
 
 ## Screens
@@ -22,6 +22,9 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 - A centred column holds the name, the permission while it is missing, one button and the libraries used before as plain rows.
   Each row has a folder before the library's name and its path below it, last used first and ten at most, as the desktop keeps its recent list.
+- A swipe sideways takes a library off the list at once, as in accent, and the `Snackbar` offers Undo, which puts it back in its old place (user request 2026-12-28).
+  Its photos and its sidecars stay as they are, and a start opens the one used before it.
+  A screen reader has the same as an action of the row.
 - Choose folder opens the system's folder picker, and the library opens by the real path the picked folder's document id spells out, on shared storage or a removable volume.
   A folder of Downloads opens by the path its `raw:` id spells out, and one whose provider names no path is refused with a line asking for it from this phone's own storage.
   The button stays disabled while access to all files is missing, since nothing could be read without it.
@@ -32,7 +35,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 ### Library
 
-- The photos show as square tiles cropped to fill, three in a row and 2 dp apart from edge to edge, under their capture days in the muted caption, newest first.
+- The photos show as square tiles cropped to fill, three in a row and 2 dp apart from each other and from the edges of the screen (user request 2026-12-28), under their capture days in the muted caption, newest first.
   Their corners are rounded by 8 dp, the smallest step of the theme's scale, in the card's grid too, and a selected one rounds both the accent and the photo on it (user decision 2026-12-25).
   The accent is 6 dp wide around the photo, in the card's grid too (user request 2026-12-27).
   Photos without a capture time come last under "No capture date".
@@ -55,8 +58,8 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ### Libraries and settings
 
 - The library's name carries a small chevron and opens a panel from the foot of the screen, since nothing else on the grid said that there are other libraries or settings (user request 2026-12-23).
-- The panel lists the libraries used before in the Libraries screen's own rows, the open one marked, over "Choose folder", Camera and Settings (user request 2026-12-25).
-  While the camera is connected its row says so, or which photo a fetch is at.
+- The panel lists the libraries used before in the Libraries screen's own rows, the open one marked, over "Choose folder", Remote Control and Settings (user requests 2026-12-25 and 2026-12-28).
+  While the camera is connected, the row of Remote Control says so, or which photo a fetch is at.
   A tap on another library switches to it at once, and one whose folder is gone can only be removed there, so the library open stays open.
 - Settings is a plain page with the theme, which follows the system or is always light or dark, and at its foot the way to the licences with the app's version and its own licence.
   Android keeps the theme for the app (`UiModeManager.setApplicationNightMode`) and draws the start's splash in it, so nothing flashes, and the app's preferences keep it for the page to show.
@@ -166,13 +169,13 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 ### Browse
 
-- A pill over the grid hides as the grid goes down, by a finger or the scroller's thumb, and comes back as it goes up, at its top and where it does not scroll (user request 2026-12-24).
-- It opens a panel from the foot of the screen with the folders, the tags and a search in the desktop's query language, no taller than its list so that a short one lies near the thumb.
-- A choice narrows the grid from its top and stands in the bar in place of the library's name, and the button beside it or Back undoes it in one step, back at the place the whole library was left.
+- A magnifier at the top right of the grid opens Browse (user request 2026-12-28), and it leaves the bar while photos are selected.
+- Browse is a panel from the foot of the screen with the folders, the tags and a search in the desktop's query language, no taller than its list so that a short one lies near the thumb.
+- A choice narrows the grid from its top and stands in the bar in place of the library's name, and the ✕ beside it or Back undoes it in one step, back at the place the whole library was left.
 - A folder shows the photos of the folders below it too, as the query does on the desktop.
 - A tag counts a RAW+JPEG pair once, as the grid shows it.
 - While the search field has the focus, searches to tap stand in place of the list, by rating, flag, kind and date and by the eight tags used most, as AvesLibre offers them (user request 2026-12-25).
-  Each is one qualifier of the query language, which narrows the grid under the pill's own words.
+  Each is one qualifier of the query language, which narrows the grid under the chip's own words.
   With words typed already it joins them, and the whole text is the title then, so it can be changed again.
   Back takes the keyboard away and brings the list back.
 - While words are typed and Search by Content is on, "Photos That Show “…”" stands before those searches, and it lists the photos that look closest to the words.
@@ -184,8 +187,8 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 ### Map
 
-- A round button beside the pill opens the desktop's map on a screen of its own (user request 2026-12-27).
-  It hides and comes back with the pill and is there only where a photo of the grid has a place.
+- A button beside Browse's opens the desktop's map on a screen of its own (user requests 2026-12-27 and 2026-12-28).
+  It comes and goes with Browse's and is there only where a photo of the grid has a place.
 - The map shows the photos of the grid that have a place, so a folder, a tag or a search narrows it too, and a RAW+JPEG pair stands where either of its files was taken.
 - It is the world the desktop bundles, in the theme's colours, so it never reaches the network and asks for no permission, and it does not show where the phone is.
 - Photos close together gather into one marker by the desktop's own grid, with the best-rated photo's picture and their number.

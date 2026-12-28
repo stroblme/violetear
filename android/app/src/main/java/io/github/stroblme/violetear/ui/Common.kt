@@ -17,6 +17,7 @@ import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -26,7 +27,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.isImeVisible
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.input.TextFieldLineLimits
 import androidx.compose.foundation.text.input.TextFieldState
@@ -39,7 +39,6 @@ import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -141,10 +140,10 @@ internal fun Panel(onClose: () -> Unit, content: @Composable ColumnScope.(leave:
 /** The gutter every screen keeps at its sides. */
 val Gutter: Dp = 16.dp
 
-/** A screen's name, at the top of it, with what [end] puts beside it, or a button to what [opens] says. */
+/** A screen's name, or a button to what [opens] says, at the top of it, with what [end] puts at its right. */
 @Composable
 fun ScreenBar(title: String, opens: String = "", onOpen: (() -> Unit)? = null, end: @Composable () -> Unit = {}) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), Arrangement.SpaceBetween, Alignment.CenterVertically) {
         Row(
             Modifier.weight(1f, fill = onOpen == null)
                 .clip(MaterialTheme.shapes.small)
@@ -162,7 +161,7 @@ fun ScreenBar(title: String, opens: String = "", onOpen: (() -> Unit)? = null, e
             )
             if (onOpen != null) Icon(painterResource(R.drawable.ic_expand_more), contentDescription = opens, Modifier.padding(start = 4.dp))
         }
-        end()
+        Row(verticalAlignment = Alignment.CenterVertically) { end() }
     }
 }
 
@@ -175,32 +174,6 @@ fun Caption(text: String, modifier: Modifier = Modifier, maxLines: Int = Int.MAX
     overflow = TextOverflow.Ellipsis,
     style = MaterialTheme.typography.labelMedium,
     color = MaterialTheme.colorScheme.onSurfaceVariant,
-)
-
-/** Floating action in the system accent, as the app's other primary actions are (`Button`). */
-@Composable
-fun Pill(label: String, modifier: Modifier = Modifier, onClick: () -> Unit) = Floating(modifier) {
-    Text(
-        label,
-        style = MaterialTheme.typography.labelLarge,
-        modifier = Modifier.clickable(onClick = onClick).padding(horizontal = 32.dp, vertical = 18.dp),
-    )
-}
-
-/** An [icon] as such an action, as high as a [Pill] beside it and round. */
-@Composable
-fun RoundPill(icon: Int, label: String, onClick: () -> Unit) = Floating {
-    Icon(painterResource(icon), label, Modifier.clickable(role = Role.Button, onClick = onClick).size(56.dp).padding(16.dp))
-}
-
-@Composable
-private fun Floating(modifier: Modifier = Modifier, content: @Composable () -> Unit) = Surface(
-    modifier = modifier,
-    shape = MaterialTheme.shapes.extraLarge,
-    color = MaterialTheme.colorScheme.primary,
-    contentColor = MaterialTheme.colorScheme.onPrimary,
-    shadowElevation = 6.dp,
-    content = content,
 )
 
 /** The query field below a panel's list, near the thumb and above the keyboard, [onGo] taking what was typed. */

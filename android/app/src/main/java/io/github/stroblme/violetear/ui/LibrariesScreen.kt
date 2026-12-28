@@ -23,8 +23,14 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarDuration
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.SnackbarResult
+import androidx.compose.material3.SwipeToDismissBox
+import androidx.compose.material3.SwipeToDismissBoxDefaults
+import androidx.compose.material3.SwipeToDismissBoxState
+import androidx.compose.material3.SwipeToDismissBoxValue
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -33,11 +39,15 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -46,6 +56,7 @@ import io.github.stroblme.violetear.R
 import io.github.stroblme.violetear.hasAllFiles
 import java.io.File
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
@@ -58,15 +69,18 @@ fun LibrariesScreen(model: LibraryModel) {
     var granted by remember { mutableStateOf(hasAllFiles()) }
     val pick = folderPicker(model)
 
-    // A folder that could not be opened comes back here, and this is where it says why.
+    // A folder that could not be opened comes back here, and this is where it says why,
+    // at once and not after an Undo on offer.
     val snackbar = remember { SnackbarHostState() }
     val message = model.state.collectAsState().value.message
     message?.let {
         LaunchedEffect(it) {
+            snackbar.currentSnackbarData?.dismiss()
             snackbar.showSnackbar(it)
             model.said(null)
         }
     }
+    val scope = rememberCoroutineScope()
 
     Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { padding ->
         Column(
@@ -97,7 +111,18 @@ fun LibrariesScreen(model: LibraryModel) {
             Button(onClick = pick, enabled = granted) { Text("Choose folder") }
 
             Spacer(Modifier.height(16.dp))
-            Libraries(model, Modifier.weight(1f, fill = false), onOpen = model::open)
+            Libraries(
+                model,
+                Modifier.weight(1f, fill = false),
+                onRemoved = { root, back ->
+                    scope.launch {
+                        snackbar.currentSnackbarData?.dismiss()
+                        val answer = snackbar.showSnackbar("Removed ${File(root).name} from the list", "Undo", duration = SnackbarDuration.Long)
+                        if (answer == SnackbarResult.ActionPerformed) back()
+                    }
+                },
+                onOpen = model::open,
+            )
         }
     }
     // Answered in Settings, another activity, so this screen only learns of it on the way back.
@@ -121,11 +146,28 @@ fun folderPicker(model: LibraryModel, onPicked: () -> Unit = {}, onOpen: (String
 /**
  * The libraries used before, last used first, the one at [now] marked as open. One whose folder is
  * gone shows dimmed until it is removed, as on the desktop. A tap on it says why it does not open,
- * unless a library is open, which stays so.
+ * unless a library is open, which stays so. While none is, a swipe sideways takes any off the list,
+ * and [onRemoved] gets what puts it back.
  */
 @Composable
-fun Libraries(model: LibraryModel, modifier: Modifier = Modifier, now: String? = null, onOpen: (String) -> Unit) {
+fun Libraries(
+    model: LibraryModel,
+    modifier: Modifier = Modifier,
+    now: String? = null,
+    onRemoved: (root: String, back: () -> Unit) -> Unit = { _, _ -> },
+    onOpen: (String) -> Unit,
+) {
     var libraries by remember { mutableStateOf(model.recents.list()) }
+    fun remove(root: String) {
+        val at = libraries.indexOf(root)
+        if (at < 0) return
+        model.recents.drop(root)
+        libraries = model.recents.list()
+        onRemoved(root) {
+            model.recents.putBack(root, at)
+            libraries = model.recents.list()
+        }
+    }
     // Each return looks again, as another app may have moved a folder meanwhile.
     var returns by remember { mutableStateOf(0) }
     LifecycleResumeEffect(Unit) {
@@ -144,34 +186,44 @@ fun Libraries(model: LibraryModel, modifier: Modifier = Modifier, now: String? =
         items(libraries, key = { it }) { root ->
             val missing = root in gone
             val dim = Modifier.alpha(if (missing) DIMMED else 1f)
-            ListItem(
-                headlineContent = { Text(File(root).name, dim) },
-                supportingContent = { Text(root, dim, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) },
-                leadingContent = {
-                    Icon(
-                        painterResource(R.drawable.ic_folder),
-                        contentDescription = "Library",
-                        modifier = dim,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                },
-                trailingContent = when {
-                    missing -> {
-                        {
-                            IconButton(onClick = {
-                                model.recents.drop(root)
-                                libraries = model.recents.list()
-                            }) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Remove") }
+            // Not saved, or Undo would bring a row back as it was swiped away.
+            val threshold = SwipeToDismissBoxDefaults.positionalThreshold
+            val swipe = remember { SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled, threshold) }
+            SwipeToDismissBox(
+                swipe,
+                backgroundContent = {},
+                Modifier.animateItem(fadeInSpec = null, moves(), moves()),
+                gesturesEnabled = now == null,
+                onDismiss = { remove(root) },
+            ) {
+                ListItem(
+                    headlineContent = { Text(File(root).name, dim) },
+                    supportingContent = { Text(root, dim, maxLines = 1, overflow = TextOverflow.MiddleEllipsis) },
+                    leadingContent = {
+                        Icon(
+                            painterResource(R.drawable.ic_folder),
+                            contentDescription = "Library",
+                            modifier = dim,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    trailingContent = when {
+                        missing -> {
+                            {
+                                IconButton(onClick = { remove(root) }) { Icon(painterResource(R.drawable.ic_close), contentDescription = "Remove") }
+                            }
                         }
-                    }
-                    root == now -> {
-                        { Icon(painterResource(R.drawable.ic_check), contentDescription = "Open now", tint = MaterialTheme.colorScheme.primary) }
-                    }
-                    else -> null
-                },
-                colors = flatRow(),
-                modifier = Modifier.animateItem(fadeInSpec = null, moves(), moves()).clickable(enabled = now == null || !missing) { onOpen(root) },
-            )
+                        root == now -> {
+                            { Icon(painterResource(R.drawable.ic_check), contentDescription = "Open now", tint = MaterialTheme.colorScheme.primary) }
+                        }
+                        else -> null
+                    },
+                    colors = flatRow(),
+                    modifier = Modifier.clickable(enabled = now == null || !missing) { onOpen(root) }.semantics {
+                        if (now == null) customActions = listOf(CustomAccessibilityAction("Remove from the list") { remove(root); true })
+                    },
+                )
+            }
         }
     }
 }

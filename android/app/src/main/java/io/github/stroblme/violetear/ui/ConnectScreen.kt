@@ -251,7 +251,7 @@ private fun FindPage(
             if (field && !look.under) look.again()
         }
     }
-    FormPage("Camera", snackbar, onClose, foot = {
+    FormPage("Remote Control", snackbar, onClose, foot = {
         Problem(problem ?: state.why)
         Busy(busy || linking || look.under)
         if (field) {

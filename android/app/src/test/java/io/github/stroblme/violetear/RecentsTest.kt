@@ -10,4 +10,11 @@ class RecentsTest {
         assertEquals(listOf("/b", "/a", "/c"), fronted(listOf("/a", "/b", "/c"), "/b", 10))
         assertEquals(listOf("/new", "/a"), fronted(listOf("/a", "/b"), "/new", 2))
     }
+
+    @Test
+    fun `Undo puts a library back in its old place`() {
+        val list = listOf("/a", "/b", "/c")
+        for ((at, root) in list.withIndex()) assertEquals(list, returned(list - root, root, at))
+        assertEquals(listOf("/a"), returned(emptyList(), "/a", 0))
+    }
 }

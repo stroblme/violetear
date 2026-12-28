@@ -48,7 +48,7 @@ private const val RESTS = 1_200L
 /**
  * The thumb at the right edge of [grid], there while it scrolls and a moment longer. A drag takes
  * it through all [cells] with the day it is at beside it, but for the closest matches. They start at [tops], and
- * [height] of them show above the [foot] the pill takes.
+ * [height] of them show above the [foot] the bars take.
  */
 @Composable
 internal fun BoxScope.Scroller(cells: List<Cell>, grid: LazyGridState, tops: IntArray, height: Int, foot: Int) {

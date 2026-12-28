@@ -3,7 +3,6 @@ package io.github.stroblme.violetear
 import io.github.stroblme.violetear.ffi.Flag
 import io.github.stroblme.violetear.ffi.PhotoRow
 import io.github.stroblme.violetear.ui.Theme
-import io.github.stroblme.violetear.ui.Way
 import io.github.stroblme.violetear.ui.at
 import io.github.stroblme.violetear.ui.day
 import io.github.stroblme.violetear.ui.moved
@@ -74,17 +73,6 @@ class DaysTest {
         val cells = cells(listOf("23", "23", "23", "22", "21")) { it }
         val keys = listOf("a", null, "c", null, "e")
         assertEquals(listOf(listOf("a", "c"), emptyList(), listOf("e")), listOf(0, 4, 6).map { cells.under(it, keys) })
-    }
-
-    @Test
-    fun `the grid goes down until it turns back by more than a finger shakes or reaches its top`() {
-        val way = Way()
-        val said = listOf(5, 30, 25, 400, 385, 383, 390, 370, 0, 10).map { way.to(it, 16); way.down }
-        assertEquals(listOf(false, true, true, true, true, false, false, false, false, false), said)
-        way.to(500, 16)
-        way.from(9_000)
-        way.to(9_000, 16)
-        assertEquals("photos landing above it are no scroll", true, way.down)
     }
 
     @Test

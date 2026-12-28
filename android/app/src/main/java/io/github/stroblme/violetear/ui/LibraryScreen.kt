@@ -2,9 +2,6 @@ package io.github.stroblme.violetear.ui
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -16,7 +13,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsIgnoringVisibility
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsIgnoringVisibility
@@ -104,7 +100,6 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
     val whole = rememberSaveable(state.root, saver = LazyGridState.Saver) { LazyGridState() }
     val part = remember(state.root, state.narrowed) { LazyGridState() }
     val grid = if (state.narrowed == null) whole else part
-    val way = remember(grid) { Way() }
     // What is open is so again after Android ended the app in the background.
     var over by rememberSaveable(state.root) { mutableStateOf(Over()) }
     val grow = remember(state.root) { Grow(over.photo != null) }
@@ -194,9 +189,21 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
                     Ground.Grid -> Box(Modifier.fillMaxSize().below(grow, shown != null)) {
                         // The room of a system's bar a photo hides stays, so the grid does not move as it comes back.
                         Column(Modifier.fillMaxSize().windowInsetsPadding(WindowInsets.statusBarsIgnoringVisibility)) {
+                            val ways = @Composable {
+                                if (!state.opening && selected.isEmpty()) {
+                                    if (places.any) Action(R.drawable.ic_map, "Map") {
+                                        map.show()
+                                        over = over.mapped()
+                                    }
+                                    Action(R.drawable.ic_search, "Browse") { browsing = true }
+                                }
+                            }
                             state.narrowed?.let { narrowed ->
-                                ScreenBar(narrowed.title) { Action(R.drawable.ic_close, "Show the whole library") { model.narrow(null) } }
-                            } ?: ScreenBar(File(state.root.orEmpty()).name, "Libraries and settings", onOpen = { switching = true })
+                                ScreenBar(narrowed.title) {
+                                    Action(R.drawable.ic_close, "Show the whole library") { model.narrow(null) }
+                                    ways()
+                                }
+                            } ?: ScreenBar(File(state.root.orEmpty()).name, "Libraries and settings", onOpen = { switching = true }, ways)
                             // The room is kept when the bar goes, so the grid does not move as a walk ends.
                             Box(Modifier.fillMaxWidth().height(4.dp)) {
                                 if (state.opening || state.walking || state.searching) LinearProgressIndicator(Modifier.fillMaxWidth())
@@ -207,7 +214,6 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
                                 Grid(
                                     state = state,
                                     grid = grid,
-                                    way = way,
                                     grow = grow,
                                     pictures = model.pictures,
                                     selected = selected,
@@ -219,13 +225,7 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
                         val chosen = remember(state.photos, selected) { state.photos.filter { it.rel in selected } }
                         Box(Modifier.align(Alignment.BottomCenter)) {
                             Bars(chosen, { it.isEmpty() }) { chosen ->
-                                when {
-                                    chosen.isNotEmpty() -> SelectionBar(model, chosen, onDone = { selected = emptySet() })
-                                    !state.opening -> BrowsePill(way, state.photos.isEmpty(), places.any, onBrowse = { browsing = true }) {
-                                        map.show()
-                                        over = over.mapped()
-                                    }
-                                }
+                                if (chosen.isNotEmpty()) SelectionBar(model, chosen, onDone = { selected = emptySet() })
                             }
                         }
                     }
@@ -287,21 +287,7 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
     }
 }
 
-/**
- * The way to Browse, and to the map where photos are [placed], which leave the photos the whole screen
- * as the grid goes down (user request 2026-12-24), unless it is [empty].
- */
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun BrowsePill(way: Way, empty: Boolean, placed: Boolean, onBrowse: () -> Unit, onMap: () -> Unit) =
-    AnimatedVisibility(!way.down || empty, enter = slideInVertically { it }, exit = slideOutVertically { it }) {
-        Row(Modifier.windowInsetsPadding(WindowInsets.navigationBarsIgnoringVisibility).padding(bottom = 24.dp), Arrangement.spacedBy(8.dp)) {
-            Pill("Browse", onClick = onBrowse)
-            if (placed) RoundPill(R.drawable.ic_map, "Map", onMap)
-        }
-    }
-
-/** The other libraries and the ways to the camera, which [stands] as it says, and to the settings, behind the open library's name, [root]. */
+/** The other libraries and the ways to the camera's remote control, which [stands] as it says, and to the settings, behind the open library's name, [root]. */
 @Composable
 private fun LibraryPanel(
     model: LibraryModel,
@@ -317,7 +303,7 @@ private fun LibraryPanel(
         Column(Modifier.padding(bottom = 8.dp)) {
             Libraries(model, Modifier.weight(1f, fill = false), now = root) { leave { if (it != root) onOpen(it) } }
             Command(R.drawable.ic_folder, "Choose folder", onClick = pick)
-            Command(R.drawable.ic_camera, "Camera", stands) { leave(onCamera) }
+            Command(R.drawable.ic_camera, "Remote Control", stands) { leave(onCamera) }
             Command(R.drawable.ic_settings, "Settings") { leave(onSettings) }
         }
     }
@@ -332,7 +318,7 @@ private fun Command(icon: Int, name: String, stands: String? = null, onClick: ()
     modifier = Modifier.clickable(onClick = onClick),
 )
 
-/** The room the bars and the pill take at most at the foot of the screen, over the system's own. */
+/** The room the bars take at most at the foot of the screen, over the system's own. */
 val BarRoom = 112.dp
 
 /** What stands where no photo is, a failure's reason and never that there are none, or the way to the switch a search needs. */
@@ -355,7 +341,7 @@ private fun Nothing(state: LibraryState, onSettings: () -> Unit) = Column(Modifi
     if (state.off) TextButton(onSettings) { Text("Settings") }
 }
 
-/** What a selection offers, at the foot of the screen in place of the pill. */
+/** What a selection offers, at the foot of the screen. */
 @Composable
 private fun SelectionBar(model: LibraryModel, chosen: List<PhotoRow>, onDone: () -> Unit) {
     var rating by remember { mutableStateOf(false) }
