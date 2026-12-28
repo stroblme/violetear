@@ -273,9 +273,11 @@ fn a_query_by_content_answers_from_what_the_app_made() {
     std::fs::create_dir_all(&files).unwrap();
     testing::content_model(&files);
     let (app, events) = Library::open_at(&library, &cache).unwrap();
+    let done = |event: &Event| matches!(event, Event::Analysed { left: 0, .. });
+    // The photos are measured first, whose end would else pass for that of their vectors.
+    testing::wait(&events, done);
     let model = Model::open(&files).unwrap();
     app.set_content(Some(model.into())).unwrap();
-    let done = |event: &Event| matches!(event, Event::Analysed { left: 0, .. });
     testing::wait(&events, done);
     let query = |words: &str| {
         let out = scratch.run(&["--json", "query", library.to_str().unwrap(), words]);
