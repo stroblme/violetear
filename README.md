@@ -10,9 +10,8 @@
   <a href="https://github.com/stroblme/violetear/releases/latest"><img src="https://img.shields.io/github/v/release/stroblme/violetear" alt="Latest Release"></a>
 </p>
 
-Violetear is a photo manager and light editor for GNOME, in the spirit of digiKam and Lightroom.
-It is the little sister of my editor [Accent](https://github.com/stroblme/accent) and follows the same design philosophy.
-I wanted one fast, native app to sort, cull and edit my photos, on plain folders that any other tool can still read.
+Violetear is a photo manager and editor for GNOME, in the spirit of digiKam and Lightroom.
+Following the same design philosophy as my editor [Accent](https://github.com/stroblme/accent), I wanted one fast, native app to sort, cull and edit my photos.
 Enjoy...
 
 - culling from the keyboard in the grid or a loupe, with stars, pick and reject flags and colour labels.
@@ -26,6 +25,7 @@ Enjoy...
 - seeing your photos on a map and geotagging them from a GPX track.
 
 Some other cool features include
+
 - Ratings, tags and captions live in XMP sidecars beside each photo, which digiKam and darktable read too, and a RAW's are kept in step with Lightroom's.
 - Edits stay in memory with undo until you save them as a new file or over the original.
 - Built-in looks, your own presets and Copy and Paste carry edits over to other photos, one at a time or as a whole batch.
@@ -37,7 +37,6 @@ Some other cool features include
 - Automatic light and dark theme with a Solarized option for both.
 - A slideshow, printing and video playback.
 
-Person detection will follow later.
 Violetear is young and growing fast, so keep a backup of your photos and let me know if you find a bug or have a new idea.
 
 Violetear is open source under GPL-3.0-or-later.
@@ -87,20 +86,19 @@ curl -fsSL https://raw.githubusercontent.com/stroblme/violetear/main/install.sh 
 ```
 
 To remove Violetear again, run `sudo apt remove violetear`, `sudo dnf remove violetear` or `sudo zypper remove violetear`, or add `-s -- --uninstall` after the `bash` of that line.
-Your photos, their sidecars and your settings stay where they are.
 
 `violetear <folder>` opens a library, and without a folder Violetear reopens the last one.
 
-The command line works on the same library, for example to list your best shots of a year.
+The command line works on the same library, for example to list your best shots of a year:
 
 ```sh
-violetear-cli query ~/Pictures "rating:>=4 taken:2025"
+violetear-cli query ~/Pictures "rating:>=4 taken:2026"
 ```
 
 `violetear-cli --help` shows the other commands, and `--json` makes their output easy to read for scripts and agents.
 
 `violetear-cli mcp` hands a library to an AI agent over the [Model Context Protocol](https://modelcontextprotocol.io/), with tools to search it, look at photos, rate and tag them and save edited copies, while your originals stay as they are.
-For Claude Code you add it like this, and `--read-only` leaves out everything that writes.
+For Claude Code you add it like this:
 
 ```sh
 claude mcp add violetear -- violetear-cli mcp ~/Pictures
@@ -109,12 +107,12 @@ claude mcp add violetear -- violetear-cli mcp ~/Pictures
 ### Android
 
 The app for Android 12 or newer is a gallery over a library folder on your phone, where you rate, search, share and delete your photos and see them on a map.
-It edits a photo lightly too, with automatic fixes, six looks, a crop and a straighten, and saves a copy or over the original.
+There is support for some light editing of photos too.
 Over Wi-Fi it is a remote control for a Sony camera, with its live view and settings, and fetches the JPEGs from its card.
 On Android 16 and newer it also sends the phone's place to the camera over Bluetooth, which writes it into every photo you take.
 
 To install it and keep it up to date, add `https://github.com/stroblme/violetear` to [Obtainium](https://obtainium.imranr.dev/) and pick the APK for `arm64-v8a`.
-You can also download that APK from the [latest release](https://github.com/stroblme/violetear/releases/latest) and open it on your phone.
+You can also download that APK from the [latest release](https://github.com/stroblme/violetear/releases/latest) directly.
 
 ## Format support
 
@@ -149,9 +147,7 @@ For the Android app, install a JDK 21 and the Android SDK and NDK, and run `make
 `make check` runs formatting, clippy, the tests and the headless UI checks, and `make help` lists every target.
 The design rules and architecture decisions are written down in [docs/DESIGN.md](docs/DESIGN.md), and [docs/MOBILE_DESIGN.md](docs/MOBILE_DESIGN.md) covers what differs on the phone.
 
-Contributions are welcome, and for anything larger please open an [issue](https://github.com/stroblme/violetear/issues) first.
-That is also the place for bugs, best with your version of Violetear, your distribution and the steps that lead there.
-A photo that shows the bug helps a lot, but it is public once you attach it, along with the place in its metadata.
+Contributions are welcome through opening an [issue](https://github.com/stroblme/violetear/issues).
 
 ## Credits
 
