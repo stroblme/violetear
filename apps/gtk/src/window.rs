@@ -298,6 +298,14 @@ impl Window {
             .default_height(760)
             .content(toasts.widget())
             .build();
+        // Map's chord is also libadwaita's for its adaptive preview, a debugging tool, which would
+        // come up wherever Map is not offered.
+        let keys = gtk::ShortcutController::new();
+        keys.add_shortcut(gtk::Shortcut::new(
+            gtk::ShortcutTrigger::parse_string("<Primary><Shift>m"),
+            Some(gtk::CallbackAction::new(|_, _| glib::Propagation::Stop)),
+        ));
+        window.add_controller(keys);
         install_collapse(&window, &split, &sidebar_column);
         // Back to where each divider starts, the sidebar's at its default width and one between
         // two panes in the middle.

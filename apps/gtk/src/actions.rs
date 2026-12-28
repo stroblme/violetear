@@ -70,8 +70,9 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("win.batch", "Apply a Preset to the Selection…", &[]),
     // The operation bar's, while it shows.
     ("win.stop", "Stop", &[]),
-    // `M` alone in the grid, which a chord here would take from the search entry.
-    ("win.map", "Map", &[]),
+    // Accent's chord for its graph, beside `M` alone in the views, which a chord here would take from
+    // the search entry.
+    ("win.map", "Map", &["<Primary><Shift>m"]),
     ("win.show-on-map", "Show on Map", &[]),
     ("win.geotag", "Geotag from GPX…", &[]),
     // The Camera tab, which the toast of a camera in PC Remote mode opens too, and its shutter on
@@ -845,7 +846,8 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
     (
         "Map",
         &[
-            Key("Map", "m"),
+            Action("win.map"),
+            Key("Map From the Grid or Loupe", "m"),
             Key("Select a Photo or Fan a Cluster Out", "space"),
             Key("Open a Photo in the Loupe", "Return"),
             Key("Pan the Map, Walk a Fan’s Markers", "Left Right Up Down"),

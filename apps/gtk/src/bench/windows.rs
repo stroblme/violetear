@@ -451,6 +451,8 @@ pub fn single(window: &Rc<Window>) {
     let mut reloads = 0;
     // When another tool removed a photo.
     let mut since = Instant::now();
+    // Whether Map's chord, which has no map to show here, was pressed.
+    let pressed: Rc<Cell<bool>> = Rc::default();
     let reloaded = || crate::loupe::RELOADS.load(std::sync::atomic::Ordering::Relaxed);
     poll(window, move |window| {
         keep_chrome(window);
@@ -487,8 +489,22 @@ pub fn single(window: &Rc<Window>) {
                 loupe.press(gtk::gdk::Key::_3);
                 // Escape has no grid to go back to.
                 loupe.press(gtk::gdk::Key::Escape);
+                let pressed = pressed.clone();
+                glib::spawn_future_local(async move {
+                    xtest("focus; key ctrl+shift+m").await;
+                    pressed.set(true);
+                });
             }
             1 => {
+                if !pressed.get() {
+                    return false;
+                }
+                if window.window.is_adaptive_preview() {
+                    fail(
+                        "single",
+                        "Ctrl+Shift+M brought up libadwaita's adaptive preview",
+                    );
+                }
                 let stepped = item.rel();
                 let path = folder.join(&stepped);
                 let rated = violetear_core::sidecar::read(&path)

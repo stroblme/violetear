@@ -2,11 +2,11 @@
 //! a copy of the generated library, whose maps draw the bundled world and never reach the network.
 
 use super::dialogs::poll;
-use super::{WALKED, only_in_tmp};
+use super::{WALKED, fail, only_in_tmp};
 use crate::item::Item;
 use crate::window::Window;
+use adw::prelude::*;
 use gtk::glib;
-use gtk::prelude::*;
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::rc::Rc;
@@ -112,10 +112,16 @@ pub fn map(window: &Rc<Window>) {
                 let (placed, _) = library.geotag(&plan, false);
                 println!("bench map geotagged {}", placed.len());
                 window.show_folder("");
-                crate::map::open_with(window);
+                press("focus; key ctrl+shift+m".to_string(), &pressed);
                 step = 2;
             }
             2 => {
+                if window.window.is_adaptive_preview() {
+                    fail(
+                        "map",
+                        "Ctrl+Shift+M brought up libadwaita's adaptive preview",
+                    );
+                }
                 let Some(map) = window.map.borrow().clone() else {
                     return false;
                 };

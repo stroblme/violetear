@@ -1177,7 +1177,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Map
 
-- `M` in the grid or the loupe, or Map in the primary menu, shows the located photos of the grid's folder and search (`Library::located`) on the bundled world map in a tab of its own, which follows the folder and the search as they change.
+- Map (`Ctrl+Shift+M`, or `M` in the grid or the loupe) shows the located photos of the grid's folder and search (`Library::located`) on the bundled world map in a tab of its own, which follows the folder and the search as they change.
+  The chord is accent's for its graph, and libadwaita's for its adaptive preview, a debugging tool that a window therefore keeps from opening where it offers no map (user decision 2026-12-28).
 - Photos close together gather into one cluster by the 64-pixel squares of a grid laid on the world at each whole zoom level, so panning never moves a photo from one cluster to another (the core's `cluster`, which the phone's map shares).
   The grid sits a third of a square in from the world's corner and wraps around it, as the antimeridian, the prime meridian and the equator would otherwise part the photos on either side at every zoom.
   Each cluster is a marker with its best-rated photo's thumbnail, the first in capture order among equals, and a count of its photos on a dark pill.
@@ -1762,7 +1763,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 | Action | Keys |
 | --- | --- |
-| Map | `M` |
+| Map | `Ctrl+Shift+M`, or `M` in the grid or the loupe |
 | Select a Photo or Fan a Cluster Out | `Space`, click |
 | Open a Photo in the Loupe | `Enter`, double-click |
 | Pan the Map, Walk a Fan's Markers | arrows |

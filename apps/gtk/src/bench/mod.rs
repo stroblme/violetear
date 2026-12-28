@@ -350,16 +350,16 @@
 //!   operation bar and the palette go on offering Stop once it was asked for and whether photos
 //!   were left unsaved. It exits 1 unless they are `false`, `false` and `true`.
 //! - `VIOLETEAR_BENCH_MAP=1` with a folder inside `/tmp`: places four photos of the Family folder
-//!   in Zürich through the core, opens the map on the whole library, and prints `bench map fitted
-//!   zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l> tiles=drawn` once it has fitted every
-//!   place and drawn that view's tiles, then `bench map zoom=13 markers=<n> clusters=<m>
-//!   photos=<p>` zoomed into the Alps and `bench map apart zoom=13 overlaps=<o>`, then `bench map
-//!   zurich markers=<n> nudged=<k>` at Show on Map's zoom over Zürich. Then it moves those four
-//!   photos across the antimeridian, two of them a stone's throw apart on it, and shows the Family
-//!   folder, printing `bench map seam fitted zoom=<z> markers=<n> photos=4 shown=<s>` once the fit
-//!   has drawn its markers and `bench map seam joined west=<w> east=<e>`, the photos the cluster
-//!   on the antimeridian shows at zoom 10 from either side of it. It exits 1 unless the fit
-//!   shows every located photo, its tiles are drawn within five seconds, the Alps part into
+//!   in Zürich through the core, opens the map on the whole library by Ctrl+Shift+M, and prints
+//!   `bench map fitted zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l> tiles=drawn` once
+//!   it has fitted every place and drawn that view's tiles, then `bench map zoom=13 markers=<n>
+//!   clusters=<m> photos=<p>` zoomed into the Alps and `bench map apart zoom=13 overlaps=<o>`, then
+//!   `bench map zurich markers=<n> nudged=<k>` at Show on Map's zoom over Zürich. Then it moves
+//!   those four photos across the antimeridian, two of them a stone's throw apart on it, and shows
+//!   the Family folder, printing `bench map seam fitted zoom=<z> markers=<n> photos=4 shown=<s>`
+//!   once the fit has drawn its markers and `bench map seam joined west=<w> east=<e>`, the photos
+//!   the cluster on the antimeridian shows at zoom 10 from either side of it. It exits 1 unless the
+//!   fit shows every located photo, its tiles are drawn within five seconds, the Alps part into
 //!   markers none of which overlap, a marker over Zürich steps off the city's name, the fit across
 //!   the antimeridian goes past zoom 5 with every photo drawn and the cluster on it shows both its
 //!   photos from either side. Then it shows the whole library at zoom 0, presses `-` twice and
@@ -626,23 +626,23 @@
 //!   stepped=<rel> rated=3 title=<rel>` once the next photo's sidecar holds the rating, raises its
 //!   exposure in the Edit pane and saves it as Save As does, printing `bench single saved=<name>`
 //!   once it is in `edited` beside it, and over the photo itself, printing `bench single
-//!   overwrote=<rel> offered=true written=true unsaved=0 reloads=0 rated=3`, launches
-//!   violetear again on a photo of the Family folder and prints `bench single handed windows=2
-//!   opened=<rel>` once a window of its own shows it, then again on the first photo and prints
-//!   `bench single same-folder windows=2 shown=<rel>` once the first window shows it. Launched
-//!   on two photos of the Lisbon folder and one of the Coast folder, it prints `bench single
-//!   several windows=4 opened=<rel>,<rel>` once a window of each shows its first photo. Last it
-//!   copies a photo into the first window's folder as `IMG_0199.JPG` and over the photo shown
-//!   there, and prints `bench single landed=IMG_0199.JPG reloaded=true` once the window lists the
-//!   new photo and the loupe has reloaded the one written over, then splits the photo shown into a
-//!   second loupe and removes it, and prints `bench single removed=<rel> shown=<rel>,<rel>
-//!   title=<rel>` once both have stepped on. With the other windows closed it renames that photo
-//!   by F2 and the toast's Undo names it back, printing `bench single renamed=<name>
-//!   undone=<name>`, Redo and Undo in the loupe do both again, printing `bench single
-//!   redone=<name> undone=<name>`, and Delete moves it to the Trash, printing `bench single trashed=<name>
-//!   next=<name> via=<trash|delete>` once the next photo shows, each with nothing of violetear's
-//!   own left in the folder. It exits 1 where the window offers a view of a whole library or a
-//!   photo of its folder opens elsewhere.
+//!   overwrote=<rel> offered=true written=true unsaved=0 reloads=0 rated=3`, launches violetear
+//!   again on a photo of the Family folder and prints `bench single handed windows=2 opened=<rel>`
+//!   once a window of its own shows it, then again on the first photo and prints `bench single
+//!   same-folder windows=2 shown=<rel>` once the first window shows it. Launched on two photos of
+//!   the Lisbon folder and one of the Coast folder, it prints `bench single several windows=4
+//!   opened=<rel>,<rel>` once a window of each shows its first photo. Last it copies a photo into
+//!   the first window's folder as `IMG_0199.JPG` and over the photo shown there, and prints `bench
+//!   single landed=IMG_0199.JPG reloaded=true` once the window lists the new photo and the loupe
+//!   has reloaded the one written over, then splits the photo shown into a second loupe and removes
+//!   it, and prints `bench single removed=<rel> shown=<rel>,<rel> title=<rel>` once both have
+//!   stepped on. With the other windows closed it renames that photo by F2 and the toast's Undo
+//!   names it back, printing `bench single renamed=<name> undone=<name>`, Redo and Undo in the
+//!   loupe do both again, printing `bench single redone=<name> undone=<name>`, and Delete moves it
+//!   to the Trash, printing `bench single trashed=<name> next=<name> via=<trash|delete>` once the
+//!   next photo shows, each with nothing of violetear's own left in the folder. It exits 1 where
+//!   the window offers a view of a whole library, a photo of its folder opens elsewhere or Map's
+//!   chord, which has no map to show there, brings up libadwaita's adaptive preview.
 //! - `VIOLETEAR_BENCH_START=1` (or `<file.png>` for a picture of each width, as
 //!   `<file>.<width>.png`): shows the start page with two recent libraries in a window of 360 px,
 //!   at Large Text too (`<file>.360-large.png`), and of 1100 px and prints `bench start width=<px>
