@@ -1,8 +1,8 @@
 //! A photo's stars, colour label and flag in one strip, which the grid's cells show under each
 //! thumbnail, and compare and survey under each photo after its name, and the icon of its kind.
 
-use colibri_core::{Flag, Kind, Label, Photo};
 use gtk::prelude::*;
+use violetear_core::{Flag, Kind, Label, Photo};
 
 pub struct Badges {
     pub strip: gtk::Box,
@@ -26,12 +26,12 @@ impl Badges {
         let stars = gtk::Label::builder()
             .xalign(0.0)
             .hexpand(!named)
-            .css_classes(["caption", "colibri-stars"])
+            .css_classes(["caption", "violetear-stars"])
             .build();
         let dot = gtk::Box::builder()
             .valign(gtk::Align::Center)
             .visible(false)
-            .css_classes(["colibri-dot"])
+            .css_classes(["violetear-dot"])
             .build();
         let flag = gtk::Image::builder().pixel_size(12).visible(false).build();
         let strip = gtk::Box::builder().spacing(6).height_request(18).build();
@@ -87,11 +87,11 @@ pub fn kind_icon(kind: Option<Kind>) -> &'static str {
 
 /// The CSS class of each label's dot.
 const LABEL_CLASSES: [&str; 5] = [
-    "colibri-red",
-    "colibri-yellow",
-    "colibri-green",
-    "colibri-blue",
-    "colibri-purple",
+    "violetear-red",
+    "violetear-yellow",
+    "violetear-green",
+    "violetear-blue",
+    "violetear-purple",
 ];
 
 pub fn label_class(label: Label) -> &'static str {
@@ -106,10 +106,10 @@ pub fn label_class(label: Label) -> &'static str {
 
 /// The label dots in GNOME's palette.
 pub fn css() -> &'static str {
-    ".colibri-dot { min-width: 10px; min-height: 10px; border-radius: 5px; } \
-     .colibri-red { background-color: var(--red-3); } \
-     .colibri-yellow { background-color: var(--yellow-4); } \
-     .colibri-green { background-color: var(--green-4); } \
-     .colibri-blue { background-color: var(--blue-3); } \
-     .colibri-purple { background-color: var(--purple-3); }"
+    ".violetear-dot { min-width: 10px; min-height: 10px; border-radius: 5px; } \
+     .violetear-red { background-color: var(--red-3); } \
+     .violetear-yellow { background-color: var(--yellow-4); } \
+     .violetear-green { background-color: var(--green-4); } \
+     .violetear-blue { background-color: var(--blue-3); } \
+     .violetear-purple { background-color: var(--purple-3); }"
 }

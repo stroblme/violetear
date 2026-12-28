@@ -68,7 +68,7 @@ fn a_session_over_ptpip_runs_as_one_over_usb() {
     let fake = Fake::new(photo.clone());
     let addr = crate::serve_ptpip(fake.clone()).unwrap();
     // Through a forward that stands in for the camera's SSH forward.
-    let link = PtpIp::through(crate::Forward::stand_in(addr.port()), "colibri").unwrap();
+    let link = PtpIp::through(crate::Forward::stand_in(addr.port()), "violetear").unwrap();
     let mut camera = Camera::connect(Box::new(link)).unwrap();
     assert_eq!(
         (camera.info.model.as_str(), camera.protocol),

@@ -10,11 +10,11 @@
 use crate::source::{Detached, Source};
 use crate::window::Window;
 use crate::work::off_thread;
-use colibri_api::{Error, RemoteLibrary};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use violetear_api::{Error, RemoteLibrary};
 
 /// How long after the drop the automatic attempts stop.
 const GIVE_UP: Duration = Duration::from_secs(10 * 60);

@@ -1,6 +1,6 @@
-//! The loupe's drills: `COLIBRI_BENCH_ZOOM`, which zooms the large photo by Ctrl+scroll with real
+//! The loupe's drills: `VIOLETEAR_BENCH_ZOOM`, which zooms the large photo by Ctrl+scroll with real
 //! input through `build-aux/xtest.py` and measures how far the point under the pointer moves, then
-//! steps on zoomed, and `COLIBRI_BENCH_LOADING`, which times the spinners of decodes held back on
+//! steps on zoomed, and `VIOLETEAR_BENCH_LOADING`, which times the spinners of decodes held back on
 //! purpose.
 
 use super::{NEVER, WALKED, fail, ms, quit, until};
@@ -106,7 +106,7 @@ const LEGS: [Leg; 4] = [
     },
 ];
 
-/// `COLIBRI_BENCH_ZOOM`: the large photo in the loupe, zoomed at each [`Leg`] five wheel notches
+/// `VIOLETEAR_BENCH_ZOOM`: the large photo in the loupe, zoomed at each [`Leg`] five wheel notches
 /// in and five out with Ctrl held, or through a pinch's zooms, printing after each step how far
 /// the point under the pointer before it moved, `bench zoom <leg> zoom=<z> drift=<dx>,<dy>`, a
 /// side the photo does not fill being centred, and the worst over the sides it fills as
@@ -207,7 +207,7 @@ async fn zoom_kept(window: &Rc<Window>, shot: &Path) {
     let items: Vec<_> = grid.items().collect();
     let small = |at: usize| {
         items.get(at).is_some_and(|i| {
-            i.photo().kind == colibri_core::Kind::Image
+            i.photo().kind == violetear_core::Kind::Image
                 && i.rel().ends_with(".JPG")
                 && !i.rel().ends_with(LARGE)
         })
@@ -300,12 +300,12 @@ async fn zoom_kept(window: &Rc<Window>, shot: &Path) {
     let image = |items: &[crate::item::Item], at: usize| {
         items
             .get(at)
-            .is_some_and(|i| i.photo().kind == colibri_core::Kind::Image)
+            .is_some_and(|i| i.photo().kind == violetear_core::Kind::Image)
     };
     let (items, video) = until(&win, || {
         let items: Vec<_> = grid.items().collect();
         let video = (1..items.len()).find(|&at| {
-            items[at].photo().kind == colibri_core::Kind::Video
+            items[at].photo().kind == violetear_core::Kind::Video
                 && image(&items, at - 1)
                 && image(&items, at + 1)
         })?;
@@ -345,7 +345,7 @@ async fn stepped_fast(window: &Rc<Window>) {
     let kinds: Vec<_> = items.iter().map(|i| i.photo().kind).collect();
     // The longest run without a video, which the loupe would play.
     let (mut from, mut start, mut longest) = (0, 0, 0);
-    for run in kinds.split(|k| *k == colibri_core::Kind::Video) {
+    for run in kinds.split(|k| *k == violetear_core::Kind::Video) {
         if run.len() > longest {
             (start, longest) = (from, run.len());
         }
@@ -354,7 +354,7 @@ async fn stepped_fast(window: &Rc<Window>) {
     // Ending on a photo the core decodes, as a raw shows why it cannot be shown.
     let last = (start..start + longest.min(31))
         .rev()
-        .find(|&at| kinds[at] == colibri_core::Kind::Image);
+        .find(|&at| kinds[at] == violetear_core::Kind::Image);
     let Some(last) = last.filter(|last| last - start >= 12) else {
         fail("loading", "the library holds no run of a dozen photos");
     };
@@ -476,7 +476,7 @@ async fn stand_in(window: &Rc<Window>, images: &[(u32, String)], after: u32, sho
     let picture = viewer.picture().clone();
     let slowed = gtk::CssProvider::new();
     if shot != Path::new("1") {
-        slowed.load_from_string(".colibri-picture { transition-duration: 3s; }");
+        slowed.load_from_string(".violetear-picture { transition-duration: 3s; }");
         gtk::style_context_add_provider_for_display(
             &picture.display(),
             &slowed,
@@ -487,7 +487,7 @@ async fn stand_in(window: &Rc<Window>, images: &[(u32, String)], after: u32, sho
     window.open_loupe(at);
     let standing = picture.paintable().is_some()
         && viewer.standing().as_ref() == Some(&thumbnail)
-        && picture.has_css_class("colibri-blurred")
+        && picture.has_css_class("violetear-blurred")
         && viewer.page.visible_child_name().as_deref() == Some("photo");
     if !standing {
         fail(
@@ -513,7 +513,7 @@ async fn stand_in(window: &Rc<Window>, images: &[(u32, String)], after: u32, sho
         glib::timeout_future(Duration::from_millis(10)).await;
     }
     let landed = ms(start);
-    let blurred = picture.has_css_class("colibri-blurred");
+    let blurred = picture.has_css_class("violetear-blurred");
     if shot != Path::new("1") {
         glib::timeout_future(Duration::from_millis(1200)).await;
         super::shot(&window.window, &shot.with_extension("fading.png"));
@@ -570,7 +570,7 @@ async fn in_place(window: &Rc<Window>, large: &str, shot: &Path) {
     // Those the drill took no thumbnail from and edited none of.
     let items: Vec<_> = grid.items().collect();
     let held = |item: &crate::item::Item| {
-        item.photo().kind == colibri_core::Kind::Image
+        item.photo().kind == violetear_core::Kind::Image
             && item.thumbnail().is_some()
             && !window.edit.unsaved(&item.rel())
     };
@@ -625,11 +625,11 @@ async fn filed(window: &Rc<Window>, large: &str, shot: &Path) {
     super::only_in_tmp("loading", &root);
     let write = || -> Result<(), Box<dyn std::error::Error>> {
         let jpeg = std::fs::read(root.join(large))?;
-        let small = colibri_core::thumb::pixels(&root.join(large), 1616)?.rgba;
+        let small = violetear_core::thumb::pixels(&root.join(large), 1616)?.rgba;
         let mut preview = Vec::new();
         let small = image::DynamicImage::ImageRgba8(small).into_rgb8();
         image::codecs::jpeg::JpegEncoder::new(&mut preview).encode_image(&small)?;
-        let copy = colibri_core::testing::mpf(&jpeg, &[(0x1_0002, &preview)]);
+        let copy = violetear_core::testing::mpf(&jpeg, &[(0x1_0002, &preview)]);
         Ok(std::fs::write(root.join(COPY), copy)?)
     };
     write().unwrap_or_else(|e| fail("loading", &format!("cannot write {COPY}: {e}")));
@@ -646,7 +646,7 @@ async fn filed(window: &Rc<Window>, large: &str, shot: &Path) {
         loupe.show(&item);
         window.bring_child(&loupe.page);
         soon(|| {
-            let blurred = viewer.picture().has_css_class("colibri-blurred");
+            let blurred = viewer.picture().has_css_class("violetear-blurred");
             (viewer.standing().is_some() && blurred == (what == "cached")).then_some(())
         })
         .await;
@@ -717,7 +717,7 @@ async fn ahead(window: &Rc<Window>) {
     crate::decodes::DELAY_MS.store(0, Ordering::Relaxed);
     let items: Vec<_> = grid.items().collect();
     let image =
-        |at: usize| (items.get(at)).is_some_and(|i| i.photo().kind == colibri_core::Kind::Image);
+        |at: usize| (items.get(at)).is_some_and(|i| i.photo().kind == violetear_core::Kind::Image);
     let Some(first) = (2..items.len()).find(|&at| (at - 2..at + 4).all(image)) else {
         fail("loading", "the library holds no run of six images");
     };
@@ -784,7 +784,7 @@ fn soon<T>(ready: impl Fn() -> Option<T>) -> impl Future<Output = T> {
     }
 }
 
-/// `COLIBRI_BENCH_LOADING`: a small photo in the loupe with no spinner, then with each decode
+/// `VIOLETEAR_BENCH_LOADING`: a small photo in the loupe with no spinner, then with each decode
 /// held back 400 ms another photo, the large one zoomed past its preview, a run of photos stepped
 /// through at once, an edited photo with its render held back too and three photos in survey,
 /// each with its spinner, timed from the ask, while the large photo keeps its preview up with no
@@ -799,7 +799,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         let images = until(&win, || {
             let grid = super::grid::painted(&weak)?;
             let images = grid.items().enumerate();
-            let images = images.filter(|(_, i)| i.photo().kind == colibri_core::Kind::Image);
+            let images = images.filter(|(_, i)| i.photo().kind == violetear_core::Kind::Image);
             Some(
                 images
                     .map(|(at, i)| (at as u32, i.rel()))
@@ -849,9 +849,9 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         if let (Some(item), Some(root)) = (item(slow), super::root_of(&window)) {
             super::only_in_tmp("loading", &root);
             item.forget_thumbnail();
-            let cache = colibri_core::paths::thumbnails_dir();
+            let cache = violetear_core::paths::thumbnails_dir();
             while let Some((png, _)) =
-                colibri_core::thumb::held(&cache, &root.join(item.rel()), 256)
+                violetear_core::thumb::held(&cache, &root.join(item.rel()), 256)
             {
                 std::fs::remove_file(png).unwrap_or_else(|e| fail("loading", &e.to_string()));
             }

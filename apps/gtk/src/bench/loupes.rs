@@ -1,5 +1,5 @@
-//! The loupes drill, `COLIBRI_BENCH_LOUPES`, which keeps two loupes open, one behind the grid's
-//! tab and one in a pane beside it, and has colibri rename the photos they show and another tool
+//! The loupes drill, `VIOLETEAR_BENCH_LOUPES`, which keeps two loupes open, one behind the grid's
+//! tab and one in a pane beside it, and has violetear rename the photos they show and another tool
 //! save over them and remove them.
 
 use super::dialogs::heard_gone;
@@ -25,7 +25,7 @@ pub(super) const PAST: Duration = Duration::from_millis(2500);
 
 type Win = glib::WeakRef<adw::ApplicationWindow>;
 
-/// `COLIBRI_BENCH_LOUPES`, with a library inside `/tmp`: opens two loupes, brings the grid to the
+/// `VIOLETEAR_BENCH_LOUPES`, with a library inside `/tmp`: opens two loupes, brings the grid to the
 /// front of the first one's pane and prints `bench loupes edited both=true histogram-kept=true`
 /// once an edit has reached both on one photo and the Edit pane kept its histogram as the one
 /// behind rendered another, `bench loupes renamed behind=<name>` once that loupe
@@ -109,7 +109,7 @@ pub fn loupes(window: &Rc<Window>) {
         window.grid_with(None);
         shows(&win, &window, &behind, &order[1].rel(), "the first loupe").await;
 
-        // Renamed by colibri, as its history undoes a rename.
+        // Renamed by violetear, as its history undoes a rename.
         let old = order[1].rel();
         let name = format!("{FOLDER}/{}-x.JPG", stem(&order[1]));
         rename(&window, &root, &old);
@@ -340,14 +340,14 @@ fn stem(item: &Item) -> String {
     of(&rel).trim_end_matches(".JPG").to_string()
 }
 
-/// Have colibri add `-x` to the name of the photo at `rel`.
+/// Have violetear add `-x` to the name of the photo at `rel`.
 pub(super) fn rename(window: &Rc<Window>, root: &Path, rel: &str) {
     rename_to(window, root, rel, "{name}-x");
 }
 
-/// Have colibri name the photo at `rel` by `template`.
+/// Have violetear name the photo at `rel` by `template`.
 pub(super) fn rename_to(window: &Rc<Window>, root: &Path, rel: &str, template: &str) {
-    match colibri_core::rename::plan(root, &[rel.to_string()], template) {
+    match violetear_core::rename::plan(root, &[rel.to_string()], template) {
         Ok(plan) => crate::rename::undo(window, plan),
         Err(e) => fail("loupes", &format!("cannot plan the rename of {rel}: {e}")),
     }

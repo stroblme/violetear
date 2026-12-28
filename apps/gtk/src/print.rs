@@ -14,13 +14,13 @@ use crate::source::Source;
 use crate::statusbar::Operation;
 use crate::window::Window;
 use crate::work::off_thread;
-use colibri_core::develop::{Params, geometry};
-use colibri_core::{decode, print};
 use gtk::prelude::*;
 use gtk::{cairo, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::Arc;
+use violetear_core::develop::{Params, geometry};
+use violetear_core::{decode, print};
 
 /// The least resolution a photo is rendered at, since a PDF's 72 points to the inch are its unit
 /// and not a resolution.
@@ -154,8 +154,8 @@ pub fn operation(
     });
     match left.len() {
         0 => {}
-        1 => window.toast("Left out one file colibri cannot print yet"),
-        n => window.toast(&format!("Left out {n} files colibri cannot print yet")),
+        1 => window.toast("Left out one file violetear cannot print yet"),
+        n => window.toast(&format!("Left out {n} files violetear cannot print yet")),
     }
     Some(op)
 }

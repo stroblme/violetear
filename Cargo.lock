@@ -796,179 +796,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 
 [[package]]
-name = "colibri"
-version = "0.2.0"
-dependencies = [
- "chrono",
- "colibri-api",
- "colibri-camera",
- "colibri-core",
- "colibri-dav",
- "colibri-tether",
- "futures-channel",
- "glib",
- "gtk4",
- "image",
- "libadwaita",
- "libc",
- "libshumate",
- "oo7",
- "serde_json",
- "tempfile",
- "tracing",
- "tracing-subscriber",
- "vte4",
-]
-
-[[package]]
-name = "colibri-android"
-version = "0.2.0"
-dependencies = [
- "colibri-camera",
- "colibri-core",
- "colibri-tether",
- "image",
- "tempfile",
- "thiserror",
- "toml 1.2.3+spec-1.1.0",
- "tracing-subscriber",
- "uniffi",
-]
-
-[[package]]
-name = "colibri-api"
-version = "0.2.0"
-dependencies = [
- "blake3",
- "colibri-core",
- "serde",
- "serde_json",
- "sha2",
- "tar",
- "tempfile",
- "thiserror",
- "tracing",
- "xz4rust",
-]
-
-[[package]]
-name = "colibri-camera"
-version = "0.2.0"
-dependencies = [
- "base64",
- "chrono",
- "colibri-camera",
- "futures-core",
- "image",
- "nusb",
- "russh",
- "sha2",
- "tempfile",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "colibri-cli"
-version = "0.2.0"
-dependencies = [
- "anyhow",
- "base64",
- "clap",
- "colibri-api",
- "colibri-core",
- "jpeg-encoder",
- "libc",
- "percent-encoding",
- "rmcp",
- "serde",
- "serde_json",
- "tempfile",
- "tokio",
- "toml 1.2.3+spec-1.1.0",
- "tracing-subscriber",
- "vt100",
-]
-
-[[package]]
-name = "colibri-core"
-version = "0.2.0"
-dependencies = [
- "ab_glyph",
- "anyhow",
- "blake3",
- "brotli-decompressor",
- "bytemuck",
- "chrono",
- "fast_image_resize",
- "heifer",
- "heifer-hevc-dec",
- "heifer-isobmff",
- "image",
- "jixel",
- "jpeg-encoder",
- "jxl",
- "kamadak-exif",
- "lensfun",
- "libc",
- "little_exif",
- "md5",
- "moxcms",
- "notify",
- "notify-debouncer-full",
- "nucleo-matcher",
- "png",
- "rawler",
- "rayon",
- "roxmltree 0.21.3",
- "rten",
- "rusqlite",
- "serde",
- "tempfile",
- "thiserror",
- "tiff",
- "tokenizers",
- "toml 1.2.3+spec-1.1.0",
- "toml_edit 0.25.21+spec-1.1.0",
- "tracing",
- "zune-core",
- "zune-jpeg",
-]
-
-[[package]]
-name = "colibri-dav"
-version = "0.2.0"
-dependencies = [
- "base64",
- "blake3",
- "chrono",
- "colibri-api",
- "colibri-core",
- "percent-encoding",
- "roxmltree 0.21.3",
- "rusqlite",
- "rustls",
- "rustls-native-certs",
- "serde",
- "serde_json",
- "tempfile",
- "tracing",
- "ureq",
-]
-
-[[package]]
-name = "colibri-tether"
-version = "0.2.0"
-dependencies = [
- "colibri-camera",
- "colibri-core",
- "tempfile",
- "tracing",
-]
-
-[[package]]
 name = "color_quant"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5382,6 +5209,179 @@ name = "version_check"
 version = "0.9.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
+
+[[package]]
+name = "violetear"
+version = "0.2.0"
+dependencies = [
+ "chrono",
+ "futures-channel",
+ "glib",
+ "gtk4",
+ "image",
+ "libadwaita",
+ "libc",
+ "libshumate",
+ "oo7",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "tracing-subscriber",
+ "violetear-api",
+ "violetear-camera",
+ "violetear-core",
+ "violetear-dav",
+ "violetear-tether",
+ "vte4",
+]
+
+[[package]]
+name = "violetear-android"
+version = "0.2.0"
+dependencies = [
+ "image",
+ "tempfile",
+ "thiserror",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing-subscriber",
+ "uniffi",
+ "violetear-camera",
+ "violetear-core",
+ "violetear-tether",
+]
+
+[[package]]
+name = "violetear-api"
+version = "0.2.0"
+dependencies = [
+ "blake3",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tar",
+ "tempfile",
+ "thiserror",
+ "tracing",
+ "violetear-core",
+ "xz4rust",
+]
+
+[[package]]
+name = "violetear-camera"
+version = "0.2.0"
+dependencies = [
+ "base64",
+ "chrono",
+ "futures-core",
+ "image",
+ "nusb",
+ "russh",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "violetear-camera",
+]
+
+[[package]]
+name = "violetear-cli"
+version = "0.2.0"
+dependencies = [
+ "anyhow",
+ "base64",
+ "clap",
+ "jpeg-encoder",
+ "libc",
+ "percent-encoding",
+ "rmcp",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "toml 1.2.3+spec-1.1.0",
+ "tracing-subscriber",
+ "violetear-api",
+ "violetear-core",
+ "vt100",
+]
+
+[[package]]
+name = "violetear-core"
+version = "0.2.0"
+dependencies = [
+ "ab_glyph",
+ "anyhow",
+ "blake3",
+ "brotli-decompressor",
+ "bytemuck",
+ "chrono",
+ "fast_image_resize",
+ "heifer",
+ "heifer-hevc-dec",
+ "heifer-isobmff",
+ "image",
+ "jixel",
+ "jpeg-encoder",
+ "jxl",
+ "kamadak-exif",
+ "lensfun",
+ "libc",
+ "little_exif",
+ "md5",
+ "moxcms",
+ "notify",
+ "notify-debouncer-full",
+ "nucleo-matcher",
+ "png",
+ "rawler",
+ "rayon",
+ "roxmltree 0.21.3",
+ "rten",
+ "rusqlite",
+ "serde",
+ "tempfile",
+ "thiserror",
+ "tiff",
+ "tokenizers",
+ "toml 1.2.3+spec-1.1.0",
+ "toml_edit 0.25.21+spec-1.1.0",
+ "tracing",
+ "zune-core",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "violetear-dav"
+version = "0.2.0"
+dependencies = [
+ "base64",
+ "blake3",
+ "chrono",
+ "percent-encoding",
+ "roxmltree 0.21.3",
+ "rusqlite",
+ "rustls",
+ "rustls-native-certs",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tracing",
+ "ureq",
+ "violetear-api",
+ "violetear-core",
+]
+
+[[package]]
+name = "violetear-tether"
+version = "0.2.0"
+dependencies = [
+ "tempfile",
+ "tracing",
+ "violetear-camera",
+ "violetear-core",
+]
 
 [[package]]
 name = "voracious_radix_sort"

@@ -1,5 +1,5 @@
-//! The grid's drills, `COLIBRI_BENCH_GRID`, which jumps it and unselects its photos, and those of
-//! its chrome, `COLIBRI_BENCH_RESIZE` and `COLIBRI_BENCH_SEARCH`, which resize the window and
+//! The grid's drills, `VIOLETEAR_BENCH_GRID`, which jumps it and unselects its photos, and those of
+//! its chrome, `VIOLETEAR_BENCH_RESIZE` and `VIOLETEAR_BENCH_SEARCH`, which resize the window and
 //! search the grid by real input through `build-aux/xtest.py`.
 
 use super::loupe::xtest;
@@ -37,9 +37,9 @@ async fn picture(window: &Rc<Window>, shot: Option<PathBuf>) {
     }
 }
 
-/// `COLIBRI_BENCH_GRID`: prints `bench grid painted <ms> <n>`, from `main` to the first frame with
-/// a thumbnail, or the broken-image sign, in every cell on screen, `n` of them thumbnails. Once
-/// the bulk copy's photos are in, each on its own, it jumps to the middle photo, as the loupe
+/// `VIOLETEAR_BENCH_GRID`: prints `bench grid painted <ms> <n>`, from `main` to the first frame
+/// with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them thumbnails.
+/// Once the bulk copy's photos are in, each on its own, it jumps to the middle photo, as the loupe
 /// hands one back far down the grid, and prints `bench grid jumped on-screen=<n> late=<k>` at the
 /// first frame with every cell on screen painted, `k` counting the batches of thumbnails since
 /// that went with a cell off screen while one on screen waited. It exits 1 where any did, as the
@@ -197,7 +197,7 @@ async fn dropped(win: &glib::WeakRef<adw::ApplicationWindow>, grid: &Rc<Grid>) {
     }
 }
 
-/// `COLIBRI_BENCH_RESIZE`: once the grid is painted, narrows the window to 1000 px and widens it
+/// `VIOLETEAR_BENCH_RESIZE`: once the grid is painted, narrows the window to 1000 px and widens it
 /// to 1400 px as a window manager would, keeping its height, and prints `bench resize
 /// width=<w>-><w'> columns before=<n> after=<m> fits=<k>` half a second after each, the columns
 /// laid out at either width and how many cells fit the wider one. It exits 1 unless the window
@@ -320,7 +320,7 @@ async fn zoomed_shot(window: &Rc<Window>, grid: &Grid, shot: Option<PathBuf>) {
     }
 }
 
-/// `COLIBRI_BENCH_SEARCH`: with the grid painted, its search bar hidden and the Stacks toggle
+/// `VIOLETEAR_BENCH_SEARCH`: with the grid painted, its search bar hidden and the Stacks toggle
 /// shown, types `Ctrl+F` and `dscf` and prints `bench search shown photos=<n> of=<all>` once the
 /// grid shows the matches. Enter hands the keyboard to the photos with the search kept, and
 /// Escape there hides the bar, `bench search hidden photos=<all>` once every photo shows again.
@@ -431,7 +431,7 @@ pub fn search(window: &Rc<Window>, shot: PathBuf) {
         .await;
         let album = "rating:>=4";
         window.shell.update(|c| {
-            c.smart_albums.push(colibri_core::config::SmartAlbum {
+            c.smart_albums.push(violetear_core::config::SmartAlbum {
                 name: "Best".to_string(),
                 query: album.to_string(),
             })

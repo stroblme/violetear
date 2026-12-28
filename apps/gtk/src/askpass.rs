@@ -1,14 +1,14 @@
-//! ssh's prompts in a dialog of colibri's own, after accent's `askpass`, with no askpass program
+//! ssh's prompts in a dialog of violetear's own, after accent's `askpass`, with no askpass program
 //! beside the app.
 //!
-//! ssh runs this binary again with `COLIBRI_ASKPASS` set (`colibri_api::ssh::set_askpass`), the
+//! ssh runs this binary again with `VIOLETEAR_ASKPASS` set (`violetear_api::ssh::set_askpass`), the
 //! prompt as its first argument, and reads the answer from its stdout, a non-zero exit cancelling.
 //! `SSH_ASKPASS_PROMPT=confirm` asks yes or no, for a host key ssh does not know yet, and anything
 //! else asks for a secret, a passphrase or a password.
 //!
 //! A camera's login over Wi-Fi names a socket of its forward's instead, which hands over the
 //! password the Camera tab holds, so that prompt is answered with no window
-//! (`colibri_camera::ssh::answer`).
+//! (`violetear_camera::ssh::answer`).
 
 use adw::prelude::*;
 use gtk::{gio, glib};
@@ -17,9 +17,9 @@ use std::io::Write;
 use std::rc::Rc;
 
 /// What marks a launch as ssh's, since ssh owns the arguments.
-const ASKPASS: &str = "COLIBRI_ASKPASS";
+const ASKPASS: &str = "VIOLETEAR_ASKPASS";
 /// An application id of its own, not unique, so it never reaches the running window.
-const APP_ID: &str = "io.github.stroblme.Colibri.Askpass";
+const APP_ID: &str = "io.github.stroblme.Violetear.Askpass";
 /// The response that answers, "cancel" being the other.
 const CONFIRM: &str = "confirm";
 
@@ -27,7 +27,7 @@ const CONFIRM: &str = "confirm";
 /// anything else, since stdout is ssh's pipe for the answer.
 pub fn maybe_run() -> Option<glib::ExitCode> {
     std::env::var_os(ASKPASS)?;
-    if let Some(answered) = colibri_camera::ssh::answer() {
+    if let Some(answered) = violetear_camera::ssh::answer() {
         return Some(match answered {
             true => glib::ExitCode::SUCCESS,
             false => glib::ExitCode::FAILURE,
@@ -51,7 +51,7 @@ fn ask(prompt: &str, confirm: bool) -> glib::ExitCode {
         move |app| present(app, &prompt, confirm, &answer)
     });
     // The program name alone, as GApplication would take ssh's prompt for a file.
-    let code = app.run_with_args(&["colibri"]);
+    let code = app.run_with_args(&["violetear"]);
     if code != glib::ExitCode::SUCCESS {
         // No display, most likely, and ssh reads a silent failure as a cancel.
         return code;
@@ -68,7 +68,7 @@ fn ask(prompt: &str, confirm: bool) -> glib::ExitCode {
     }
 }
 
-/// Put the question on screen, a window of its own with no colibri window behind it, and keep the
+/// Put the question on screen, a window of its own with no violetear window behind it, and keep the
 /// loop alive until it is answered.
 fn present(
     app: &adw::Application,
@@ -93,7 +93,7 @@ fn present(
         .default_response(CONFIRM)
         .build();
     // The heading says what is asked, and the title who asks, as the window switcher shows it.
-    dialog.set_title("Colibri");
+    dialog.set_title("Violetear");
     dialog.add_responses(&[("cancel", "_Cancel"), (CONFIRM, verb)]);
     dialog.set_response_appearance(CONFIRM, adw::ResponseAppearance::Suggested);
     if let Some(entry) = &entry {

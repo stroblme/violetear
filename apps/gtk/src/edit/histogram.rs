@@ -1,8 +1,8 @@
 //! The histogram of the loupe's render, drawn in the Edit pane and behind the curve.
 
-use colibri_core::develop::Histogram;
 use gtk::cairo;
 use gtk::prelude::*;
+use violetear_core::develop::Histogram;
 
 /// Which counts of the histogram to draw, and which curve the curve editor edits.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

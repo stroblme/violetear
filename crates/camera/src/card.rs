@@ -1070,7 +1070,7 @@ mod tests {
         fake.card(vec![pair.clone()]);
         // Over PTP/IP, whose packets are cut otherwise than a chunk is.
         let addr = crate::serve_ptpip(fake.clone()).unwrap();
-        let link = PtpIp::connect(addr, "colibri").unwrap();
+        let link = PtpIp::connect(addr, "violetear").unwrap();
         let mut camera = Camera::connect(Box::new(link)).unwrap();
         let (mut out, mut told) = (Vec::new(), Vec::new());
         let mut on = |at| {
@@ -1130,7 +1130,7 @@ mod tests {
         let fake = Fake::new(long);
         fake.card(vec![pair.clone()]);
         let addr = crate::serve_ptpip(fake).unwrap();
-        let link = PtpIp::connect(addr, "colibri").unwrap();
+        let link = PtpIp::connect(addr, "violetear").unwrap();
         let mut camera = Camera::connect(Box::new(link)).unwrap();
         let long = camera.preview(pair, raw, Size::Small);
         assert!(matches!(long, Err(Error::Link(why)) if why.contains("more than")));

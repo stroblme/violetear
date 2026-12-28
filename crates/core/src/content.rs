@@ -44,7 +44,7 @@ pub struct Release {
 
 /// SigLIP 2 B/32 as `build-aux/content-model.py` makes it, on a release of its own.
 pub const MODEL: Release = Release {
-    from: "https://github.com/stroblme/colibri/releases/download/content-model-1/",
+    from: "https://github.com/stroblme/violetear/releases/download/content-model-1/",
     files: [
         (
             IMAGE,
@@ -518,9 +518,9 @@ mod tests {
     /// Against what ONNX Runtime answers on the same files, with Pillow's resize and Hugging
     /// Face's own tokenizer before it.
     #[test]
-    #[ignore = "needs the real model's 380 MB, in the folder $COLIBRI_CONTENT_MODEL names"]
+    #[ignore = "needs the real model's 380 MB, in the folder $VIOLETEAR_CONTENT_MODEL names"]
     fn the_real_model_answers_as_onnx_runtime_does() {
-        let dir = std::env::var_os("COLIBRI_CONTENT_MODEL").expect("the model's folder");
+        let dir = std::env::var_os("VIOLETEAR_CONTENT_MODEL").expect("the model's folder");
         let model = Model::open(Path::new(&dir)).unwrap();
         // A red disc on a pale sky, with a grain, as flat colours suffer most from 8-bit weights.
         let photo = RgbaImage::from_fn(640, 360, |x, y| {

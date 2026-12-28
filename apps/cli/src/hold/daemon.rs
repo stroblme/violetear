@@ -114,7 +114,7 @@ impl Daemon {
                 let _ = protocol::write_frame(&mut conn, OUTPUT, &self.list());
             }
             KILL => {
-                // `colibri-cli kill` goes before the grace period, not after it.
+                // `violetear-cli kill` goes before the grace period, not after it.
                 drop(conn);
                 self.kill(&String::from_utf8_lossy(&payload));
             }
@@ -141,7 +141,7 @@ impl Daemon {
             }
             Err(e) => {
                 let why = format!(
-                    "colibri-cli: cannot start {}: {e}\r\n",
+                    "violetear-cli: cannot start {}: {e}\r\n",
                     program(hello).display()
                 );
                 let _ = protocol::write_frame(&mut conn, OUTPUT, why.as_bytes());

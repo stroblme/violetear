@@ -11,7 +11,7 @@ const XMP: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 
 /// The bytes of the JPEG at `photo` without the place, its picture untouched where an export
 /// encodes it again. What an export with [`Metadata::NoGps`] takes out of its EXIF, XMP and IPTC
-/// goes, and so does every part that may hold a place colibri cannot take out alone, a maker
+/// goes, and so does every part that may hold a place violetear cannot take out alone, a maker
 /// note, a segment only its maker reads, a comment and whatever follows the picture, as a preview
 /// with EXIF of its own or a motion photo's video. Another format is refused.
 pub fn without_place(photo: &Path) -> Result<Vec<u8>> {

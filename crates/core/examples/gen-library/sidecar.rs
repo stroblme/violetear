@@ -209,7 +209,7 @@ fn items(tags: &[impl AsRef<str>], each: impl Fn(&str) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use colibri_core::{Label, Meta, sidecar};
+    use violetear_core::{Label, Meta, sidecar};
 
     #[test]
     fn the_sidecars_read_as_written_and_keep_darktables_own_tags() {

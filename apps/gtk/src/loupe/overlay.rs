@@ -10,11 +10,11 @@
 use super::Loupe;
 use super::stage::{Grab, MIN_CROP, Stage, cursor, levelling, stroke};
 use crate::decodes::Shown;
-use colibri_core::develop::{Disc, LensCorrection, Params, Spot, SpotKind, crop};
 use gtk::prelude::*;
 use gtk::{cairo, gdk};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use violetear_core::develop::{Disc, LensCorrection, Params, Spot, SpotKind, crop};
 
 /// What a drag on the photo does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -510,7 +510,7 @@ impl Loupe {
 
     /// Drag the tool up through each of `by`, the area's pixels in all from `at`, a point of the
     /// photo shown normalised, or from the crop's bottom right corner without one, as the pointer
-    /// would, for `COLIBRI_BENCH_EDIT`.
+    /// would, for `VIOLETEAR_BENCH_EDIT`.
     #[cfg(feature = "bench")]
     pub fn drag_tool(self: &Rc<Self>, at: Option<[f64; 2]>, by: &[(f64, f64)]) -> bool {
         let Some(stage) = self.stage() else {

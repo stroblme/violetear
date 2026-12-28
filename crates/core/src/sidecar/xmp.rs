@@ -1,6 +1,6 @@
-//! Just enough XMP for colibri's fields: properties found by namespace URI in the top-level
+//! Just enough XMP for violetear's fields: properties found by namespace URI in the top-level
 //! `rdf:Description`s, whatever their prefix or form, and edits spliced into the original text,
-//! so every byte colibri does not change stays as another tool wrote it.
+//! so every byte violetear does not change stays as another tool wrote it.
 
 use std::ops::Range;
 

@@ -7,7 +7,7 @@
 //! its data comes, and each upload is written to a hidden file in the folder shots land in and
 //! handed over whole, a RAW+JPEG pair as one shot, while the window names and lands it. Every
 //! command but the password is logged at debug level, so a run with
-//! `RUST_LOG=colibri_camera=debug` shows what a camera asks.
+//! `RUST_LOG=violetear_camera=debug` shows what a camera asks.
 //!
 //! The camera counts a photo as sent at the `226`, which it gets only once the file is synced
 //! under a name that [`left_in`] finds, so a photo received and not landed as the app ends lands
@@ -32,7 +32,7 @@ pub const PORT: u16 = 2121;
 /// takes any the system gives.
 pub const PASSIVE: u16 = 8;
 /// The user a camera logs in as.
-pub const USER: &str = "colibri";
+pub const USER: &str = "violetear";
 /// How often a connection looks whether the receiver stopped while it waits.
 const TICK: Duration = Duration::from_millis(500);
 /// How long a connection may say nothing before it is closed, and a data connection.
@@ -51,11 +51,11 @@ const OVER: Duration = Duration::from_secs(3);
 const MAX_FILE: usize = 1 << 30;
 /// What the name of a file still coming in starts with, six letters and digits after it, as the
 /// core names a save's temp file, so the library's walk passes over one and removes one that a
-/// crash left a day ago (`colibri_core::fs`).
-const PART: &str = ".colibri-";
+/// crash left a day ago (`violetear_core::fs`).
+const PART: &str = ".violetear-";
 /// What the name of a file received starts with until it lands, when it came and the camera's name
 /// after it. Hidden as well, and never removed by a walk.
-const RECEIVED: &str = ".colibri-ftp-";
+const RECEIVED: &str = ".violetear-ftp-";
 
 /// A receiver listening, which stops as it is dropped.
 pub struct Receiver {
@@ -436,7 +436,7 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     let (local, peer) = (stream.local_addr()?, stream.peer_addr()?.ip());
     let mut out = stream.try_clone()?;
     let mut lines = BufReader::new(stream);
-    reply(&mut out, "220 colibri takes photos")?;
+    reply(&mut out, "220 violetear takes photos")?;
     let (mut user, mut login) = (None, None);
     // The directory it is in, from the root, and the passive listener for its next transfer.
     let mut cwd: Vec<String> = Vec::new();
@@ -444,7 +444,7 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     let (mut line, mut heard) = (String::new(), Instant::now());
     loop {
         if shared.stop.load(Ordering::Relaxed) {
-            return reply(&mut out, "421 colibri stopped taking photos");
+            return reply(&mut out, "421 violetear stopped taking photos");
         }
         let room = LINE.saturating_sub(line.len()) as u64;
         match (&mut lines).take(room).read_line(&mut line) {
@@ -479,7 +479,7 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
                 // Slows a guess down.
                 std::thread::sleep(Duration::from_secs(1));
                 let note = format!(
-                    "A camera at {peer} logged in with a user or password colibri did not make"
+                    "A camera at {peer} logged in with a user or password violetear did not make"
                 );
                 let _ = shared.tell.send(News::Note(note));
                 "530 Wrong user or password".to_string()
@@ -490,7 +490,7 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
             "FEAT" => "211-Features\r\n EPSV\r\n PASV\r\n UTF8\r\n211 End".to_string(),
             "OPTS" => "200 OK".to_string(),
             // ponytail: FTPES needs a certificate the camera trusts, which comes later.
-            "AUTH" => "502 colibri speaks plain FTP only".to_string(),
+            "AUTH" => "502 violetear speaks plain FTP only".to_string(),
             _ if login.is_none() => "530 Log in first".to_string(),
             "PWD" | "XPWD" => format!("257 \"/{}\" is the current directory", cwd.join("/")),
             "CWD" | "XCWD" | "CDUP" | "XCUP" => {
@@ -592,7 +592,7 @@ fn store(
     if !(shared.photo)(name) {
         let note = format!("The camera sent {name}, which is no photo, so it was refused");
         let _ = shared.tell.send(News::Note(note));
-        return Ok("553 colibri takes photos only".to_string());
+        return Ok("553 violetear takes photos only".to_string());
     }
     let Some(listener) = passive else {
         return Ok("425 Use PASV first".to_string());
@@ -716,7 +716,7 @@ fn receive(
     let (mut size, mut chunk, mut heard) = (0, vec![0; 1 << 16], Instant::now());
     loop {
         if stop.load(Ordering::Relaxed) {
-            return Err(std::io::Error::other("colibri stopped taking photos"));
+            return Err(std::io::Error::other("violetear stopped taking photos"));
         }
         match data.read(&mut chunk) {
             Ok(0) => return Ok(Ok(())),
@@ -896,7 +896,7 @@ mod tests {
         };
         // One connection stands from before the files until after them.
         let mut standing = TcpStream::connect(addr).unwrap();
-        (standing.write_all(b"USER colibri\r\nPASS k3m9xq2p7w\r\n")).unwrap();
+        (standing.write_all(b"USER violetear\r\nPASS k3m9xq2p7w\r\n")).unwrap();
         while receiver.logins == 0 {
             let heard = receiver.poll(Duration::from_millis(20));
             let connected = |heard: &Heard| matches!(heard, Heard::Transfer(now) if *now == Transfer::default());

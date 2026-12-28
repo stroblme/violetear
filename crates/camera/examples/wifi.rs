@@ -3,17 +3,17 @@
 //! forward a local port to its PTP/IP, connect, say who it is and the protocol it speaks, read its
 //! settings and fetch one live-view frame.
 //!
-//! `cargo run -p colibri-camera --example wifi -- <camera address> <user> [-v] [-- <ssh
+//! `cargo run -p violetear-camera --example wifi -- <camera address> <user> [-v] [-- <ssh
 //! options>…]`, with the address and user the camera's Access Authen. Info shows. It asks on the
 //! terminal whether the fingerprint matches the camera's and for the password, and answers ssh's
-//! prompt itself as colibri's askpass does. `wifi --russh <camera address> <user>` logs in as the
+//! prompt itself as violetear's askpass does. `wifi --russh <camera address> <user>` logs in as the
 //! phone does, with no `ssh` program, and takes the address as `host:port` too. `wifi --direct
 //! <host:port>` connects to a PTP/IP port forwarded by hand instead. `-v` dumps each container on
 //! stderr.
 
-use colibri_camera::{Camera, Frame, SETTINGS, label};
 use connect::{Failure, Way};
 use std::time::{Duration, Instant};
+use violetear_camera::{Camera, Frame, SETTINGS, label};
 
 mod connect;
 
@@ -23,7 +23,7 @@ fn main() -> Result<(), Failure> {
     if let Some(at) = args.iter().position(|a| a == "-v") {
         args.remove(at);
         tracing_subscriber::fmt()
-            .with_env_filter("colibri_camera=trace")
+            .with_env_filter("violetear_camera=trace")
             .with_writer(std::io::stderr)
             .init();
     }

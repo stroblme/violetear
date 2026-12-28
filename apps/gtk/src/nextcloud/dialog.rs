@@ -9,13 +9,13 @@ use crate::start::named_row;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_api::Error;
-use colibri_core::config::NextcloudAccount;
-use colibri_dav::login;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
+use violetear_api::Error;
+use violetear_core::config::NextcloudAccount;
+use violetear_dav::login;
 
 /// How often a sign-in asks whether the user has signed in yet.
 const POLL: Duration = Duration::from_secs(2);
@@ -400,7 +400,7 @@ impl Dialog {
         glib::spawn_future_local(async move {
             let (login, key) = (account.login.clone(), password.clone());
             let listed = off_thread("folders", move || {
-                colibri_dav::list_folders(&url, &login, &key)
+                violetear_dav::list_folders(&url, &login, &key)
             });
             let listed = listed.await;
             spinner.set_visible(false);

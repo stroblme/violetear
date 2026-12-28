@@ -151,7 +151,7 @@ impl Hdr {
 /// libpng compares with and each tag starting on a multiple of four bytes, where moxcms writes its
 /// own D50 and lets a tag follow a description of odd length.
 ///
-/// Its creation date is the day colibri first wrote one, 2026-12-19, where moxcms stamps the time
+/// Its creation date is the day violetear first wrote one, 2026-12-19, where moxcms stamps the time
 /// of the save, which the profile never meant, so two saves of one edit compare equal byte for
 /// byte.
 fn encoded(profile: &ColorProfile) -> Option<Vec<u8>> {

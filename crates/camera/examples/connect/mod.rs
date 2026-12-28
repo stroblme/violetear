@@ -1,14 +1,14 @@
 //! How the `wifi` and `card` examples reach a camera over Wi-Fi, as the Camera tab does: they read
 //! its key and show the fingerprint, log in to the SSH server it runs with Access Authen. on,
 //! forward a local port to its PTP/IP and connect. They ask on the terminal whether the fingerprint
-//! matches the camera's and for the password, and answer ssh's prompt as colibri's askpass does.
+//! matches the camera's and for the password, and answer ssh's prompt as violetear's askpass does.
 //! With `--russh` they read the key and log in as the phone does, with no `ssh` program.
 
-use colibri_camera::{Forward, PtpIp, login, ssh};
 use std::io::Write;
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::process::{Command, Stdio};
 use std::time::Instant;
+use violetear_camera::{Forward, PtpIp, login, ssh};
 
 pub type Failure = Box<dyn std::error::Error>;
 
@@ -23,7 +23,7 @@ pub enum Way {
         password: String,
         /// Where the phone's login goes in place of the system's `ssh`.
         russh: Option<SocketAddr>,
-        /// For ssh, after colibri's own.
+        /// For ssh, after violetear's own.
         options: Vec<String>,
     },
 }
@@ -84,7 +84,7 @@ impl Way {
     pub fn go(&self) -> Result<PtpIp, Failure> {
         let (mut asked, mut what) = (Instant::now(), "PTP/IP up");
         let link = match self {
-            Way::Direct(addr) => PtpIp::connect(*addr, "colibri")?,
+            Way::Direct(addr) => PtpIp::connect(*addr, "violetear")?,
             Way::Login {
                 user,
                 key,
@@ -93,7 +93,7 @@ impl Way {
                 ..
             } => {
                 what = "logged in through russh with PTP/IP up";
-                login::connect(*addr, user, key, password, "colibri")?
+                login::connect(*addr, user, key, password, "violetear")?
             }
             Way::Login {
                 host,
@@ -112,7 +112,7 @@ impl Way {
                 );
                 asked = Instant::now();
                 // The forward ends with the link.
-                PtpIp::through(up, "colibri")?
+                PtpIp::through(up, "violetear")?
             }
         };
         println!("{what} in {:.0} ms", asked.elapsed().as_secs_f64() * 1000.0);
@@ -121,7 +121,7 @@ impl Way {
 }
 
 /// What `e` says without the camera's address `host`, so the output can be shown around.
-fn unnamed(e: &colibri_camera::Error, host: &str) -> String {
+fn unnamed(e: &violetear_camera::Error, host: &str) -> String {
     e.to_string().replace(host, "the camera")
 }
 

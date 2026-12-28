@@ -1,9 +1,9 @@
 //! A remote library in one process: the server's handler on pipes, as ssh carries it, and the
 //! bytes fetched by a local `sh` in place of ssh, on a generated library in a temp dir.
 
-use colibri_core::import::{self, Item, Scan};
-use colibri_core::testing::{generate, wait};
-use colibri_core::{Coming, Event, Flag, Gps, Label, Meta, Query, sidecar};
+use violetear_core::import::{self, Item, Scan};
+use violetear_core::testing::{generate, wait};
+use violetear_core::{Coming, Event, Flag, Gps, Label, Meta, Query, sidecar};
 
 use crate::remote::RemoteLibrary;
 use crate::rpc::{self, Hello};
@@ -78,7 +78,7 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     library.unanalysed().unwrap();
     // The analysis pass's answers cross the wire too, whatever it has measured so far.
     library.similar(10, &Query::default()).unwrap();
-    let limits = colibri_core::quality::Thresholds::default();
+    let limits = violetear_core::quality::Thresholds::default();
     (library.quality_suspects("", &Query::default(), &limits)).unwrap();
 
     // A rating written on the host reads back from its sidecar there, beside the digiKam label
@@ -175,7 +175,7 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
         256,
         |_| false,
         |_, png| {
-            if let Err(crate::Error::Core(colibri_core::Error::Cancelled)) = png {
+            if let Err(crate::Error::Core(violetear_core::Error::Cancelled)) = png {
                 cancelled.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
         },
@@ -190,7 +190,7 @@ fn a_library_is_read_rated_and_fetched_over_the_wire() {
     // A RAW the host holds a smaller thumbnail of ends at the size asked for.
     let raw = "2025/2025-08 Alps/IMG_0106.DNG".to_string();
     let jpeg = std::fs::read(root.join("2025/2025-08 Alps/IMG_0106.JPG")).unwrap();
-    let dng = colibri_core::testing::dng(&jpeg, 1, "2025:08:03 06:43:56");
+    let dng = violetear_core::testing::dng(&jpeg, 1, "2025:08:03 06:43:56");
     std::fs::write(root.join(&raw), dng).unwrap();
     let width = |png: crate::Result<std::path::PathBuf>| {
         let png = std::fs::read(png.unwrap()).unwrap();
@@ -276,9 +276,9 @@ fn a_rename_stopped_on_the_host_is_put_back_as_its_server_opens() {
     std::fs::create_dir(&root).unwrap();
     // Parked by a run whose process has gone, a pid above the kernel's largest, whose journal
     // names no machine, as one from before the machine was kept.
-    std::fs::write(root.join(".colibri-rename-7-0-0"), "a").unwrap();
+    std::fs::write(root.join(".violetear-rename-7-0-0"), "a").unwrap();
     let journal = "4194304\x000\x000\x000\x000\x00a.jpg\x00b.jpg";
-    std::fs::write(root.join(".colibri-rename-7-0.journal"), journal).unwrap();
+    std::fs::write(root.join(".violetear-rename-7-0.journal"), journal).unwrap();
     let (server_in, client_out) = std::io::pipe().unwrap();
     let (client_in, server_out) = std::io::pipe().unwrap();
     let (served, cache) = (root.clone(), scratch.path().join("cache"));
@@ -377,7 +377,7 @@ fn an_import_lands_whole_on_the_host_or_not_at_all() {
     std::fs::write(year.join("a.jpg"), b"another").unwrap();
     let refused = |copied: &mut dyn FnMut(u64) -> bool| library.import(photo, copied).unwrap_err();
     let exists =
-        |why: crate::Error| matches!(why, crate::Error::Core(colibri_core::Error::Exists(_)));
+        |why: crate::Error| matches!(why, crate::Error::Core(violetear_core::Error::Exists(_)));
     std::fs::remove_file(year.join("a.jpg.xmp")).unwrap();
     assert!(exists(refused(&mut |_| true)));
     assert_eq!(std::fs::read(year.join("a.jpg")).unwrap(), b"another");
@@ -390,7 +390,7 @@ fn an_import_lands_whole_on_the_host_or_not_at_all() {
     std::fs::remove_file(year.join("a.jpg.xmp")).unwrap();
 
     let stopped = refused(&mut |_| false);
-    assert_eq!(stopped, colibri_core::Error::Cancelled.into());
+    assert_eq!(stopped, violetear_core::Error::Cancelled.into());
     std::fs::write(&cut, b"").unwrap();
     let short = refused(&mut |_| true).to_string();
     assert!(short.ends_with("1000 of 600004 bytes arrived"), "{short}");
@@ -440,7 +440,7 @@ fn a_root_the_host_cannot_open_is_refused_with_its_reason() {
 /// Every field of a photo, the zone among them, comes back off the wire as it went.
 #[test]
 fn a_photo_crosses_the_wire_whole() {
-    let mut photo: colibri_core::Photo = serde_json::from_value(serde_json::json!({
+    let mut photo: violetear_core::Photo = serde_json::from_value(serde_json::json!({
         "rel": "a/b.jpg", "kind": "Image", "size": 1, "mtime_ns": 2,
         "exif": {"taken": "2026-05-01T06:15:00", "zone": 7200, "make": "Canon", "model": "R6",
                  "lens": "", "copyright": "d", "focal_mm": 24.0, "aperture": 4.0,
@@ -453,7 +453,7 @@ fn a_photo_crosses_the_wire_whole() {
     photo.exif.gps = Some((46.0 + 1.0 / 3.0, 7.0 + 0.1));
     let back = serde_json::to_string(&photo).unwrap();
     assert_eq!(
-        serde_json::from_str::<colibri_core::Photo>(&back).unwrap(),
+        serde_json::from_str::<violetear_core::Photo>(&back).unwrap(),
         photo
     );
     assert_eq!(photo.exif.zone.map(|z| z.local_minus_utc()), Some(7200));

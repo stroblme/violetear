@@ -1,4 +1,4 @@
-//! Where an import comes from: the cards and cameras mounted, each one mounted while colibri runs
+//! Where an import comes from: the cards and cameras mounted, each one mounted while violetear runs
 //! offered in a toast, and the folders chosen.
 //!
 //! A card is a mount with a `DCIM` folder, and a camera one that gvfs mounts through gphoto2,
@@ -11,13 +11,13 @@ use crate::toasts::Toast;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_camera::{Found, Plugged};
 use gtk::{gio, glib};
 use std::cell::{OnceCell, RefCell};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
+use violetear_camera::{Found, Plugged};
 
 thread_local! {
     /// GIO's volume monitor, which lives only while it is held, so the process holds it.
@@ -155,7 +155,7 @@ fn offer(window: &Rc<Window>, found: Candidate, device: Option<String>, told: To
 
 /// The camera at the USB `device` where it is a Sony in PC Remote mode, told by its product id.
 fn remote(device: &str) -> Option<Found> {
-    let found = colibri_camera::find().unwrap_or_default();
+    let found = violetear_camera::find().unwrap_or_default();
     (found.into_iter()).find(|camera| camera.remote && camera.device() == device)
 }
 

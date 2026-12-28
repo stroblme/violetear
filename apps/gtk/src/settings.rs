@@ -5,11 +5,11 @@ use crate::content;
 use crate::shell::Shell;
 use crate::start::named_row;
 use adw::prelude::*;
-use colibri_core::config::{Config, Theme};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::Path;
 use std::rc::Rc;
+use violetear_core::config::{Config, Theme};
 
 /// The theme choices, in the order the combo row lists them.
 const THEMES: [(Theme, &str); 4] = [
@@ -75,14 +75,15 @@ impl Preferences {
     }
 
     /// Hide the folders at `paths` as picking them with Add Folders… does, which
-    /// `COLIBRI_BENCH_PREFS` cannot under Xvfb, answering one that is not a folder of the library.
+    /// `VIOLETEAR_BENCH_PREFS` cannot under Xvfb, answering one that is not a folder of the
+    /// library.
     #[cfg(feature = "bench")]
     pub fn hide(&self, paths: &[std::path::PathBuf]) -> Option<std::path::PathBuf> {
         let root = self.library.borrow().clone()?;
         hide_picked(&self.rows, &root, paths)
     }
 
-    /// The dialog, for `COLIBRI_BENCH_PREFS`.
+    /// The dialog, for `VIOLETEAR_BENCH_PREFS`.
     #[cfg(feature = "bench")]
     pub fn dialog(&self) -> &adw::PreferencesDialog {
         &self.dialog

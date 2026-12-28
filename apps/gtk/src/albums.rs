@@ -7,10 +7,10 @@
 
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::config::SmartAlbum;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use violetear_core::config::SmartAlbum;
 
 pub struct Albums {
     /// The albums' heading over their list.

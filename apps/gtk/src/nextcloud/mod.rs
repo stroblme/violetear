@@ -2,7 +2,7 @@
 //! Nextcloud Account…, a dialog that signs an account in through Nextcloud's Login Flow v2 and
 //! picks one of its folders, a level at a time, as the library.
 //!
-//! The sign-in happens in the user's browser, so colibri never sees their password, only the app
+//! The sign-in happens in the user's browser, so violetear never sees their password, only the app
 //! password Nextcloud hands it, which goes into the keyring (`keyring.rs`), while the config keeps
 //! the account's server, login and the folders opened. A server that refuses the password, as
 //! once the app password is revoked, has the account signed in again.
@@ -15,11 +15,11 @@ use crate::keyring;
 use crate::source::{Detached, Source, host_of};
 use crate::window::Window;
 use crate::work::off_thread;
-use colibri_api::Error;
-use colibri_core::config::{Config, NextcloudAccount};
-use colibri_dav::{DavLibrary, login};
 use gtk::glib;
 use std::rc::Rc;
+use violetear_api::Error;
+use violetear_core::config::{Config, NextcloudAccount};
+use violetear_dav::{DavLibrary, login};
 
 /// The WebDAV address of `account`'s files, ending in `/`.
 fn files(account: &NextcloudAccount) -> String {

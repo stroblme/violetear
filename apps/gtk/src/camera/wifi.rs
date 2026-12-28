@@ -2,16 +2,16 @@
 //! 2026-12-19), logged in to with the user and password its Access Authen. Info shows, which are
 //! typed into the dialog and never read from a file or the environment. The camera is named by
 //! its address or by the MAC address Access Authen. Info shows, which is found at an IP address
-//! anew each time the camera is reached (`colibri_camera::mac`, user decision 2026-12-23).
+//! anew each time the camera is reached (`violetear_camera::mac`, user decision 2026-12-23).
 //!
 //! The camera's key is read before anything is sent and trusted only once the user compared its
 //! fingerprint with the one the camera shows, and ssh then logs in trusting that key alone
-//! (`colibri_camera::ssh`), the fingerprint and a key that changed shown on a page of their own.
+//! (`violetear_camera::ssh`), the fingerprint and a key that changed shown on a page of their own.
 //! The dialog stays until the forward is up or says why it is not, and hands the forward to the
 //! Camera tab's session.
 //!
 //! A camera logged in to is kept app-wide (user decision 2026-12-19), its address, user and
-//! fingerprint in the config's `[[camera]]` tables and its key in a known_hosts file of colibri's
+//! fingerprint in the config's `[[camera]]` tables and its key in a known_hosts file of violetear's
 //! own, against which a later key is checked, and with Remember on its password in the keyring as
 //! Nextcloud's app passwords are. Its key tells it whatever address it is named by, so it is kept
 //! once.
@@ -22,13 +22,13 @@ use crate::start::named_row;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_camera::Forward;
-use colibri_camera::ssh::{self, Trust};
-use colibri_core::config::{Config, WifiCamera};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use violetear_camera::Forward;
+use violetear_camera::ssh::{self, Trust};
+use violetear_core::config::{Config, WifiCamera};
 
 /// What the camera needs set, which the dialog says above its rows.
 const NEEDS: &str = "Turn on PC Remote and Access Authen. in the camera’s Network menu and unplug its USB cable. Access Authen. Info shows user and password.";
@@ -40,8 +40,8 @@ const COMPARE: &str =
 /// What a session over Wi-Fi logs in with, which the Camera tab keeps to connect again.
 #[derive(Clone)]
 pub struct Login {
-    /// The camera's address, or its MAC address in the one form [`colibri_camera::mac::parse`]
-    /// gives, which names it in the config, colibri's known_hosts and the keyring.
+    /// The camera's address, or its MAC address in the one form [`violetear_camera::mac::parse`]
+    /// gives, which names it in the config, violetear's known_hosts and the keyring.
     pub address: String,
     pub user: String,
     pub password: String,
@@ -52,18 +52,19 @@ pub struct Login {
 }
 
 impl Login {
-    /// Log in and forward the camera's PTP/IP, colibri itself answering ssh's prompt.
-    pub fn open(&self) -> colibri_camera::Result<Forward> {
+    /// Log in and forward the camera's PTP/IP, violetear itself answering ssh's prompt.
+    pub fn open(&self) -> violetear_camera::Result<Forward> {
         #[cfg(feature = "bench")]
         if let Some(port) = stand_in() {
             return match self.key == offered() {
                 true => Ok(Forward::stand_in(port)),
-                false => Err(colibri_camera::Error::Key),
+                false => Err(violetear_camera::Error::Key),
             };
         }
-        let askpass = std::env::current_exe()
-            .map_err(|e| colibri_camera::Error::Link(format!("cannot find colibri itself: {e}")))?;
-        let (address, user) = (colibri_camera::mac::reach(&self.address)?, &self.user);
+        let askpass = std::env::current_exe().map_err(|e| {
+            violetear_camera::Error::Link(format!("cannot find violetear itself: {e}"))
+        })?;
+        let (address, user) = (violetear_camera::mac::reach(&self.address)?, &self.user);
         Forward::open(&address, user, &self.key, &self.password, &askpass, &[])
     }
 }
@@ -345,7 +346,7 @@ impl Dialog {
     fn address(&self) -> String {
         let text = self.address.text();
         let text = text.trim();
-        colibri_camera::mac::parse(text).unwrap_or_else(|| text.to_string())
+        violetear_camera::mac::parse(text).unwrap_or_else(|| text.to_string())
     }
 
     /// Offer Connect where the rows read and nothing is under way.
@@ -473,7 +474,7 @@ impl Dialog {
             };
             let known = match known(&known_hosts()) {
                 Ok(known) => known,
-                Err(e) => return this.failed(&format!("Cannot read colibri’s known_hosts: {e}")),
+                Err(e) => return this.failed(&format!("Cannot read violetear’s known_hosts: {e}")),
             };
             match ssh::trust(&known, &login.address, &key) {
                 Trust::Known => this.log_in(Login { key, ..login }),
@@ -565,7 +566,7 @@ fn page(title: &str, tag: &str, content: &impl IsA<gtk::Widget>) -> adw::Navigat
 }
 
 /// Remember the camera `login` logged in to: its address, user and fingerprint in the config, its
-/// key in colibri's known_hosts and, as `login` says, its password in the keyring, a keyring that
+/// key in violetear's known_hosts and, as `login` says, its password in the keyring, a keyring that
 /// refuses it saying so once while the session goes on. What was kept of it under another address
 /// goes.
 fn remember(window: &Rc<Window>, login: &Login) {
@@ -616,8 +617,8 @@ fn remembered(config: &mut Config, camera: WifiCamera) -> Vec<WifiCamera> {
     before
 }
 
-/// `known`, the text of colibri's known_hosts, without the keys of cameras no longer in the config,
-/// as one whose table was removed by hand.
+/// `known`, the text of violetear's known_hosts, without the keys of cameras no longer in the
+/// config, as one whose table was removed by hand.
 fn listed(shell: &Shell, known: &str) -> String {
     let config = shell.config.borrow();
     let cameras: Vec<&str> = config.cameras.iter().map(|c| c.address.as_str()).collect();
@@ -659,10 +660,10 @@ pub fn toast(why: &str) -> adw::Toast {
     adw::Toast::builder().custom_title(&label).build()
 }
 
-/// colibri's own known_hosts, the keys of the cameras logged in to, in its state directory and never
-/// ssh's own.
+/// violetear's own known_hosts, the keys of the cameras logged in to, in its state directory and
+/// never ssh's own.
 fn known_hosts() -> PathBuf {
-    colibri_core::paths::state_dir().join("camera_known_hosts")
+    violetear_core::paths::state_dir().join("camera_known_hosts")
 }
 
 /// What the known_hosts at `path` holds, nothing where it is not there yet.
@@ -679,17 +680,17 @@ fn rewrite(path: &Path, change: impl FnOnce(&str) -> String) -> Result<(), Strin
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    (colibri_core::fs::write(path, text.as_bytes(), None)).map_err(|e| e.to_string())?;
+    (violetear_core::fs::write(path, text.as_bytes(), None)).map_err(|e| e.to_string())?;
     Ok(())
 }
 
 /// The key the camera at `address` offers, or the drills' made-up one.
-fn scan(address: &str) -> colibri_camera::Result<String> {
+fn scan(address: &str) -> violetear_camera::Result<String> {
     #[cfg(feature = "bench")]
     if stand_in().is_some() {
         return Ok(offered().to_string());
     }
-    colibri_camera::ssh::scan(&colibri_camera::mac::reach(address)?)
+    violetear_camera::ssh::scan(&violetear_camera::mac::reach(address)?)
 }
 
 /// The port of the drill's fake PTP/IP responder, which stands in for every camera's forward
@@ -818,7 +819,7 @@ mod tests {
     #[test]
     fn a_kept_key_is_known_then_a_changed_one_stops() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("state/colibri/camera_known_hosts");
+        let path = dir.path().join("state/violetear/camera_known_hosts");
         let (host, key) = ("192.168.1.20", KEY);
         let other =
             "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA/fjEgkp6yM1eaLSa5vsFBwyIT5DJLgiM9fAqrJziY4";

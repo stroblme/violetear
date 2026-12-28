@@ -19,12 +19,12 @@ use crate::views::Front;
 use crate::window::Window;
 use crate::{cull, menu};
 use adw::prelude::*;
-use colibri_core::Flag;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
+use violetear_core::Flag;
 
 /// The room between two tiles, in logical pixels.
 const GAP: i32 = 12;
@@ -274,7 +274,7 @@ impl Survey {
         let fitted = gtk::AspectFrame::builder()
             .obey_child(false)
             .child(&photo)
-            .css_classes(["colibri-photo"])
+            .css_classes(["violetear-photo"])
             .build();
         let frame = gtk::Overlay::builder()
             .child(&fitted)
@@ -290,7 +290,7 @@ impl Survey {
             .build();
         content.append(&frame);
         content.append(&badges.strip);
-        let root = gtk::Box::builder().css_classes(["colibri-tile"]).build();
+        let root = gtk::Box::builder().css_classes(["violetear-tile"]).build();
         root.append(&content);
 
         let click = gtk::GestureClick::new();
@@ -349,7 +349,7 @@ impl Survey {
         tile.badges.show(&photo);
         set_class(
             &tile.content,
-            "colibri-rejected",
+            "violetear-rejected",
             photo.meta.flag == Flag::Reject,
         );
         let (texture, why) = match self.decodes.get(&photo.rel) {
@@ -440,7 +440,7 @@ impl Survey {
     fn set_active(&self, at: usize) {
         self.active.set(at);
         for (i, tile) in self.tiles.borrow().iter().enumerate() {
-            set_class(&tile.root, "colibri-active", i == at);
+            set_class(&tile.root, "violetear-active", i == at);
         }
         if let Some(window) = self.window.upgrade() {
             window.sync_info();
@@ -575,7 +575,7 @@ impl Survey {
         self.decodes.clear();
     }
 
-    /// Press `key` alone in survey, as `COLIBRI_BENCH_SURVEY` does.
+    /// Press `key` alone in survey, as `VIOLETEAR_BENCH_SURVEY` does.
     #[cfg(feature = "bench")]
     pub fn press(&self, key: gdk::Key) -> bool {
         self.key(key, gdk::ModifierType::empty())
@@ -590,7 +590,7 @@ impl Survey {
         (self.page.imp().laid.get(), painted.count(), tiles.len())
     }
 
-    /// The longest side of the photos the tiles show, for `COLIBRI_BENCH_SURVEY`.
+    /// The longest side of the photos the tiles show, for `VIOLETEAR_BENCH_SURVEY`.
     #[cfg(feature = "bench")]
     pub fn longest(&self) -> u32 {
         let tiles = self.tiles.borrow();
@@ -601,7 +601,7 @@ impl Survey {
 
     /// The tiles, the active one, how many photos are held decoded, and of the tiles painted how
     /// many have the outline's frame as large as the photo is drawn, for
-    /// `COLIBRI_BENCH_SURVEY_FOLLOW`.
+    /// `VIOLETEAR_BENCH_SURVEY_FOLLOW`.
     #[cfg(feature = "bench")]
     pub fn state(&self) -> (Vec<Item>, usize, usize, usize) {
         let tiles = self.tiles.borrow();
@@ -711,7 +711,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Tiles {
-        const NAME: &'static str = "ColibriTiles";
+        const NAME: &'static str = "VioletearTiles";
         type Type = super::Tiles;
         type ParentType = gtk::Widget;
     }
@@ -764,9 +764,9 @@ glib::wrapper! {
 /// The outline around the active tile's photo, kept clear of the photo and drawn within the
 /// tile's padding, so moving it moves nothing.
 pub fn css() -> &'static str {
-    ".colibri-tile { padding: 6px; } \
-     .colibri-tile .colibri-photo { outline: 2px solid transparent; outline-offset: 2px; } \
-     .colibri-tile.colibri-active .colibri-photo { outline-color: var(--accent-color); }"
+    ".violetear-tile { padding: 6px; } \
+     .violetear-tile .violetear-photo { outline: 2px solid transparent; outline-offset: 2px; } \
+     .violetear-tile.violetear-active .violetear-photo { outline-color: var(--accent-color); }"
 }
 
 #[cfg(test)]

@@ -14,13 +14,13 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
-use colibri_api::{Error, Result};
-use colibri_core::fs::Etag;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use roxmltree::{Document, Node};
 use ureq::http::{self, Method, Response};
 use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
 use ureq::{AsSendBody, Body, SendBody};
+use violetear_api::{Error, Result};
+use violetear_core::fs::Etag;
 
 use crate::lock;
 
@@ -249,7 +249,7 @@ impl Server {
     pub fn load(&self, rel: &str) -> Result<Option<(Vec<u8>, String)>> {
         let request = self.request("GET", &self.url(rel)).body(());
         let mut response = match self.send(rel, request) {
-            Err(Error::Core(colibri_core::Error::NotFound(_))) => return Ok(None),
+            Err(Error::Core(violetear_core::Error::NotFound(_))) => return Ok(None),
             sent => sent?,
         };
         let etag = etag_of(&response, "etag").unwrap_or_default();
@@ -272,7 +272,9 @@ impl Server {
                     .header("If-Match", etag)
                     .body(());
                 match self.send(rel, asked) {
-                    Err(Error::Core(colibri_core::Error::ChangedOnDisk { .. })) => "a strong etag",
+                    Err(Error::Core(violetear_core::Error::ChangedOnDisk { .. })) => {
+                        "a strong etag"
+                    }
                     asked => return asked.map(|_| ()),
                 }
             }
@@ -308,7 +310,7 @@ impl Server {
             request = request.header("If-Match", tag);
         }
         let mut response = match self.send(rel, request.body(())) {
-            Err(Error::Core(colibri_core::Error::ChangedOnDisk { .. })) => return Err(changed()),
+            Err(Error::Core(violetear_core::Error::ChangedOnDisk { .. })) => return Err(changed()),
             sent => sent?,
         };
         if !strong(tag) {
@@ -335,7 +337,7 @@ impl Server {
 
     /// Write `bytes` to the file at `rel`, where it is still at `etag`, or with `None` where
     /// nothing is there yet, and answer its new etag where the server says it. A change made
-    /// meanwhile is refused as [`colibri_core::Error::ChangedOnDisk`].
+    /// meanwhile is refused as [`violetear_core::Error::ChangedOnDisk`].
     pub fn put(&self, rel: &str, bytes: &[u8], etag: Option<&str>) -> Result<Option<String>> {
         let request = self.request("PUT", &self.url(rel));
         let request = match etag {
@@ -399,7 +401,7 @@ impl Server {
                         }
                     }
                 }
-                Err(Error::Core(colibri_core::Error::NotFound(_))) => {}
+                Err(Error::Core(violetear_core::Error::NotFound(_))) => {}
                 Err(_) => lock(&self.left).push(upload),
             }
         }
@@ -412,8 +414,8 @@ impl Server {
         Ok(())
     }
 
-    /// Rename the file at `from` to `to`, refused as [`colibri_core::Error::Exists`] where something
-    /// holds `to`, or where the file a `gate` names is not at its etag any more.
+    /// Rename the file at `from` to `to`, refused as [`violetear_core::Error::Exists`] where
+    /// something holds `to`, or where the file a `gate` names is not at its etag any more.
     pub fn rename(&self, from: &str, to: &str, gate: Option<&(String, String)>) -> Result<()> {
         let request = match gate {
             Some(gate) => self.gated("MOVE", from, gate),
@@ -424,8 +426,8 @@ impl Server {
             .header("Overwrite", "F")
             .body(());
         match self.send(from, request) {
-            Err(Error::Core(colibri_core::Error::ChangedOnDisk { .. })) => {
-                Err(colibri_core::Error::Exists(to.to_string()).into())
+            Err(Error::Core(violetear_core::Error::ChangedOnDisk { .. })) => {
+                Err(violetear_core::Error::Exists(to.to_string()).into())
             }
             sent => sent.map(drop),
         }
@@ -436,7 +438,7 @@ impl Server {
     pub fn heeds_if(&self, rel: &str, bytes: &[u8]) -> Result<()> {
         let other = (rel.to_string(), "\"another\"".to_string());
         match self.send(rel, self.gated("PUT", rel, &other).body(bytes)) {
-            Err(Error::Core(colibri_core::Error::ChangedOnDisk { .. })) => Ok(()),
+            Err(Error::Core(violetear_core::Error::ChangedOnDisk { .. })) => Ok(()),
             Err(e) => Err(e),
             Ok(_) => Err(Error::Remote(format!(
                 "{} ignores the If header, without which a rename cut short cannot be put back safely",
@@ -445,8 +447,8 @@ impl Server {
         }
     }
 
-    /// Delete the file at `rel`, one of colibri's own, for good, which Nextcloud's trash bin would
-    /// keep otherwise.
+    /// Delete the file at `rel`, one of violetear's own, for good, which Nextcloud's trash bin
+    /// would keep otherwise.
     pub fn forget(&self, rel: &str) -> Result<()> {
         self.forget_at(rel, "")
     }
@@ -496,9 +498,9 @@ impl Server {
     /// Write Nextcloud's preview of the file `fileid`, `edge` pixels at most either way, into
     /// `into`, and answer the extension of its kind among [`PREVIEWS`], or `None` where the server
     /// says with a 404 that it makes none, as for a format it has no provider for, or sends an
-    /// image of a kind colibri does not decode. A plain WebDAV server, which has no previews, and
+    /// image of a kind violetear does not decode. A plain WebDAV server, which has no previews, and
     /// an answer that is no image, as a login page some proxy sends, are refused as
-    /// [`colibri_core::Error::NotFound`].
+    /// [`violetear_core::Error::NotFound`].
     pub fn preview(
         &self,
         fileid: i64,
@@ -506,7 +508,7 @@ impl Server {
         into: &mut impl Write,
     ) -> Result<Option<&'static str>> {
         let none = || {
-            Error::Core(colibri_core::Error::NotFound(format!(
+            Error::Core(violetear_core::Error::NotFound(format!(
                 "a preview of {fileid}"
             )))
         };
@@ -515,7 +517,7 @@ impl Server {
         };
         let url = format!("{previews}?fileId={fileid}&x={edge}&y={edge}&a=1");
         let mut response = match self.send("a preview", self.request("GET", &url).body(())) {
-            Err(Error::Core(colibri_core::Error::NotFound(_))) => return Ok(None),
+            Err(Error::Core(violetear_core::Error::NotFound(_))) => return Ok(None),
             response => response?,
         };
         let kind = (response.headers().get("content-type"))
@@ -558,15 +560,17 @@ impl Server {
         match response.status().as_u16() {
             200..=299 => Ok(response),
             401 => Err(Error::Login(format!("{} refused the login", self.host))),
-            404 => Err(Error::Core(colibri_core::Error::NotFound(what.to_string()))),
-            412 => Err(Error::Core(colibri_core::Error::ChangedOnDisk {
+            404 => Err(Error::Core(violetear_core::Error::NotFound(
+                what.to_string(),
+            ))),
+            412 => Err(Error::Core(violetear_core::Error::ChangedOnDisk {
                 current: UNKNOWN,
             })),
             status => {
                 let said = format!("{} answered {status} for {what}", self.host);
                 Err(match status {
                     // Refused as asked, as a locked file's 423, so nothing was done.
-                    400..=499 => Error::Core(colibri_core::Error::Io(said)),
+                    400..=499 => Error::Core(violetear_core::Error::Io(said)),
                     _ => Error::Remote(said),
                 })
             }

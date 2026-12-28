@@ -7,8 +7,8 @@
 //! so no two are the same and a library knows those it has. A preview lies on black where the photo
 //! has another shape, as a camera makes it.
 //!
-//! `cargo run -p colibri-camera --example stand-in -- <port> <photo.jpg>…`. It prints the user, the
-//! password and the key's fingerprint, and takes these on its stdin, a line each, until it is
+//! `cargo run -p violetear-camera --example stand-in -- <port> <photo.jpg>…`. It prints the user,
+//! the password and the key's fingerprint, and takes these on its stdin, a line each, until it is
 //! killed.
 //!
 //! - `press` fires its own shutter, `raw on` saves a RAW without a byte beside each JPEG, and
@@ -26,12 +26,12 @@
 //! - `hang up` closes every connection and takes new ones
 
 use chrono::DateTime;
-use colibri_camera::card::{self, File, Kind, Shot, Size, Slot};
-use colibri_camera::stand_in::{PASSWORD, StandIn, USER};
-use colibri_camera::{Fake, SETTINGS, ssh};
 use image::codecs::jpeg::JpegEncoder;
 use image::{DynamicImage, imageops};
 use std::sync::Arc;
+use violetear_camera::card::{self, File, Kind, Shot, Size, Slot};
+use violetear_camera::stand_in::{PASSWORD, StandIn, USER};
+use violetear_camera::{Fake, SETTINGS, ssh};
 
 /// 2026-12-24 08:00 in UTC, when the card's newest shot was taken, a minute after the one before.
 const NEWEST: u64 = 1_798_099_200_000;

@@ -24,7 +24,6 @@ use crate::toasts::{Toast, Toasts};
 use crate::work::Serial;
 use crate::{actions, fade, grid, palette, sidebar, start};
 use adw::prelude::*;
-use colibri_core::config::Config;
 use gtk::{gdk, glib};
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashSet;
@@ -32,6 +31,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
+use violetear_core::config::Config;
 
 /// Sidebar collapse width in sp: the default sidebar beside a 480 px column. Larger interface
 /// fonts collapse sooner because the sidebar's rows grow.
@@ -186,7 +186,7 @@ impl Window {
         sidebar_column.add_top_bar(&sidebar_header);
 
         let header = adw::HeaderBar::new();
-        let title = adw::WindowTitle::new("Colibri", "");
+        let title = adw::WindowTitle::new("Violetear", "");
         header.set_title_widget(Some(&title));
         // In the header that never goes away, so a hidden sidebar comes back without the
         // keyboard.
@@ -269,13 +269,13 @@ impl Window {
         let content = column(&root, &banner, &empty);
         let main = gtk::Overlay::builder()
             .child(&content)
-            .css_classes(["colibri-main"])
+            .css_classes(["violetear-main"])
             .build();
         main.add_overlay(busy.widget());
         toolbar.set_content(Some(&main));
         // One flat background across the sidebar, the chrome and the photos.
-        sidebar_column.add_css_class("colibri-flat");
-        toolbar.add_css_class("colibri-flat");
+        sidebar_column.add_css_class("violetear-flat");
+        toolbar.add_css_class("violetear-flat");
 
         // ponytail: a plain `GtkPaned`, so the sidebar can be dragged, which
         // `AdwOverlaySplitView` cannot do. A narrow window hides the sidebar through a
@@ -288,12 +288,12 @@ impl Window {
             .position(SIDEBAR_WIDTH)
             .build();
         // The handle is the paned's own pixel, so the paned is flat too.
-        split.add_css_class("colibri-flat");
+        split.add_css_class("violetear-flat");
         let toasts = Toasts::new(&split);
 
         let window = adw::ApplicationWindow::builder()
             .application(app)
-            .title("Colibri")
+            .title("Violetear")
             .default_width(1100)
             .default_height(760)
             .content(toasts.widget())
@@ -310,8 +310,8 @@ impl Window {
             });
         });
         crate::source::set_hidden(&shell.config.borrow().libraries);
-        colibri_api::transfer::set_limit_gib(shell.config.borrow().remote_cache_gib);
-        let writes = Serial::new("colibri-writes");
+        violetear_api::transfer::set_limit_gib(shell.config.borrow().remote_cache_gib);
+        let writes = Serial::new("violetear-writes");
         let palette = palette::State::default();
         let kept = palette.clone();
         window.connect_close_request(move |_| {
@@ -512,7 +512,7 @@ impl Window {
             self.timeline.refresh(self);
         }
         if old.remote_cache_gib != new.remote_cache_gib {
-            colibri_api::transfer::set_limit_gib(new.remote_cache_gib);
+            violetear_api::transfer::set_limit_gib(new.remote_cache_gib);
         }
         if old.libraries != new.libraries {
             crate::source::set_hidden(&new.libraries);
@@ -587,7 +587,7 @@ impl Window {
 
     /// Fill the operation bar of an opening by how much of `coming` has landed, once the walk
     /// has listed what it reads.
-    pub(crate) fn fill_loading(&self, coming: &colibri_core::Coming) {
+    pub(crate) fn fill_loading(&self, coming: &violetear_core::Coming) {
         if let Some(loading) = self.loading.borrow().as_ref().filter(|_| coming.listed > 0) {
             loading.fill(1.0 - coming.photos.len() as f64 / coming.listed as f64);
         }
@@ -699,14 +699,14 @@ fn install_collapse(
 
 /// The chrome's own CSS, once for the display.
 ///
-/// `.colibri-flat` puts the sidebar, the headers and the main column on the view's background,
+/// `.violetear-flat` puts the sidebar, the headers and the main column on the view's background,
 /// where the window's would band against it. A divider under the pointer takes the accent colour
 /// without changing size, so it says it can be dragged before it is. `box-shadow: none` is what
 /// makes that visible at all, as Adwaita draws the line as an inset shadow covering the handle.
 /// One being dragged is 3 px wide and keeps a colour once the pointer has left it at its end, its
 /// rule standing before the hover's, which colours it until then.
 /// The toasts' pile spaces them itself, so each toast drops Adwaita's margin. The toggles and
-/// buttons of a sidebar row marked `.colibri-compact` take a narrow padding and no minimum width,
+/// buttons of a sidebar row marked `.violetear-compact` take a narrow padding and no minimum width,
 /// which shows only where the sidebar is too narrow to stretch them past it, and a compact flow
 /// box's slots drop their padding, so its buttons line up with the rows around it.
 pub fn install_css() {
@@ -715,18 +715,18 @@ pub fn install_css() {
     };
     let provider = gtk::CssProvider::new();
     provider.load_from_string(&format!(
-        ".colibri-flat, .colibri-flat:backdrop, \
-           .colibri-flat > revealer > box, .colibri-flat > revealer > box:backdrop {{ \
+        ".violetear-flat, .violetear-flat:backdrop, \
+           .violetear-flat > revealer > box, .violetear-flat > revealer > box:backdrop {{ \
            background-color: var(--view-bg-color); }} \
-         .colibri-flat > revealer > box {{ box-shadow: none; }} \
+         .violetear-flat > revealer > box {{ box-shadow: none; }} \
          paned.dragging > separator {{ min-width: 3px; min-height: 3px; \
            background-color: var(--border-color); }} \
          paned > separator:hover {{ box-shadow: none; background-color: var(--accent-bg-color); }} \
-         .colibri-toasts toast {{ margin: 0; }} \
-         .colibri-compact > toggle, .colibri-compact > button, \
-           .colibri-compact > flowboxchild > button {{ \
+         .violetear-toasts toast {{ margin: 0; }} \
+         .violetear-compact > toggle, .violetear-compact > button, \
+           .violetear-compact > flowboxchild > button {{ \
            min-width: 0; padding-left: 4px; padding-right: 4px; }} \
-         .colibri-compact > flowboxchild {{ padding: 0; }} \
+         .violetear-compact > flowboxchild {{ padding: 0; }} \
          {} {} {} {} {} {} {} {} {} {} {} {}",
         fade::css(),
         grid::css(),

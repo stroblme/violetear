@@ -10,13 +10,13 @@
 
 use crate::item::Item;
 use crate::window::Window;
-use colibri_core::cluster::{self, Cluster};
 use gtk::prelude::*;
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 use shumate::prelude::*;
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
+use violetear_core::cluster::{self, Cluster};
 
 /// A marker's edge in pixels.
 pub const PIN: i32 = 48;
@@ -55,7 +55,7 @@ impl Pin {
         let frame = gtk::Overlay::builder()
             .child(&square)
             .overflow(gtk::Overflow::Hidden)
-            .css_classes(["colibri-pin"])
+            .css_classes(["violetear-pin"])
             .build();
         frame.add_overlay(&picture);
         let n = members.len();
@@ -64,7 +64,7 @@ impl Pin {
                 .label(n.to_string())
                 .halign(gtk::Align::End)
                 .valign(gtk::Align::Start)
-                .css_classes(["colibri-pin-count"])
+                .css_classes(["violetear-pin-count"])
                 .build();
             frame.add_overlay(&count);
         }
@@ -101,7 +101,7 @@ impl Pin {
             .build();
         let frame = gtk::Overlay::builder()
             .child(&square)
-            .css_classes(["colibri-pin"])
+            .css_classes(["violetear-pin"])
             .build();
         let label = gtk::Label::builder()
             .label(format!("+{}", rest.len()))
@@ -172,7 +172,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Past {
-        const NAME: &'static str = "ColibriPastLayout";
+        const NAME: &'static str = "VioletearPastLayout";
         type Type = super::Past;
         type ParentType = gtk::LayoutManager;
     }
@@ -306,13 +306,13 @@ fn select(window: &Rc<Window>, rels: &[String], open: Option<&str>) {
 /// The markers' CSS: a rounded thumbnail in a white frame, outlined in the accent colour while
 /// its photos are selected, with a count in a dark pill.
 pub fn css() -> &'static str {
-    ".colibri-pin { border-radius: 8px; border: 2px solid white; \
+    ".violetear-pin { border-radius: 8px; border: 2px solid white; \
        background-color: var(--view-bg-color); box-shadow: 0 1px 4px alpha(black, 0.45); } \
-     .colibri-pin.selected { border-color: var(--accent-bg-color); \
+     .violetear-pin.selected { border-color: var(--accent-bg-color); \
        box-shadow: 0 0 0 2px var(--accent-bg-color), 0 1px 4px alpha(black, 0.45); } \
-     map-marker:focus-visible > .colibri-pin { outline: 2px solid var(--accent-color); \
+     map-marker:focus-visible > .violetear-pin { outline: 2px solid var(--accent-color); \
        outline-offset: 2px; } \
-     .colibri-pin-count { margin: 2px; padding: 0 5px; border-radius: 99px; \
+     .violetear-pin-count { margin: 2px; padding: 0 5px; border-radius: 99px; \
        background-color: alpha(black, 0.7); color: white; font-size: smaller; \
        font-weight: bold; font-feature-settings: \"tnum\"; }"
 }

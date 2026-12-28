@@ -2,10 +2,10 @@
 //! the crop's handles and drags by the core's rules (`develop::crop`), and the discs.
 
 use super::overlay::Tool;
-use colibri_core::develop::crop::{self, Edges};
-use colibri_core::develop::geometry::{self, Crop};
-use colibri_core::develop::{Geometry, LensCorrection, Params, Spot};
 use gtk::cairo;
+use violetear_core::develop::crop::{self, Edges};
+use violetear_core::develop::geometry::{self, Crop};
+use violetear_core::develop::{Geometry, LensCorrection, Params, Spot};
 
 /// The cursor over what a press would take.
 pub(super) fn cursor(edges: Edges) -> &'static str {
@@ -294,7 +294,7 @@ pub(super) fn stroke(cr: &cairo::Context, width: f64, colour: Option<[f64; 3]>) 
 mod tests {
     use super::*;
     use crate::loupe::split::tests::case;
-    use colibri_core::develop::{Lens, Pipeline};
+    use violetear_core::develop::{Lens, Pipeline};
 
     #[test]
     fn a_line_is_levelled_by_the_angle_it_is_off() {

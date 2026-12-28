@@ -108,7 +108,7 @@ The files image.onnx, text.onnx and tokenizer.json are a changed copy of SigLIP 
 The original is https://huggingface.co/google/siglip2-base-patch32-256 under the Apache License 2.0.
 They were made from its ONNX form at {REPO} in revision {REVISION}.
 
-The colibri project changed all three files with its script build-aux/content-model.py.
+The violetear project changed all three files with its script build-aux/content-model.py.
 In image.onnx the weights of the matrix products are rounded to 8 bits, and those of the fc2 layers to 4 bits.
 In text.onnx the word table is rounded to 8 bits and the weights of the matrix products to 4 bits.
 In tokenizer.json the same tokenizer is written in the form of version 1.0 of the tokenizers library.
@@ -235,7 +235,7 @@ def make(cache, out):
 
 
 def vectors(part, inputs):
-    """The unit vectors a part of the model gives, each input run alone and on one thread as in colibri."""
+    """The unit vectors a part of the model gives, each input run alone and on one thread as in violetear."""
     options = onnxruntime.SessionOptions()
     options.intra_op_num_threads = 1
     session = onnxruntime.InferenceSession(part, options, providers=["CPUExecutionProvider"])
@@ -297,7 +297,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("out", type=Path, help="the folder of the three files")
     parser.add_argument(
-        "--cache", type=Path, default=Path.home() / ".cache/colibri-content-model", help="where the downloads are kept"
+        "--cache", type=Path, default=Path.home() / ".cache/violetear-content-model", help="where the downloads are kept"
     )
     parser.add_argument("--check", action="store_true", help="score the files in the folder and make nothing")
     args = parser.parse_args()

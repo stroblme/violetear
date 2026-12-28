@@ -12,11 +12,11 @@ use crate::fade;
 use crate::item::Item;
 use crate::views::Front;
 use crate::window::{Window, photos};
-use colibri_core::{Flag, Label, Meta, Photo};
 use gtk::{gdk, glib};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use violetear_core::{Flag, Label, Meta, Photo};
 
 /// What a culling key does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -238,7 +238,7 @@ fn walked(steps: &[(Item, Meta, Meta)], back: bool) -> Vec<(Item, Meta)> {
             };
             (
                 item.clone(),
-                colibri_core::sidecar::merged(&item.meta(), from, to),
+                violetear_core::sidecar::merged(&item.meta(), from, to),
             )
         })
         .collect()
@@ -330,7 +330,7 @@ mod tests {
     fn a_photos_partners_share_its_folder_and_its_stem() {
         let photo = |rel: &str| Photo {
             rel: rel.to_string(),
-            kind: colibri_core::Kind::Image,
+            kind: violetear_core::Kind::Image,
             size: 1,
             mtime_ns: 1,
             exif: Default::default(),
@@ -362,7 +362,7 @@ mod tests {
         };
         let item = Item::new(Photo {
             rel: "a.jpg".to_string(),
-            kind: colibri_core::Kind::Image,
+            kind: violetear_core::Kind::Image,
             size: 1,
             mtime_ns: 1,
             exif: Default::default(),

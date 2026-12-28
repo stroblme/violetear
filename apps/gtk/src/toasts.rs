@@ -71,7 +71,7 @@ impl Toasts {
             .property("margin-end", 12)
             .property("margin-bottom", 24)
             .build();
-        pile.add_css_class("colibri-toasts");
+        pile.add_css_class("violetear-toasts");
         let overlay = gtk::Overlay::builder().child(child).build();
         overlay.add_overlay(&pile);
         let free = Rc::new(glib::WeakRef::new());
@@ -332,7 +332,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Pile {
-        const NAME: &'static str = "ColibriToastPile";
+        const NAME: &'static str = "VioletearToastPile";
         type Type = super::Pile;
         type ParentType = gtk::Box;
     }

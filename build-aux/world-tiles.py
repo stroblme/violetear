@@ -44,7 +44,7 @@ KINDS = {"water": "Polygon", "boundary": "LineString", "landuse": "Polygon", "wa
 
 def read(name):
     """A Natural Earth dataset, such as 50m/physical/ne_50m_ocean, as (shape, record) pairs."""
-    request = urllib.request.Request(f"{NATURAL_EARTH}/{name}.zip", headers={"User-Agent": "colibri-world-tiles"})
+    request = urllib.request.Request(f"{NATURAL_EARTH}/{name}.zip", headers={"User-Agent": "violetear-world-tiles"})
     with urllib.request.urlopen(request) as answer:
         archive = zipfile.ZipFile(io.BytesIO(answer.read()))
     base = name.rsplit("/", 1)[1]

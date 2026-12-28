@@ -9,9 +9,9 @@
 //! A photosite is only ever raised, as its light was at least what the sensor held.
 //!
 //! Where all three colours are blown the guess has nothing to go by and would leave the white
-//! balance's gains as a pink cast, which darktable's tone mapping bleaches and colibri's roll-off,
-//! which keeps the hue, does not. So as the last of the colours fills up, all three go to the
-//! largest of them here, white.
+//! balance's gains as a pink cast, which darktable's tone mapping bleaches and violetear's
+//! roll-off, which keeps the hue, does not. So as the last of the colours fills up, all three go to
+//! the largest of them here, white.
 
 use rayon::prelude::*;
 

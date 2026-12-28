@@ -10,15 +10,15 @@
 pub mod card;
 
 use card::{Card, CardCommand, CardNews, Fetch};
-use colibri_camera::card::{ARW, File, JPEG, Shot as CardShot};
-use colibri_camera::ftp::{Heard, Receiver, Transfer, Upload, left};
-use colibri_camera::{Frame, Prop, SETTINGS, Shot, Transport, Value};
-use colibri_core::import::{Hashes, Held, Trash, land_shot};
-use colibri_core::{Error, Kind};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
+use violetear_camera::card::{ARW, File, JPEG, Shot as CardShot};
+use violetear_camera::ftp::{Heard, Receiver, Transfer, Upload, left};
+use violetear_camera::{Frame, Prop, SETTINGS, Shot, Transport, Value};
+use violetear_core::import::{Hashes, Held, Trash, land_shot};
+use violetear_core::{Error, Kind};
 
 /// How long a poll waits for the camera's news, which a press of Shoot waits behind at most.
 const POLL: Duration = Duration::from_millis(100);
@@ -350,13 +350,13 @@ impl Landing {
 /// turn, only where nothing else was asked and in turns with the live view, so all of that waits for
 /// one step at most.
 pub fn session(
-    link: impl FnOnce() -> colibri_camera::Result<Box<dyn Transport>>,
+    link: impl FnOnce() -> violetear_camera::Result<Box<dyn Transport>>,
     landing: &Mutex<Landing>,
     asked: &mpsc::Receiver<Command>,
     say: &dyn Fn(News),
     slot: &Slot,
 ) {
-    let mut camera = match link().and_then(colibri_camera::Camera::connect) {
+    let mut camera = match link().and_then(violetear_camera::Camera::connect) {
         Ok(camera) => camera,
         Err(e) => return say(News::Ended(Some(format!("Cannot connect the camera: {e}")))),
     };
@@ -398,7 +398,7 @@ pub fn session(
                 Err(e) => break Some(format!("Cannot focus: {e}")),
             },
             Ok(Command::Point) => {
-                use colibri_camera::Error::{ManualFocus, NoPoint};
+                use violetear_camera::Error::{ManualFocus, NoPoint};
                 let point = lock(&slot.point).take();
                 match point {
                     Some(Point::At(x, y)) => match camera.focus_at(x, y) {
@@ -423,7 +423,7 @@ pub fn session(
             // A camera gone fails the poll right after.
             Ok(Command::Set(code, value)) => {
                 if let Err(e) = camera.set(code, &value) {
-                    let label = colibri_camera::label(code, &value);
+                    let label = violetear_camera::label(code, &value);
                     say(News::Refused(code, format!("Cannot set {label}: {e}")));
                 }
             }
@@ -488,7 +488,7 @@ pub fn session(
                 }
             }
             Ok(None) => waiting = true,
-            Err(colibri_camera::Error::Link(e)) => {
+            Err(violetear_camera::Error::Link(e)) => {
                 break Some(format!("Cannot reach the camera: {e}"));
             }
             // The session shoots on meanwhile.

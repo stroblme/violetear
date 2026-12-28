@@ -1,4 +1,4 @@
-//! The drills of several windows, `COLIBRI_BENCH_WINDOWS`, which open libraries beside the one a
+//! The drills of several windows, `VIOLETEAR_BENCH_WINDOWS`, which open libraries beside the one a
 //! launch opened. They write into the recent libraries, so they refuse a library outside `/tmp`.
 
 use super::dialogs::poll;
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-/// `COLIBRI_BENCH_WINDOWS`: New Window twice, which presents one start screen, a folder opened
+/// `VIOLETEAR_BENCH_WINDOWS`: New Window twice, which presents one start screen, a folder opened
 /// from the window with a library, which the start screen takes, the same folder again, which
 /// raises its window, and a third library picked in Open Recent with Shift+Return, which takes the
 /// place of the library of the window it was picked in.
@@ -169,18 +169,18 @@ pub fn windows(window: &Rc<Window>) {
     });
 }
 
-/// Launch colibri again on `path`, which hands it to this instance.
+/// Launch violetear again on `path`, which hands it to this instance.
 fn spawn_with(path: &std::path::Path) {
     let exe = std::env::current_exe().unwrap_or_default();
     if let Err(e) = std::process::Command::new(exe).arg(path).spawn() {
-        fail("windows", &format!("cannot launch colibri again: {e}"));
+        fail("windows", &format!("cannot launch violetear again: {e}"));
     }
 }
 
 /// How far right of the library's window [`across`] places the other.
 const BESIDE: f32 = 700.0;
 
-/// `COLIBRI_BENCH_ACROSS`, on a library inside `/tmp` in a window beside the start screen: a
+/// `VIOLETEAR_BENCH_ACROSS`, on a library inside `/tmp` in a window beside the start screen: a
 /// loupe's tab dragged onto the start screen, which opens its photo and closes the tab, another
 /// photo of its folder onto the right edge of the loupe there, which splits it, one with an edit
 /// not saved, which stays, and one of another folder, which takes the place of the two. Then
@@ -350,7 +350,7 @@ fn screen(window: &Window, right: f32, at: (f32, f32)) -> (f32, f32) {
     (at.0 + dx as f32 + right, at.1 + dy as f32)
 }
 
-/// `COLIBRI_BENCH_START` (or `<file.png>` for a picture of each width, as `<file>.<width>.png`),
+/// `VIOLETEAR_BENCH_START` (or `<file.png>` for a picture of each width, as `<file>.<width>.png`),
 /// on a launch with no library: the start page in a window of 360 px, at Large Text too, and of
 /// 1100 px with its frame, printed as `bench start width=<px> needs=<px>
 /// elsewhere=<beside|wrapped>`, how much it needs and how its buttons of a library elsewhere stand.
@@ -417,7 +417,7 @@ async fn overwritten(window: &Rc<Window>, item: &Item, path: &std::path::Path) {
     glib::timeout_future(Duration::from_millis(1500)).await;
     let written = std::fs::read(path).ok() != was;
     let (unsaved, reloads) = (window.edit.unsaved_count(), reloaded() - reloads);
-    let rated = colibri_core::sidecar::read(path).ok();
+    let rated = violetear_core::sidecar::read(path).ok();
     let rated = rated.and_then(|m| m.rating).unwrap_or_default();
     println!(
         "bench single overwrote={} offered={offered} written={written} unsaved={unsaved} reloads={reloads} rated={rated}",
@@ -431,7 +431,7 @@ async fn overwritten(window: &Rc<Window>, item: &Item, path: &std::path::Path) {
     }
 }
 
-/// `COLIBRI_BENCH_SINGLE`, on a launch that named a photo of the generated library's copy: the
+/// `VIOLETEAR_BENCH_SINGLE`, on a launch that named a photo of the generated library's copy: the
 /// photo in the loupe of a window with no library, which offers no view of a whole library, steps
 /// on to the next photo of its folder, rates it into its sidecar and saves an edit of it into a
 /// folder and over itself ([`overwritten`]), then a second launch on a photo of another folder,
@@ -491,7 +491,7 @@ pub fn single(window: &Rc<Window>) {
             1 => {
                 let stepped = item.rel();
                 let path = folder.join(&stepped);
-                let rated = colibri_core::sidecar::read(&path)
+                let rated = violetear_core::sidecar::read(&path)
                     .ok()
                     .and_then(|m| m.rating);
                 if stepped == opened || rated != Some(3) {
@@ -521,7 +521,7 @@ pub fn single(window: &Rc<Window>) {
                 let dest = folder.join("edited").join(&stepped);
                 let (window, saved) = (window.clone(), dest.clone());
                 glib::spawn_future_local(async move {
-                    let opts = colibri_core::export::ExportOptions::default();
+                    let opts = violetear_core::export::ExportOptions::default();
                     let done = crate::edit::save::save_to(&window, &edited, params, saved, opts);
                     if let Err(e) = done.await {
                         fail("single", &format!("cannot save the edit: {e}"));
@@ -684,7 +684,7 @@ pub fn single(window: &Rc<Window>) {
 /// Rename the photo in front of `window`, which has no library, by F2, take that back by the
 /// toast's Undo, again and back by the loupe's Redo and Undo, and move the photo to the Trash by
 /// Delete, which the next one takes the place of.
-/// Neither leaves anything of colibri's own in its `folder`.
+/// Neither leaves anything of violetear's own in its `folder`.
 async fn renamed(window: Rc<Window>, folder: PathBuf) {
     let win = window.window.downgrade();
     // The keys go to the window under the pointer.
@@ -739,7 +739,7 @@ async fn renamed(window: Rc<Window>, folder: PathBuf) {
     }
     println!("bench single redone={name} undone={photo}");
     let path = folder.join(&photo);
-    let gone = [colibri_core::sidecar::path_for(&path), path];
+    let gone = [violetear_core::sidecar::path_for(&path), path];
     xtest("move 300 300; focus; key Delete").await;
     let via = super::trash::answer(&window, &gone, None).await;
     let why = "the loupe never stepped on from the photo in the Trash or it left a file behind";
@@ -756,10 +756,10 @@ async fn renamed(window: Rc<Window>, folder: PathBuf) {
 const LANDED: &str = "IMG_0199.JPG";
 
 /// Where the drills of windows, panes, a single file and the map's fan put their pictures, from
-/// `COLIBRI_BENCH_SHOTS`, whose windows keep their chrome, as focus mode would fade it under the
+/// `VIOLETEAR_BENCH_SHOTS`, whose windows keep their chrome, as focus mode would fade it under the
 /// drill's keys.
 pub(super) fn shots() -> Option<std::path::PathBuf> {
-    std::env::var_os("COLIBRI_BENCH_SHOTS").map(std::path::PathBuf::from)
+    std::env::var_os("VIOLETEAR_BENCH_SHOTS").map(std::path::PathBuf::from)
 }
 
 /// Turn focus mode off where the drill takes pictures ([`shots`]).
@@ -836,21 +836,21 @@ fn first_photo(folder: &std::path::Path) -> Option<std::path::PathBuf> {
 fn photos_in(folder: &std::path::Path) -> Vec<std::path::PathBuf> {
     let listed = std::fs::read_dir(folder).into_iter().flatten().flatten();
     let mut photos: Vec<std::path::PathBuf> = (listed.map(|e| e.path()))
-        .filter(|p| colibri_core::Kind::of(p) == Some(colibri_core::Kind::Image))
+        .filter(|p| violetear_core::Kind::of(p) == Some(violetear_core::Kind::Image))
         .collect();
     photos.sort();
     photos
 }
 
-/// Launch colibri again on `paths`, which hands them to this instance.
+/// Launch violetear again on `paths`, which hands them to this instance.
 pub(super) fn launch(paths: &[&std::path::Path]) {
     let exe = std::env::current_exe().unwrap_or_default();
     if let Err(e) = std::process::Command::new(exe).args(paths).spawn() {
-        fail("single", &format!("cannot launch colibri again: {e}"));
+        fail("single", &format!("cannot launch violetear again: {e}"));
     }
 }
 
-/// `COLIBRI_BENCH_PANES`: the loupe split right by `Ctrl+\`, which opens its photo in a second
+/// `VIOLETEAR_BENCH_PANES`: the loupe split right by `Ctrl+\`, which opens its photo in a second
 /// loupe, stepped there with Right and rated with `4`, which the photo of the pane in front takes,
 /// then a click into the first pane and `F6` back into the second, the grid moved into the second
 /// by `Shift+Alt+Right`, the first pane closed with its tabs, the map moved into a pane below, the
@@ -930,7 +930,7 @@ pub fn panes(window: &Rc<Window>) {
                 let right = shown(1).unwrap_or_default();
                 left = shown(0).unwrap_or_default();
                 let root = super::root_of(window).unwrap_or_default();
-                let rated = colibri_core::sidecar::read(&root.join(&right)).ok();
+                let rated = violetear_core::sidecar::read(&root.join(&right)).ok();
                 if rated.and_then(|m| m.rating) != Some(4) && left != right {
                     return false;
                 }

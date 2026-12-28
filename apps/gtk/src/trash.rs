@@ -1,6 +1,6 @@
 //! Deleting photos, after accent's: Delete or Move to Trash… asks first, then moves the current
 //! photos to the Trash through GIO, each with its sidecars, and a closed stack's top with the rest
-//! of its stack where Delete Whole Stacks is on (`colibri_core::trash`). A file GIO cannot trash,
+//! of its stack where Delete Whole Stacks is on (`violetear_core::trash`). A file GIO cannot trash,
 //! as on a system mount or in a sandbox without a trash portal, is deleted for good after a second
 //! question. A library elsewhere has no Trash of the desktop's, so there one question asks to
 //! delete them for good on a host, or into the trash bin of a Nextcloud that keeps one, as
@@ -54,7 +54,7 @@ pub fn ask(window: &Rc<Window>) {
         (_, Some(grid)) => grid.closed(),
     };
     let whole = window.shell.config.borrow().trash_stacks;
-    let rels = colibri_core::trash::photos(&chosen, &closed, whole);
+    let rels = violetear_core::trash::photos(&chosen, &closed, whole);
     let heading = match &rels[..] {
         [] => return,
         [one] => format!("Move {} to the Trash?", name(one)),
@@ -201,7 +201,10 @@ fn trash(window: &Rc<Window>, rels: Vec<String>) {
     let window = window.clone();
     glib::spawn_future_local(async move {
         let (from, listed, busy) = (root.clone(), rels.clone(), window.busy.start());
-        let files = off_thread("trash", move || colibri_core::trash::files(&from, &listed)).await;
+        let files = off_thread("trash", move || {
+            violetear_core::trash::files(&from, &listed)
+        })
+        .await;
         let files = match files {
             Some(Ok(files)) => files,
             Some(Err(e)) => return window.toast(&format!("Cannot move to the Trash: {e}")),

@@ -1,7 +1,7 @@
 //! Links in a shell's output, and the context menu that offers them, after accent's.
 //!
 //! An `http`, `https` or `mailto` URL goes to the desktop. A path to a folder or a photo of the
-//! library opens in colibri, and lights up only while it is there to open: VTE lights every match
+//! library opens in violetear, and lights up only while it is there to open: VTE lights every match
 //! of a pattern it holds, so the path patterns are asked under the pointer alone ([`candidates`])
 //! and a path found there is handed to VTE as a pattern of its own ([`light`]).
 
@@ -9,7 +9,6 @@ use super::Term;
 use crate::views::Front;
 use crate::window::Window;
 use crate::work::off_thread;
-use colibri_core::Kind;
 use gtk::glib::translate::{FromGlibPtrFull, ToGlibPtr};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib, graphene};
@@ -17,12 +16,13 @@ use std::cell::{Cell, OnceCell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
+use violetear_core::Kind;
 use vte4::TerminalExt;
 
 /// An `http`, `https` or `mailto` URL, stopping before the punctuation that ends a sentence.
 const URL: &str = r"(?:https?://|mailto:)[^\s<>\x22'`]*[^\s<>\x22'`.,:;!?)\]}]";
 /// Words joined by single spaces, which two blanks or a line's end close, as a cell of
-/// `colibri-cli`'s tables, a line of `find` or a name `ls` quotes, so a path with spaces is found
+/// `violetear-cli`'s tables, a line of `find` or a name `ls` quotes, so a path with spaces is found
 /// whole. It holds no lookahead in its repeat, as VTE 0.84's check under the pointer never
 /// matched `\S(?:\S| (?=\S))*`.
 const CELL: &str = r"\S+(?: \S+)*";
@@ -333,7 +333,7 @@ fn found(term: &Term, text: &str) -> Option<Found> {
 }
 
 /// The folder or photo of the library at `root` that `text` names: absolute, from `home` (`~/`),
-/// or relative to `dir`, the shell's folder, or else to the root, as `colibri-cli` prints its
+/// or relative to `dir`, the shell's folder, or else to the root, as `violetear-cli` prints its
 /// paths. Quotes round it, as `ls` puts round a name with spaces, are not part of it.
 fn resolve(text: &str, dir: &Path, root: &Path, home: &Path) -> Option<Found> {
     let text = text.trim_matches(['\'', '"']);
@@ -408,7 +408,7 @@ fn literal(text: &str) -> String {
 #[cfg(feature = "bench")]
 impl Term {
     /// Open the folder or photo `text` names as its link's Ctrl+click does, answering whether it
-    /// names one, for `COLIBRI_BENCH_SHELL`.
+    /// names one, for `VIOLETEAR_BENCH_SHELL`.
     pub fn open_text(&self, text: &str) -> bool {
         let found = found(self, text);
         if let Some(found) = &found {
@@ -417,7 +417,7 @@ impl Term {
         found.is_some()
     }
 
-    /// Whether the path under `(x, y)` is lit, for `COLIBRI_BENCH_SHELL`.
+    /// Whether the path under `(x, y)` is lit, for `VIOLETEAR_BENCH_SHELL`.
     pub fn lit_at(&self, x: f64, y: f64) -> bool {
         let (text, tag) = self.view.check_match_at(x, y);
         text.is_some() && self.links.lit.get() == Some(tag)

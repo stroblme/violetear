@@ -2,7 +2,7 @@
 //! per host, after accent's `ssh` and `link`.
 //!
 //! `~/.ssh/config`, ProxyJump and the agent stay ssh's job. [`prepare`] makes a host ready, a
-//! master behind a socket of colibri's own and the static `colibri-cli` built for the host's
+//! master behind a socket of violetear's own and the static `violetear-cli` built for the host's
 //! machine uploaded to its cache by content hash where it is missing. Every one-shot command then
 //! runs in BatchMode over that master, so none of them waits on a prompt nobody sees.
 
@@ -151,14 +151,14 @@ pub fn hash_of(bytes: &[u8]) -> String {
 
 // ------------------------------------------------------------ command lines
 
-/// The master's socket, `$XDG_RUNTIME_DIR/colibri/<hash of the host>`, so two libraries on one
+/// The master's socket, `$XDG_RUNTIME_DIR/violetear/<hash of the host>`, so two libraries on one
 /// host share it. A hash keeps the path within the 108 bytes a unix socket's path holds.
 pub fn control_path(url: &Url) -> PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .unwrap_or_else(std::env::temp_dir)
-        .join("colibri")
+        .join("violetear")
         .join(hash_of(url.authority().as_bytes()))
 }
 
@@ -240,13 +240,13 @@ fn run(url: &Url, ctl: &Path, command: &str) -> Vec<String> {
 /// `<arch>-unknown-linux-musl`. Any other host is refused, since it could not run the binary.
 pub const SERVER_ARCHES: [&str; 2] = ["x86_64", "aarch64"];
 
-/// Where the uploaded `colibri-cli` lives on the host, from the login's home.
-const SERVER_DIR: &str = ".cache/colibri/server";
+/// Where the uploaded `violetear-cli` lives on the host, from the login's home.
+const SERVER_DIR: &str = ".cache/violetear/server";
 
 /// The server's name on the host, after the hash of every build, so a rebuild is a missing file
 /// and never a protocol error at the first request.
 fn server_name(hash: &str) -> String {
-    format!("colibri-cli-{hash}")
+    format!("violetear-cli-{hash}")
 }
 
 /// The uploaded server's path as a shell word, `$HOME` left for the host's shell. `hash` is hex,
@@ -287,7 +287,7 @@ fn install_server_cmd(hash: &str, size: u64, xz: bool) -> String {
          rm -f \"$tmp\"; echo 'the upload was cut short' >&2; exit 1; fi && \
          chmod 755 \"$tmp\" && mv -f \"$tmp\" {installed} && \
          if [ -d /proc/self ]; then \
-         for f in {dir}/colibri-cli-*; do \
+         for f in {dir}/violetear-cli-*; do \
          [ \"$f\" = {installed} ] && continue; used=0; \
          for exe in /proc/[0-9]*/exe; do \
          if [ \"$f\" -ef \"$exe\" ]; then used=1; break; fi; done; \
@@ -298,7 +298,7 @@ fn install_server_cmd(hash: &str, size: u64, xz: bool) -> String {
 
 /// Where the static server for `arch` is looked for, in order, up four folders from this binary,
 /// which reaches the cargo target folder from `target/<profile>/` and from a test's
-/// `target/<profile>/deps/`. An install keeps the servers in `lib/colibri/` beside `bin/`, and a
+/// `target/<profile>/deps/`. An install keeps the servers in `lib/violetear/` beside `bin/`, and a
 /// development build finds what `make server` wrote under the target folder.
 pub fn server_places(arch: &str) -> Vec<PathBuf> {
     let Ok(exe) = std::env::current_exe() else {
@@ -309,9 +309,9 @@ pub fn server_places(arch: &str) -> Vec<PathBuf> {
         .take(4)
         .flat_map(|dir| {
             [
-                dir.join(format!("lib/colibri/colibri-cli-{arch}")),
-                dir.join(format!("../lib/colibri/colibri-cli-{arch}")),
-                dir.join(format!("{arch}-unknown-linux-musl/server/colibri-cli")),
+                dir.join(format!("lib/violetear/violetear-cli-{arch}")),
+                dir.join(format!("../lib/violetear/violetear-cli-{arch}")),
+                dir.join(format!("{arch}-unknown-linux-musl/server/violetear-cli")),
             ]
         })
         .collect()
@@ -438,7 +438,7 @@ impl Server {
         };
         let Some(arch) = arch else {
             return Err(Error::Refused(format!(
-                "{host} runs {system}, and colibri's server is built for Linux on {} only",
+                "{host} runs {system}, and violetear's server is built for Linux on {} only",
                 SERVER_ARCHES.join(" and ")
             )));
         };
@@ -459,7 +459,7 @@ impl Server {
 static ASKPASS: OnceLock<PathBuf> = OnceLock::new();
 
 /// Answer ssh's prompts, a passphrase or an unknown host key, with `program`, which ssh runs with
-/// the prompt as its argument and `COLIBRI_ASKPASS` set, reading the answer from its stdout. The
+/// the prompt as its argument and `VIOLETEAR_ASKPASS` set, reading the answer from its stdout. The
 /// window names itself, as accent's does, to show a dialog. Without one, the master is dialled in
 /// BatchMode and a prompt fails the connection, since a test or a command line has nobody to ask.
 pub fn set_askpass(program: PathBuf) {
@@ -473,7 +473,7 @@ pub(crate) fn command(argv: &[String]) -> Command {
     if let Some(program) = ASKPASS.get() {
         cmd.env("SSH_ASKPASS", program)
             .env("SSH_ASKPASS_REQUIRE", "force")
-            .env("COLIBRI_ASKPASS", "1");
+            .env("VIOLETEAR_ASKPASS", "1");
     }
     cmd
 }
@@ -650,7 +650,7 @@ pub(crate) fn send(
     let out = child.wait_with_output().map_err(no_ssh)?;
     let said = String::from_utf8_lossy(&out.stderr).trim().to_string();
     match (written, out.status.success()) {
-        (Ok(false), _) => Err(colibri_core::Error::Cancelled.into()),
+        (Ok(false), _) => Err(violetear_core::Error::Cancelled.into()),
         (Ok(true), true) => Ok(()),
         (Err(e), _) if said.is_empty() => Err(Error::Remote(e.to_string())),
         _ => Err(Error::Remote(said)),
@@ -719,7 +719,7 @@ mod tests {
     #[test]
     fn a_second_window_waits_for_its_turn_at_the_host() {
         let dir = tempfile::tempdir().unwrap();
-        let ctl = dir.path().join("colibri").join("0123456789abcdef");
+        let ctl = dir.path().join("violetear").join("0123456789abcdef");
         let first = turn(&ctl).unwrap();
         let (tx, rx) = std::sync::mpsc::channel();
         let second = ctl.clone();
@@ -831,7 +831,7 @@ mod tests {
     #[test]
     fn an_archive_goes_out_only_beside_the_binary_it_packs() {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("colibri-cli");
+        let path = dir.path().join("violetear-cli");
         let build = |bytes: &[u8]| {
             std::fs::write(&path, bytes).unwrap();
             Build::at("x86_64", path.clone()).unwrap()

@@ -3,7 +3,7 @@
 //! 2026-12-19), with its live view over a strip of its settings, the folder its shots land in,
 //! Shoot (`F12`), Focus (`Shift+F12`) and the session's shots as they land.
 //!
-//! A thread of the tab's own runs the session (`colibri_tether::session`), which lands each shot
+//! A thread of the tab's own runs the session (`violetear_tether::session`), which lands each shot
 //! in the folder named by the import's template, so the watcher brings it into the grid as any new
 //! photo. GNOME's gvfs mounts a camera it sees and so holds it, so that mount is let go first.
 //! While the tab is in front the thread also fetches live-view frames and decodes them, handing
@@ -20,8 +20,6 @@ use crate::toasts::{Toast, Up};
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_camera::{Form, Prop, SETTINGS, Transport, Value};
-use colibri_tether::{Command, Landing, News, Slot, Waiting, lock};
 use futures_channel::mpsc::UnboundedSender;
 use gtk::{gdk, gio, glib};
 use point::Live;
@@ -31,6 +29,8 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
+use violetear_camera::{Form, Prop, SETTINGS, Transport, Value};
+use violetear_tether::{Command, Landing, News, Slot, Waiting, lock};
 
 /// How long a setting asked of the camera shows as asked before the strip goes back to what the
 /// camera says, since a setting can take seconds.
@@ -93,7 +93,7 @@ impl Dial {
         }
         if *self.values.borrow() != values {
             let labels: Vec<String> = (values.iter())
-                .map(|v| colibri_camera::label(self.code, v))
+                .map(|v| violetear_camera::label(self.code, v))
                 .collect();
             let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
             self.syncing.set(true);
@@ -210,7 +210,7 @@ pub fn ask_wifi(window: &Rc<Window>) {
 
 /// Start a session over Wi-Fi through `forward`, which `login` opened, in the Camera tab brought
 /// to the front, in place of the session there was.
-pub fn open_wifi(window: &Rc<Window>, forward: colibri_camera::Forward, login: wifi::Login) {
+pub fn open_wifi(window: &Rc<Window>, forward: violetear_camera::Forward, login: wifi::Login) {
     let Some(camera) = made(window) else {
         return;
     };
@@ -562,8 +562,8 @@ impl Camera {
             dial.asked.take();
             dial.sync();
             if let Some(window) = weak.upgrade() {
-                let kept = colibri_camera::label(dial.code, &dial.current.borrow());
-                let asked = colibri_camera::label(dial.code, &value);
+                let kept = violetear_camera::label(dial.code, &dial.current.borrow());
+                let asked = violetear_camera::label(dial.code, &value);
                 let name = dial.name;
                 window.toast(&format!(
                     "The camera kept {name} at {kept} instead of {asked}"
@@ -623,7 +623,7 @@ impl Camera {
         self.looking.set(true);
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let found = off_thread("camera", colibri_camera::find).await;
+            let found = off_thread("camera", violetear_camera::find).await;
             // Unless the tab closed meanwhile.
             let Some(camera) = weak.upgrade().filter(|c| c.looking.get()) else {
                 return;
@@ -641,7 +641,7 @@ impl Camera {
                     // gvfs's daemon may let go of the camera a moment after its mount went.
                     for _ in 0..10 {
                         match found.open() {
-                            Err(colibri_camera::Error::Busy) => std::thread::sleep(BUSY),
+                            Err(violetear_camera::Error::Busy) => std::thread::sleep(BUSY),
                             opened => return Ok(Box::new(opened?)),
                         }
                     }
@@ -653,7 +653,7 @@ impl Camera {
 
     /// Start a session over Wi-Fi through `forward`, or through one logged in again as the last
     /// session over Wi-Fi was.
-    fn start_wifi(self: &Rc<Self>, forward: Option<colibri_camera::Forward>) {
+    fn start_wifi(self: &Rc<Self>, forward: Option<violetear_camera::Forward>) {
         let Some(login) = self.wifi.borrow().clone() else {
             return;
         };
@@ -663,12 +663,13 @@ impl Camera {
             let forward = match forward {
                 Some(forward) => forward,
                 None => login.open().inspect_err(|e| {
-                    let other = matches!(e, colibri_camera::Error::Key);
+                    let other = matches!(e, violetear_camera::Error::Key);
                     other_key.store(other, Ordering::Relaxed);
                 })?,
             };
-            Ok(Box::new(colibri_camera::PtpIp::through(
-                forward, "colibri",
+            Ok(Box::new(violetear_camera::PtpIp::through(
+                forward,
+                "violetear",
             )?))
         });
     }
@@ -676,7 +677,7 @@ impl Camera {
     /// Start a session on the camera `link` opens, on a thread of its own.
     fn start(
         self: &Rc<Self>,
-        link: impl FnOnce() -> colibri_camera::Result<Box<dyn Transport>> + Send + 'static,
+        link: impl FnOnce() -> violetear_camera::Result<Box<dyn Transport>> + Send + 'static,
     ) {
         let (Some(root), Some(window)) = (self.root(), self.window.upgrade()) else {
             return;
@@ -706,7 +707,7 @@ impl Camera {
                     let _ = tell.unbounded_send((nth, news));
                 };
                 lock(&landing).begin(folder, template);
-                colibri_tether::session(link, &landing, &asked, &say, &slot);
+                violetear_tether::session(link, &landing, &asked, &say, &slot);
                 drop(finished);
             });
         if let Err(e) = started {

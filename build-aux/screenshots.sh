@@ -6,7 +6,7 @@
 # once in the light theme and once in the dark, and xtest.py presses its keys. The two pictures of a
 # scene are joined along the diagonal and get GNOME's round corners and shadow.
 #
-# Usage: build-aux/screenshots.sh <directory holding colibri and colibri-cli>
+# Usage: build-aux/screenshots.sh <directory holding violetear and violetear-cli>
 set -eu
 bin=$(cd "$1" && pwd) theme=${2:-}
 cd "$(dirname "$0")/.."
@@ -23,7 +23,7 @@ if [ "$theme" ]; then # within headless.sh
 	# The whole screen, which the window fills, once the last keys' work has ended. The outermost
 	# pixels are the border GTK draws where nothing shades a window.
 	shot() { keys "sleep 5" && magick import -display ":$DISPLAY_NUM" -window root -crop 2180x1500+10+10 +repage "$work/$1-$theme.png"; }
-	meta() { photo=$1.jpg && shift && "$bin/colibri-cli" meta set "$library" "$photo" "$@" >/dev/null; }
+	meta() { photo=$1.jpg && shift && "$bin/violetear-cli" meta set "$library" "$photo" "$@" >/dev/null; }
 
 	meta Venezuela/Hummingbird --rating 5 --flag pick --tag bird --tag wildlife --title "Buffy hummingbird"
 	meta Venezuela/Butterfly --rating 4 --tag butterfly
@@ -32,13 +32,13 @@ if [ "$theme" ]; then # within headless.sh
 	meta Alps/Chapel --rating 4 --flag pick --tag winter
 	meta Alps/"Winter Path" --rating 3 --tag winter
 	meta Andalusia/"Watch Tower" --rating 3 --label green
-	mkdir -p "$XDG_CONFIG_HOME/colibri" "$XDG_CONFIG_HOME/gtk-4.0"
-	printf 'theme = "%s"\nfocus_mode = false\ngrid_size = 144\n' "$theme" >"$XDG_CONFIG_HOME/colibri/config.toml"
+	mkdir -p "$XDG_CONFIG_HOME/violetear" "$XDG_CONFIG_HOME/gtk-4.0"
+	printf 'theme = "%s"\nfocus_mode = false\ngrid_size = 144\n' "$theme" >"$XDG_CONFIG_HOME/violetear/config.toml"
 	# GNOME's font and window buttons, which no settings daemon names under Xvfb.
 	printf '[Settings]\n%s\n%s\n%s\n' gtk-font-name=Adwaita\ Sans\ 11 gtk-enable-animations=false \
 		gtk-decoration-layout=:minimize,maximize,close >"$XDG_CONFIG_HOME/gtk-4.0/settings.ini"
 
-	"$bin/colibri" "$library" &
+	"$bin/violetear" "$library" &
 	keys "sleep 15; move 1300 1490; focus"
 	shot grid
 	keys "key m"

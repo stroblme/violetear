@@ -52,7 +52,7 @@
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
         android:supportsRtl="true"
-        android:theme="@style/Theme.Colibri">
+        android:theme="@style/Theme.Violetear">
 
         <activity
             android:name=".MainActivity"

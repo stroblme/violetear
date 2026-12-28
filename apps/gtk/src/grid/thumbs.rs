@@ -15,7 +15,6 @@ use crate::item::Item;
 use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
-use colibri_core::Kind;
 use futures_channel::mpsc::UnboundedReceiver;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -25,6 +24,7 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use violetear_core::Kind;
 
 /// Set while no cell shows a photo of the batch on its way, which the worker reads before it makes
 /// the photo's thumbnail.
@@ -95,7 +95,7 @@ impl Thumbs {
     fn frame(&self, item: &Item) {
         let edge = self.edge.get();
         let lacks = move |item: &Item| {
-            let size = colibri_core::thumb::size_for(edge) as i32;
+            let size = violetear_core::thumb::size_for(edge) as i32;
             let smaller = |held: gdk::Texture| held.width().max(held.height()) < size;
             item.missing() || item.thumbnail().is_some_and(smaller)
         };
@@ -124,7 +124,7 @@ impl Thumbs {
         }
         let mut kept = self.kept.borrow_mut();
         kept.push_back(item.clone());
-        let size = colibri_core::thumb::size_for(self.edge.get()).max(256) as usize;
+        let size = violetear_core::thumb::size_for(self.edge.get()).max(256) as usize;
         while kept.len() > KEEP * 256 * 256 / (size * size) {
             if let Some(old) = kept.pop_front().filter(|old| !old.is_shown()) {
                 old.forget_thumbnail();
@@ -341,11 +341,11 @@ fn read_while(
     edge: u32,
     wanted: impl Fn(&str) -> bool + Send + Sync + 'static,
 ) -> UnboundedReceiver<(String, Option<gdk::Texture>, bool)> {
-    use colibri_api::Error::Core;
+    use violetear_api::Error::Core;
     let (tx, rx) = futures_channel::mpsc::unbounded();
     glib::spawn_future_local(off_thread("thumbnail", move || {
         source.thumbnails(&rels, edge, wanted, |rel, made| {
-            let dropped = matches!(made, Err(Core(colibri_core::Error::Cancelled)));
+            let dropped = matches!(made, Err(Core(violetear_core::Error::Cancelled)));
             let texture = made
                 .ok()
                 .and_then(|png| gdk::Texture::from_filename(png).ok());

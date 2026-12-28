@@ -1,23 +1,24 @@
-//! Headless `COLIBRI_BENCH_*` drills under Xvfb, each printing `bench <name> …` lines and quitting.
+//! Headless `VIOLETEAR_BENCH_*` drills under Xvfb, each printing `bench <name> …` lines and
+//! quitting.
 //!
 //! A drill launched with a folder on the command line waits for that library's walk to reach the
 //! window, which proves its events come through to the main loop.
 //!
-//! - `COLIBRI_BENCH_SMOKE=1`: `bench smoke first-frame <ms>`, the time from `main` to the first
+//! - `VIOLETEAR_BENCH_SMOKE=1`: `bench smoke first-frame <ms>`, the time from `main` to the first
 //!   frame painted, and with a folder `bench smoke walked <ms>` once its walk has landed.
-//! - `COLIBRI_BENCH_SHOT=<file.png>`: the window as painted once it is laid out, written to
+//! - `VIOLETEAR_BENCH_SHOT=<file.png>`: the window as painted once it is laid out, written to
 //!   `<file.png>`, then `bench shot <file.png>`. A picture that cannot be written exits 1.
-//! - `COLIBRI_BENCH_PREFS=1`: `bench prefs open <ms>`, from asking for Preferences to the first
+//! - `VIOLETEAR_BENCH_PREFS=1`: `bench prefs open <ms>`, from asking for Preferences to the first
 //!   frame that shows it, asked once the window has built the dialog on idle.
-//! - `COLIBRI_BENCH_HIDDEN=1` (or `<file.png>` for a picture of the dialog) with a folder inside
+//! - `VIOLETEAR_BENCH_HIDDEN=1` (or `<file.png>` for a picture of the dialog) with a folder inside
 //!   `/tmp`: opens Preferences, finds Add Folders… under Hidden Folders, hides `2025/2025-08 Alps`
 //!   as picking it there does with a folder outside the library beside it, and prints `bench
 //!   hidden add=true hid=<rels> outside=refused rows=<n>`, exiting 1 unless only the library's
 //!   folder was hidden.
-//! - `COLIBRI_BENCH_CONTENT=1` (or a folder for pictures of the group off, downloading, failed
+//! - `VIOLETEAR_BENCH_CONTENT=1` (or a folder for pictures of the group off, downloading, failed
 //!   and on and of the operation bar, light and dark) with a folder: opens a second window and Preferences in the first, and works
 //!   Search by Content's switch through `build-aux/xtest.py` while three small files stand in for
-//!   its model on colibri-dav's test server. It prints `bench content <leg> bar=<shown>
+//!   its model on violetear-dav's test server. It prints `bench content <leg> bar=<shown>
 //!   rows=<first window's>,<second's> key=<content_search>` once each leg shows what it has to,
 //!   for `off`, `downloading` with a quarter of the bytes done, `stopped` by the bar's Stop,
 //!   `failed` with a toast at a file that is not the one expected, `on`, `switched off`, `on
@@ -25,7 +26,7 @@
 //!   `restored` by Restore Defaults, and `quitting` during a last download. It exits 1 where a leg
 //!   shows anything else, or the files there or the requests made are not those it leaves
 //!   (`content.rs`).
-//! - `COLIBRI_BENCH_SHOWS=1` (or a folder for pictures of each step in every theme) with a folder
+//! - `VIOLETEAR_BENCH_SHOWS=1` (or a folder for pictures of each step in every theme) with a folder
 //!   inside `/tmp`: writes photos of plain colours and a burst of RAWs into the folder and searches
 //!   it by content through `build-aux/xtest.py`, on the stand-in for the model. It prints `bench
 //!   shows <leg> …` for `off`, `downloading` and `stopped` with what the empty page says, `came`
@@ -44,7 +45,7 @@
 //!   and prints `bench shows <first|next|again|name> photos=<n> found=<k> last-key=<ms> load=<load>`,
 //!   from the last key of a search by content to its photos painted, and of one by name beside it
 //!   (`shows.rs`).
-//! - `COLIBRI_BENCH_TAGS=1` (or a folder for pictures in every theme) with an empty folder inside
+//! - `VIOLETEAR_BENCH_TAGS=1` (or a folder for pictures in every theme) with an empty folder inside
 //!   `/tmp`: writes photos of plain colours into it, three of them tagged, and prints `bench tags
 //!   <leg> suggested=<tags> entry=<Tags> saved=<the sidecar's> index=<the index's>` once the Info
 //!   pane shows what it has to, for `off`, `came` as the pass makes the vectors, `clicked` and
@@ -59,8 +60,8 @@
 //!   and no folder it makes a library of as many, a fifth of them tagged, and prints `bench tags
 //!   step photos=<n> after=<write|step> shown=<ms> load=<load>`, from a step in the grid to the
 //!   tags on their buttons (`tags.rs`).
-//! - `COLIBRI_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the first
-//!   frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
+//! - `VIOLETEAR_BENCH_GRID=1` with a folder: `bench grid painted <ms> <n>`, from `main` to the
+//!   first frame with a thumbnail, or the broken-image sign, in every cell on screen, `n` of them
 //!   thumbnails. With the 3000 more photos `make drills` links into the folder it shows every
 //!   photo on its own, jumps to the middle one and prints `bench grid jumped on-screen=<n>
 //!   late=<k>` once the cells on screen are painted, exiting 1 where a batch of thumbnails went
@@ -71,7 +72,7 @@
 //!   the batch dropped the photos whose cells let them go and jumping back painted them, and
 //!   scrolls away and back within the 1.5 s a batch is held, `bench grid taken-back dropped=0`
 //!   (`grid.rs`).
-//! - `COLIBRI_BENCH_RESIZE=1` (or `<file.png>` for a picture after it) with a folder: once the
+//! - `VIOLETEAR_BENCH_RESIZE=1` (or `<file.png>` for a picture after it) with a folder: once the
 //!   grid is painted, narrows the window to 1000 px and widens it to 1400 px through
 //!   `build-aux/xtest.py`, and prints `bench resize width=<w>-><w'> columns before=<n> after=<m>
 //!   fits=<k>`. It exits 1 unless the grid lays out the columns that fit the wider window by
@@ -83,7 +84,7 @@
 //!   `<file>.largest.png`, and clicks the status bar's slider at its ends, `bench resize zoom
 //!   slider=96,384`. It exits 1 where a key or the slider does not step the cells, a cell is drawn
 //!   at another size or a thumbnail stays soft (`grid.rs`).
-//! - `COLIBRI_BENCH_SEARCH=1` (or `<file.png>` for pictures of the search bar shown and hidden)
+//! - `VIOLETEAR_BENCH_SEARCH=1` (or `<file.png>` for pictures of the search bar shown and hidden)
 //!   with a folder: shows the grid's search bar by `Ctrl+F`, types a query, keeps it with Enter
 //!   and hides it with Escape through `build-aux/xtest.py`, and from the loupe brings it back
 //!   with `Ctrl+Shift+F`, then runs a smart album and a span of the timeline, picking a folder
@@ -95,30 +96,30 @@
 //!   exits 1 where the grid, the bar or the Stacks toggle do not follow, the span loses its
 //!   search, a folder keeps the album's or the span's, or the timeline counts a stack more than
 //!   once (`grid.rs`).
-//! - `COLIBRI_BENCH_CULL=1` with a folder inside `/tmp`: opens the loupe on the first photo,
+//! - `VIOLETEAR_BENCH_CULL=1` with a folder inside `/tmp`: opens the loupe on the first photo,
 //!   presses `3` and `P` there, waits for the sidecar writes and prints
 //!   `bench cull <rel> rating=<n> flag=<f>` as the sidecar file reads back. It writes, so it
 //!   refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_IMPORT=<source>` with a folder inside `/tmp`: imports the photos under
+//! - `VIOLETEAR_BENCH_IMPORT=<source>` with a folder inside `/tmp`: imports the photos under
 //!   `<source>` into it through the Import dialog and prints
 //!   `bench import copied=<n> duplicates=<m> ms=<t>`, from opening the dialog to the run's end. A
 //!   source whose photos the library holds already copies nothing, so it prints `copied=0` from the
 //!   plan. It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_IMPORT_CLOSE=<source>` with a folder inside `/tmp`: starts importing the
+//! - `VIOLETEAR_BENCH_IMPORT_CLOSE=<source>` with a folder inside `/tmp`: starts importing the
 //!   photos under `<source>` and closes the window at once, prints
 //!   `bench import-close asked=<label> open=<bool>` and exits 1 unless Stop the Import? came up
 //!   with Stop and Close and the window stayed. Then it emits that response, since an
 //!   `AdwAlertDialog` takes no click under Xvfb, and prints `bench import-close closed temp=<n>`
 //!   as the window closes once the run has stopped, `n` counting the temp files left in the
 //!   library. It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_IMPORT_STOP=<source>`: the same with the dialog's Cancel in place of the
+//! - `VIOLETEAR_BENCH_IMPORT_STOP=<source>`: the same with the dialog's Cancel in place of the
 //!   window's close button, so the question offers Stop Import, and it prints
 //!   `bench import-stop closed open=<bool> temp=<n>` once the dialog has closed, exiting 1 unless
 //!   the window stayed.
-//! - `COLIBRI_BENCH_OPEN_IMPORT=<source>` with a folder: opens the Import dialog on `<source>`
+//! - `VIOLETEAR_BENCH_OPEN_IMPORT=<source>` with a folder: opens the Import dialog on `<source>`
 //!   once the walk has landed and leaves it to the pointer, for a screenshot, since a
 //!   `GtkFileDialog` does nothing under Xvfb. It prints nothing and does not quit.
-//! - `COLIBRI_BENCH_RENAME=1` with a folder inside `/tmp`: opens the folders of the grid's first
+//! - `VIOLETEAR_BENCH_RENAME=1` with a folder inside `/tmp`: opens the folders of the grid's first
 //!   three photos in the Folders pane, renames the photos by `trip-{seq:2}` through the Rename
 //!   dialog and, once the watcher has brought their new names into the grid, prints the
 //!   selection's names as `bench rename renamed <names> tree=<bool>`, where `tree` says whether
@@ -141,9 +142,9 @@
 //!   `bench rename put-back photos=<n> home=<bool> freed=<bool>` once the open has put it back,
 //!   `freed` saying whether the grid before the open was let go. It writes, so it refuses a
 //!   library outside `/tmp`.
-//! - `COLIBRI_BENCH_COMPARE=1` (or `<file.png>` for a picture after its pans) with a folder inside
-//!   `/tmp`: compares the grid's first two images, zooms the select to 100 % and pans it, and
-//!   prints each side's zoom and centre as `bench compare select scale=<z> centre=<x>,<y>
+//! - `VIOLETEAR_BENCH_COMPARE=1` (or `<file.png>` for a picture after its pans) with a folder
+//!   inside `/tmp`: compares the grid's first two images, zooms the select to 100 % and pans it,
+//!   and prints each side's zoom and centre as `bench compare select scale=<z> centre=<x>,<y>
 //!   candidate …`, exiting 1 unless the candidate followed. Then it compares the photo turned upright with a
 //!   landscape one at a zoom where the portrait overflows its view upright and the landscape fits
 //!   it, pans the portrait down and the landscape across, and prints `bench compare portrait kept
@@ -152,14 +153,14 @@
 //!   then compares one photo of the grid, removes another photo it steps through and prints
 //!   `bench compare followed pool=<n>-><m>` once compare no longer steps through it, exiting 1
 //!   where it still does. It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_SURVEY=1` with a folder inside `/tmp`: surveys the grid's first six images and
-//!   prints `bench survey layout <rows>x<columns> tile=<w>x<h> painted <ms>`, from asking for the
-//!   survey to the first frame with every photo painted. Then it drops the active photo and prints
-//!   `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. Last it drops
-//!   three more and prints `bench survey sized first=<px> grown=<px>`, the longest side of the
-//!   photos decoded before and once the two tiles left have grown. It refuses a library outside
+//! - `VIOLETEAR_BENCH_SURVEY=1` with a folder inside `/tmp`: surveys the grid's first six images
+//!   and prints `bench survey layout <rows>x<columns> tile=<w>x<h> painted <ms>`, from asking for
+//!   the survey to the first frame with every photo painted. Then it drops the active photo and
+//!   prints `bench survey dropped count=<n> selected=<m>`, exiting 1 unless both are five. Last it
+//!   drops three more and prints `bench survey sized first=<px> grown=<px>`, the longest side of
+//!   the photos decoded before and once the two tiles left have grown. It refuses a library outside
 //!   `/tmp`, as the compare drill does.
-//! - `COLIBRI_BENCH_SURVEY_FOLLOW=1` (or `<file.png>` for pictures of two surveys) with a folder
+//! - `VIOLETEAR_BENCH_SURVEY_FOLLOW=1` (or `<file.png>` for pictures of two surveys) with a folder
 //!   inside `/tmp`: surveys the grid's first six images, drops one and changes the grid's
 //!   selection with survey in front and behind, printing `bench survey-follow <opened|dropped|
 //!   followed|came-back> tiles=<n> … held=<n>`, rates the first and the last tile with Auto
@@ -171,7 +172,7 @@
 //!   came back to the front. It exits 1 where survey holds
 //!   a photo it does not show, misses a change of the selection, draws a photo's outline around
 //!   more than the photo, or where compare's candidate or Survey does not follow (`survey.rs`).
-//! - `COLIBRI_BENCH_MENU=1` with a folder inside `/tmp`: opens the photo menu by real input
+//! - `VIOLETEAR_BENCH_MENU=1` with a folder inside `/tmp`: opens the photo menu by real input
 //!   through `build-aux/xtest.py`, by Menu in the grid and a right click on its card's padding
 //!   (`bench menu grid-card`), a right click on compare's select once
 //!   Shift+Left and Shift+Right have made each side active and Tab has taken the keyboard out of
@@ -185,7 +186,7 @@
 //!   right click moved the loupe's photo. In compare it picks Open and prints `bench menu opened
 //!   <rel> compare-kept=true` once the loupe shows the select with compare still open, and it ends
 //!   with `bench menu done`. It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_EDIT=1` (or `<file.png>` for a picture of the turned crop) with a folder
+//! - `VIOLETEAR_BENCH_EDIT=1` (or `<file.png>` for a picture of the turned crop) with a folder
 //!   inside `/tmp`: opens its `DSCF0401.JPG`, the generated photo at a camera's size, in the loupe
 //!   with the Edit pane in front, and prints `bench edit preview <w>x<h> first-render <ms>
 //!   first-wall <ms>`, the engine's time and the time from the pane taking the photo, then for
@@ -203,22 +204,22 @@
 //!   in view has rendered at full resolution, the view's size, and `bench edit part-drag moves=<m>
 //!   parts=<n>` once exposure moved on each of `m` frames, 30 at least, and the last part landed,
 //!   with parts shown meanwhile, and fails otherwise.
-//! - `COLIBRI_BENCH_EXPORT=1` with a folder inside `/tmp`: edits that photo with an exposure and
+//! - `VIOLETEAR_BENCH_EXPORT=1` with a folder inside `/tmp`: edits that photo with an exposure and
 //!   a crop, saves it as a JPEG into `export/` beside the library through Save As's own save,
 //!   then over the original through Overwrite's, and prints `bench export <file> <w>x<h> <ms>
 //!   overwrite <ms> reloads=0 ok` once both read back at the crop's size, the photo no longer
 //!   reads as unsaved, the overwrite dropped its edits and the index's news of it reloaded nothing.
 //!   It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_STACKS=1` with a folder inside `/tmp`: prints the grid's cells as
+//! - `VIOLETEAR_BENCH_STACKS=1` with a folder inside `/tmp`: prints the grid's cells as
 //!   `bench stacks stacked=<n> opened=<m> flat=<k> saved=<bool>`, with stacks, with the first
 //!   stack opened and with every photo on its own, and whether the config took the last, and
 //!   exits 1 unless each holds more than the one before, the config took it and, opened and
 //!   closed again first, a RAW+JPEG pair's stack kept its partner's item.
-//! - `COLIBRI_BENCH_ANALYSIS=1` (or `<file.png>` for a picture of the window) with a library of a
+//! - `VIOLETEAR_BENCH_ANALYSIS=1` (or `<file.png>` for a picture of the window) with a library of a
 //!   few thousand photos to measure: waits for the status bar to count the photos the analysis
 //!   pass has measured, then to count more, and prints `bench analysis indexing <a>-><b> bar=off`,
 //!   exiting 1 unless it did within 30 s each with the operation bar off.
-//! - `COLIBRI_BENCH_SIMILAR=1` (or `<file.png>` for pictures of the similar photos and the
+//! - `VIOLETEAR_BENCH_SIMILAR=1` (or `<file.png>` for pictures of the similar photos and the
 //!   duplicates) with a folder inside `/tmp`: adds an exact and a smaller copy of
 //!   one photo, waits for the analysis pass to measure them, lists the similar photos while the
 //!   grid shows another folder and prints `bench similar groups=<n>` and each group's paths. It
@@ -245,7 +246,7 @@
 //!   group, follows it and goes back to the tab, Show 24 More shows the rest of the group, which
 //!   the arrows reach, and the first rating reached the CR3 and the second did not, the title
 //!   reached it, and the tab neither looked behind the grid nor held the bar.
-//! - `COLIBRI_BENCH_QUALITY=1` (or `<file.png>` for a picture of the suspects) with a folder
+//! - `VIOLETEAR_BENCH_QUALITY=1` (or `<file.png>` for a picture of the suspects) with a folder
 //!   inside `/tmp`: adds two copies of one photo blurred
 //!   by a Gaussian of σ 3 and of σ 5, waits for the analysis pass, lists the quality suspects of
 //!   the whole library as `bench quality suspects=<n> <rel>:<reasons> …`, selects them all,
@@ -262,7 +263,7 @@
 //!   under its new name, `bench quality renamed reasons=true`. Last, with the grid searched down to
 //!   one photo and the tab in front, it prints `bench quality offered compare=true grid=1`, exiting
 //!   1 where Compare went by the grid's photos instead of the tab's.
-//! - `COLIBRI_BENCH_VIDEO=1` with a folder inside `/tmp` whose first video `make drills` made a
+//! - `VIOLETEAR_BENCH_VIDEO=1` with a folder inside `/tmp` whose first video `make drills` made a
 //!   real clip of: opens it in the loupe with Play Videos Automatically off and prints `bench
 //!   video still playing=false frame=640 at=0.0 s muted=true` as it waits muted on its first
 //!   frame. Opened again it plays, and the drill prints `bench video keys seek=+5,-5,+5 s
@@ -274,19 +275,19 @@
 //!   muted=false volume=0.90` as it waits where it was left with the sound it was left with, then `bench video <name> prepared <ms> duration <s>
 //!   playing=true paused=true released=true placeholder-error="<why>"` once the empty
 //!   placeholder said why it cannot play. `hold` opens the clip to play and stays, for a picture.
-//! - `COLIBRI_BENCH_SLIDESHOW=1` with a folder inside `/tmp`: runs the slideshow over the grid's
+//! - `VIOLETEAR_BENCH_SLIDESHOW=1` with a folder inside `/tmp`: runs the slideshow over the grid's
 //!   first five images every half a second and prints `bench slideshow transition <n> <ms>
 //!   ready=<bool>` for each, the time since the one before and whether its decode was ready by
 //!   its turn, then `bench slideshow done photos=5 transitions=5 waited=<n>`. `hold` shows them
 //!   every six seconds with a slow crossfade and stays.
-//! - `COLIBRI_BENCH_PRINT=<file.pdf>` (or `1` for `print.pdf` beside the library) with a folder
+//! - `VIOLETEAR_BENCH_PRINT=<file.pdf>` (or `1` for `print.pdf` beside the library) with a folder
 //!   inside `/tmp`: prints three images, one with an exposure and a crop made in memory, one
 //!   turned upright by its EXIF and `DSCF0401.JPG`, to the PDF through the print operation and
 //!   prints `bench print pages=3 turns=portrait,portrait,landscape bytes=<n> ms=<t>` as poppler's
 //!   `pdfinfo` reads the file, or `bench print skipped` without `pdfinfo`. `dialog` opens the
 //!   print dialog on them and stays.
-//! - `COLIBRI_BENCH_SHELL=open`, `=back` then `=lost`, three launches with a folder inside `/tmp`
-//!   on one scratch state from `build-aux/headless.sh`: `open` runs `colibri-cli query
+//! - `VIOLETEAR_BENCH_SHELL=open`, `=back` then `=lost`, three launches with a folder inside `/tmp`
+//!   on one scratch state from `build-aux/headless.sh`: `open` runs `violetear-cli query
 //!   'rating:>=4'` in a new terminal and prints `bench shell open <ms> prompt <ms> query <ms>
 //!   lit=<bool> f10=<shell|menu|nowhere>`, from asking for the terminal to its attach running and
 //!   to its first prompt, and from typing the query to its answer, whether the answer's photo lit
@@ -307,16 +308,17 @@
 //!   launch names a folder while the closing window asks, `bench shell landing=<question> kept=<n> library=<bool>` as a library
 //!   elsewhere lands over their shells, `bench shell leave closing=<question> opening=<question>
 //!   kept=<n> library=<bool> opened=<bool> tabs=<n>` and `bench shell closing <question>` as the window
-//!   closes and a library opens over their shells, and without `colibri-cli` `bench shell cancelled
-//!   closing=<question> edits=1` as a Cancel keeps an edit not saved and `bench shell given-up
-//!   cancelled=1,2,3 kept=true` as a Cancel at any of the closing window's questions keeps the
-//!   program, the edit and a shot that cannot be saved. `shows` and `beside` are two
+//!   closes and a library opens over their shells, and without `violetear-cli` `bench shell
+//!   cancelled closing=<question> edits=1` as a Cancel keeps an edit not saved and `bench shell
+//!   given-up cancelled=1,2,3 kept=true` as a Cancel at any of the closing window's questions keeps
+//!   the program, the edit and a shot that cannot be saved. `shows` and `beside` are two
 //!   launches at once on one library and print `bench shell beside listed=<n> attached=<n>` and
 //!   `bench shell shows kept=<bool> gone=<bool> recorded=<bool>`, the first window's shell kept
 //!   beside the second, then gone to a terminal that takes it over and still written down. It
-//!   refuses a `COLIBRI_HOLD_DIR` outside the scratch directory, so it never reaches the user's holder.
+//!   refuses a `VIOLETEAR_HOLD_DIR` outside the scratch directory, so it never reaches the user's
+//!   holder.
 
-//! - `COLIBRI_BENCH_PRESET_EXPORT=1` with a folder inside `/tmp`: gives `DSCF0401.JPG` and
+//! - `VIOLETEAR_BENCH_PRESET_EXPORT=1` with a folder inside `/tmp`: gives `DSCF0401.JPG` and
 //!   `DSCF0402.JPG` a place in their sidecars, keeps an export preset of a JPEG at a long edge of
 //!   800 with a watermark and no place, saves the two with it through the batch dialog into
 //!   `preset-export/` beside the library, and prints `bench preset-export <file> <w>x<h>
@@ -328,12 +330,12 @@
 //!   names offered for that, then `bench preset-export remembered=<name> deleted=<name>`, the
 //!   preset the batch dialog starts at and the one it starts at once that preset is deleted,
 //!   exiting 1 unless they are `_Overwrite`, `_Save`, `Web 800`, `Web 800` and `None`.
-//! - `COLIBRI_BENCH_BUSY=1`: holds the window's operation bar as a work does and prints `bench
+//! - `VIOLETEAR_BENCH_BUSY=1`: holds the window's operation bar as a work does and prints `bench
 //!   busy quick=<s> before=<s> pulsing=<s> filled=<s> after=<s>`, what it shows for a work ended
 //!   within 160 ms, then for a longer one before 160 ms, after it, filled halfway and once ended,
 //!   each `off`, `pulse` or the fraction. It exits 1 unless they are `off`, `off`, `pulse`, `0.50`
 //!   and `off`. A value that is no `1` names a picture of the window while the bar pulses.
-//! - `COLIBRI_BENCH_STOP=1`: has the analysis pass say it has photos left, holds the window's
+//! - `VIOLETEAR_BENCH_STOP=1`: has the analysis pass say it has photos left, holds the window's
 //!   operation bar with a work that can be stopped and prints `bench stop quick=<s> pass=<s>
 //!   before=<s> offered=<s> stopped=<b> after=<s> ended=<s>`, what the status bar shows at its
 //!   start before the pass has run for 160 ms and after it, before the work has and after it,
@@ -341,14 +343,14 @@
 //!   has ended. It exits 1 unless they are `empty`, `line`, `line`, `stop`, `true`, `line` and
 //!   `empty` and the bar kept its height. A value that is no `1` names a picture of the window
 //!   while Stop shows.
-//! - `COLIBRI_BENCH_BATCH_STOP=1` with a folder inside `/tmp` of a thousand photos or more: saves
+//! - `VIOLETEAR_BENCH_BATCH_STOP=1` with a folder inside `/tmp` of a thousand photos or more: saves
 //!   them all through the batch dialog twice, once stopped by its Cancel and once by the palette's
 //!   Stop with the dialog left by Escape after an Enter that does nothing, and prints `bench
 //!   batch-stop <cancel|palette> offered=<bool> listed=<bool> stopped=<bool>`, whether the
 //!   operation bar and the palette go on offering Stop once it was asked for and whether photos
 //!   were left unsaved. It exits 1 unless they are `false`, `false` and `true`.
-//! - `COLIBRI_BENCH_MAP=1` with a folder inside `/tmp`: places four photos of the Family folder in
-//!   Zürich through the core, opens the map on the whole library, and prints `bench map fitted
+//! - `VIOLETEAR_BENCH_MAP=1` with a folder inside `/tmp`: places four photos of the Family folder
+//!   in Zürich through the core, opens the map on the whole library, and prints `bench map fitted
 //!   zoom=<z> markers=<n> clusters=<m> photos=<p> located=<l> tiles=drawn` once it has fitted every
 //!   place and drawn that view's tiles, then `bench map zoom=13 markers=<n> clusters=<m>
 //!   photos=<p>` zoomed into the Alps and `bench map apart zoom=13 overlaps=<o>`, then `bench map
@@ -367,7 +369,7 @@
 //!   printing `bench map fan zoomed folded=true`. It exits 1 unless the zoom stays at the world's
 //!   height, the fan shows each photo up to 16 markers, the last a "+N" one, Escape and the zoom
 //!   fold it and Space and the arrows give its markers the keyboard.
-//! - `COLIBRI_BENCH_GEOTAG=1` with a folder inside `/tmp`: writes a GPX beside it that covers the
+//! - `VIOLETEAR_BENCH_GEOTAG=1` with a folder inside `/tmp`: writes a GPX beside it that covers the
 //!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it, and
 //!   prints `bench geotag matched=<n> unmatched=<m>` from its plan. It scrolls a wheel's notch
 //!   over the clock's hours and the largest gap through `build-aux/xtest.py` and prints `bench
@@ -378,55 +380,56 @@
 //!   written=<n> failed=1 undo=<n>` as the first photo's sidecar reads back, and runs the toast's
 //!   Undo until `bench geotag undone <rel> place=none`. It exits 1 unless the deleted photo alone
 //!   failed and Undo covers exactly the photos written.
-//! - `COLIBRI_BENCH_REMOTE=<library>` with a library inside `/tmp`: opens it as a library on a
-//!   host through the `colibri-cli serve` beside the app on a local pipe, as no machine logs into
+//! - `VIOLETEAR_BENCH_REMOTE=<library>` with a library inside `/tmp`: opens it as a library on a
+//!   host through the `violetear-cli serve` beside the app on a local pipe, as no machine logs into
 //!   itself over ssh without a prompt, and prints `bench remote opened <ms>`, `bench remote grid
 //!   <ms> painted=<n>` once the grid's thumbnails came through the server, `bench remote offered
 //!   import=true`, `bench remote loupe <ms>` once the loupe decoded the fetched copy, and `bench
 //!   remote rated <rel> rating=3 <ms>` once `3` there reached the sidecar the server wrote. It
 //!   then saves the photo brightened beside the copy as Save As does and prints `bench remote
 //!   saved <path> rating=3 <ms>` once the rating is in the sidecar beside it.
-//! - `COLIBRI_BENCH_DAV=<library>` with a library inside `/tmp`: the same through colibri-dav's
+//! - `VIOLETEAR_BENCH_DAV=<library>` with a library inside `/tmp`: the same through violetear-dav's
 //!   test server on a local port, with the password passed in directly, as `bench dav …` lines.
-//!   `COLIBRI_BENCH_HOLD=1` stops either at the grid and stays, for a picture.
-//! - `COLIBRI_BENCH_REMOTE_DELETE=<library>` and `COLIBRI_BENCH_DAV_DELETE=<library>` with a
-//!   library inside `/tmp`: open it as `COLIBRI_BENCH_REMOTE` and `COLIBRI_BENCH_DAV` do and delete
-//!   the closed stack of `IMG_0102.JPG` by Move to Trash…, answering its one question, printed as
-//!   `bench <drill> asked "<heading>" "<body>"` and pictured into `COLIBRI_BENCH_ELSEWHERE_SHOT`
-//!   where it names a file, then print `bench <drill> deleted photos=2 files=<m> next=<rel>` once
-//!   the stack's photos and sidecars are gone and the grid selects the photo after it, and on a
-//!   host `bench remote-delete removed loupe=<rel>` once the loupe stepped on from a photo another
-//!   tool removed there.
-//! - `COLIBRI_BENCH_REMOTE_RENAME=<library>` and `COLIBRI_BENCH_DAV_RENAME=<library>` with a
-//!   library inside `/tmp`: open it as `COLIBRI_BENCH_REMOTE` and `COLIBRI_BENCH_DAV` do, rename
-//!   `DSCF0004.JPG` by `{name}-r` through the Rename dialog, planned and run on the host or the
-//!   server and pictured into `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file, and print `bench
-//!   <drill> renamed <rel>` once the library there holds it under the new name and the grid's item
-//!   took it, then walk the window's history back and print `bench <drill> undone <rel>` once it
-//!   holds it under its name again.
-//! - `COLIBRI_BENCH_REMOTE_GEOTAG=<library>` and `COLIBRI_BENCH_DAV_GEOTAG=<library>` with a
-//!   library inside `/tmp`: open it as `COLIBRI_BENCH_REMOTE` and `COLIBRI_BENCH_DAV` do, geotag
-//!   the Family folder from a GPX beside it through the Geotag dialog and print `bench <drill>
-//!   placed=<n> <rel> lat=<..> lon=<..>` once the first photo's sidecar holds its place, then run
-//!   the toast's Undo and print `bench <drill> undone <rel> place=none` once it is gone again.
-//! - `COLIBRI_BENCH_REMOTE_DUPLICATES=<library>` with a library inside `/tmp`: opens it as
-//!   `COLIBRI_BENCH_REMOTE` does, copies `IMG_0105.JPG` on the host, opens Find Duplicates…, read
+//!   `VIOLETEAR_BENCH_HOLD=1` stops either at the grid and stays, for a picture.
+//! - `VIOLETEAR_BENCH_REMOTE_DELETE=<library>` and `VIOLETEAR_BENCH_DAV_DELETE=<library>` with a
+//!   library inside `/tmp`: open it as `VIOLETEAR_BENCH_REMOTE` and `VIOLETEAR_BENCH_DAV` do and
+//!   delete the closed stack of `IMG_0102.JPG` by Move to Trash…, answering its one question,
+//!   printed as `bench <drill> asked "<heading>" "<body>"` and pictured into
+//!   `VIOLETEAR_BENCH_ELSEWHERE_SHOT` where it names a file, then print `bench <drill> deleted
+//!   photos=2 files=<m> next=<rel>` once the stack's photos and sidecars are gone and the grid
+//!   selects the photo after it, and on a host `bench remote-delete removed loupe=<rel>` once the
+//!   loupe stepped on from a photo another tool removed there.
+//! - `VIOLETEAR_BENCH_REMOTE_RENAME=<library>` and `VIOLETEAR_BENCH_DAV_RENAME=<library>` with a
+//!   library inside `/tmp`: open it as `VIOLETEAR_BENCH_REMOTE` and `VIOLETEAR_BENCH_DAV` do,
+//!   rename `DSCF0004.JPG` by `{name}-r` through the Rename dialog, planned and run on the host or
+//!   the server and pictured into `VIOLETEAR_BENCH_ELSEWHERE_SHOT` where it names a file, and print
+//!   `bench <drill> renamed <rel>` once the library there holds it under the new name and the
+//!   grid's item took it, then walk the window's history back and print `bench <drill> undone
+//!   <rel>` once it holds it under its name again.
+//! - `VIOLETEAR_BENCH_REMOTE_GEOTAG=<library>` and `VIOLETEAR_BENCH_DAV_GEOTAG=<library>` with a
+//!   library inside `/tmp`: open it as `VIOLETEAR_BENCH_REMOTE` and `VIOLETEAR_BENCH_DAV` do,
+//!   geotag the Family folder from a GPX beside it through the Geotag dialog and print `bench
+//!   <drill> placed=<n> <rel> lat=<..> lon=<..>` once the first photo's sidecar holds its place,
+//!   then run the toast's Undo and print `bench <drill> undone <rel> place=none` once it is gone
+//!   again.
+//! - `VIOLETEAR_BENCH_REMOTE_DUPLICATES=<library>` with a library inside `/tmp`: opens it as
+//!   `VIOLETEAR_BENCH_REMOTE` does, copies `IMG_0105.JPG` on the host, opens Find Duplicates…, read
 //!   on the host, and prints `bench remote-duplicates groups=<n> <paths>` once a group holds both.
-//! - `COLIBRI_BENCH_REMOTE_BATCH=<library>` and `COLIBRI_BENCH_DAV_BATCH=<library>` with a library
-//!   inside `/tmp`: open it as `COLIBRI_BENCH_REMOTE` and `COLIBRI_BENCH_DAV` do, save two rated
-//!   photos and one removed on the host meanwhile into a folder here through Apply a Preset to the
-//!   Selection…, pictured into `COLIBRI_BENCH_ELSEWHERE_SHOT` and once it is done into
-//!   `COLIBRI_BENCH_ELSEWHERE_AFTER` where they name files, and print `bench <drill> saved=2
+//! - `VIOLETEAR_BENCH_REMOTE_BATCH=<library>` and `VIOLETEAR_BENCH_DAV_BATCH=<library>` with a
+//!   library inside `/tmp`: open it as `VIOLETEAR_BENCH_REMOTE` and `VIOLETEAR_BENCH_DAV` do, save
+//!   two rated photos and one removed on the host meanwhile into a folder here through Apply a
+//!   Preset to the Selection…, pictured into `VIOLETEAR_BENCH_ELSEWHERE_SHOT` and once it is done
+//!   into `VIOLETEAR_BENCH_ELSEWHERE_AFTER` where they name files, and print `bench <drill> saved=2
 //!   failed=1 ratings=<r>,<r>` once the two lie there with their ratings and the third alone failed.
-//! - `COLIBRI_BENCH_REMOTE_IMPORT=<library>` and `COLIBRI_BENCH_DAV_IMPORT=<library>` with a library
-//!   inside `/tmp`: open it as `COLIBRI_BENCH_REMOTE` and `COLIBRI_BENCH_DAV` do, import a card
-//!   beside it through the Import dialog twice, its plan pictured into
-//!   `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file, and print `bench <drill> copied=<n>
+//! - `VIOLETEAR_BENCH_REMOTE_IMPORT=<library>` and `VIOLETEAR_BENCH_DAV_IMPORT=<library>` with a
+//!   library inside `/tmp`: open it as `VIOLETEAR_BENCH_REMOTE` and `VIOLETEAR_BENCH_DAV` do,
+//!   import a card beside it through the Import dialog twice, its plan pictured into
+//!   `VIOLETEAR_BENCH_ELSEWHERE_SHOT` where it names a file, and print `bench <drill> copied=<n>
 //!   again=0 skipped=<n>` once each file lies there whole and the grid lists the photos. Over WebDAV
 //!   it then breaks the link off on the way of another import, pictured into
-//!   `COLIBRI_BENCH_ELSEWHERE_AFTER`, and prints `bench dav-import cut arrived=<n> then=<m>` once an
-//!   import with the link back brought the rest.
-//! - `COLIBRI_BENCH_PALETTE=1` with a folder inside `/tmp`: prints the library's photo count,
+//!   `VIOLETEAR_BENCH_ELSEWHERE_AFTER`, and prints `bench dav-import cut arrived=<n> then=<m>` once
+//!   an import with the link back brought the rest.
+//! - `VIOLETEAR_BENCH_PALETTE=1` with a folder inside `/tmp`: prints the library's photo count,
 //!   opens the palette on the commands and prints `bench palette commands first-rows <ms>
 //!   rows=<n>`, from asking for it to the first frame with rows, types `3 st` and prints the first
 //!   rows, and picks 3 Stars, printing `bench palette ran "3 Stars" <rel> rating=3` as the grid's
@@ -437,12 +440,12 @@
 //!   kept=true` once the index has the rating, then copies the photo and prints `bench palette
 //!   added dropped=true` once the copy's news drops the list, exiting 1 where the rating's news
 //!   dropped it. It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_UNDO=1` with a folder inside `/tmp`: rates the grid's photo through its culling
-//!   key, then undoes and redoes it through the window's history, printing `bench undo
+//! - `VIOLETEAR_BENCH_UNDO=1` with a folder inside `/tmp`: rates the grid's photo through its
+//!   culling key, then undoes and redoes it through the window's history, printing `bench undo
 //!   <rated|undone|redone> <rel> rating=<n> undo=<on|greyed|hidden> redo=…` as the sidecar reads
 //!   back each time, and exits 1 unless the stars and the header's Undo and Redo follow. Then
 //!   with the Info pane in front on two photos it presses `5`, printing `bench undo info
-//!   stars=5` once the pane shows it, writes the second one's sidecar beside colibri, printing
+//!   stars=5` once the pane shows it, writes the second one's sidecar beside violetear, printing
 //!   `bench undo info mixed=true` once the pane follows the index's news, types a Title, a
 //!   Caption and a Copyright on the first photo and selects the second, printing `bench undo info
 //!   typed=true` where each keeps its own, empties a Copyright given to a photo with one in its
@@ -450,13 +453,14 @@
 //!   again, and presses Tab in the Tags entry, printing `bench undo tab
 //!   focus=<widget>`, and exits 1 where Tab stopped on a details value. It writes, so it refuses a
 //!   library outside `/tmp`.
-//! - `COLIBRI_BENCH_OPEN=<map|seam|info|geotag|geotag-seam|export|nextcloud>` with a folder inside
-//!   `/tmp`: opens the Map tab, the Map tab on the Family folder with four of its photos placed
-//!   across the antimeridian, the Info pane on a photo placed in Zürich, the Geotag dialog with the
-//!   geotag drill's track or one across the antimeridian a point every ten minutes, the batch dialog with the preset export drill's preset, or Add
-//!   Nextcloud Account… signing in through the test server over the folder, and leaves it to the
-//!   pointer for a screenshot. It prints nothing and does not quit.
-//! - `COLIBRI_BENCH_ZOOM=1` (or `<file.png>` for a picture after the steps) with a folder: opens
+//! - `VIOLETEAR_BENCH_OPEN=<map|seam|info|geotag|geotag-seam|export|nextcloud>` with a folder
+//!   inside `/tmp`: opens the Map tab, the Map tab on the Family folder with four of its photos
+//!   placed across the antimeridian, the Info pane on a photo placed in Zürich, the Geotag dialog
+//!   with the geotag drill's track or one across the antimeridian a point every ten minutes, the
+//!   batch dialog with the preset export drill's preset, or Add Nextcloud Account… signing in
+//!   through the test server over the folder, and leaves it to the pointer for a screenshot. It
+//!   prints nothing and does not quit.
+//! - `VIOLETEAR_BENCH_ZOOM=1` (or `<file.png>` for a picture after the steps) with a folder: opens
 //!   `DSCF0401.JPG` in the loupe and zooms it five wheel notches in and five out with Ctrl held,
 //!   through `build-aux/xtest.py`, at 100 % in the middle of the view and near its corner and
 //!   fitted off its middle, then through a pinch's zooms. After each step it prints `bench zoom
@@ -470,7 +474,7 @@
 //!   the photo while it decodes, printing `bench zoom step ctrl0 fitted=true`, and steps from a
 //!   photo at 200 % across a video, printing `bench zoom step video kept=true`, exiting 1 where
 //!   the kept zoom overrode the fit or the video lost it.
-//! - `COLIBRI_BENCH_LOADING=1` (or `<file.png>` for pictures of the loupe's spinners) with a
+//! - `VIOLETEAR_BENCH_LOADING=1` (or `<file.png>` for pictures of the loupe's spinners) with a
 //!   folder: opens a small photo in the loupe and prints `bench loading quick landed=<ms>
 //!   spinner=false`, then with every decode held back 400 ms another photo as `bench loading slow
 //!   spinner-at=<ms> landed=<ms>` without its thumbnail, a photo with its thumbnail as `bench
@@ -493,20 +497,20 @@
 //!   photo showed a spinner or a slow one showed none, or showed it before 160 ms, where the
 //!   stand-in or the zoom past the preview showed one, where no decode of a photo stepped past was
 //!   let go, or where the edited photo went blank before its render landed.
-//! - `COLIBRI_BENCH_RAW_STEP=<RAW>` with a folder inside `/tmp`: copies the RAW into `Raws/` six
+//! - `VIOLETEAR_BENCH_RAW_STEP=<RAW>` with a folder inside `/tmp`: copies the RAW into `Raws/` six
 //!   times, opens the first in the loupe once each has its thumbnail and steps on every 400 ms,
 //!   printing from each ask the first frame showing the RAW and the first showing its development
 //!   as `bench raw-step step <n> shown=<ms> developed=<ms>` and `bench raw-step run
 //!   developed=<k>/<m> cpu=<s> wall=<s>` (`rawstep.rs`), which `make drills` leaves out, as no RAW
 //!   of a camera's size is committed.
-//! - `COLIBRI_BENCH_SPEED=1` with a folder inside `/tmp`: writes a 33 MP JPEG and its hard links
+//! - `VIOLETEAR_BENCH_SPEED=1` with a folder inside `/tmp`: writes a 33 MP JPEG and its hard links
 //!   into `Big/`, opens the first in the loupe once each has its thumbnail and the analysis pass
 //!   has measured it, and steps on every 400 ms, printing from each key the first frame showing its
 //!   photo, the first showing it without a blur and the first showing it sharp as `bench speed
 //!   open|step <n> first=<ms> clear=<ms> sharp=<ms>` and `bench speed run shown=<n>/<m>
 //!   sharp=<k>/<m> blank=<ms>`. `24`, `33`, `24p` and `33p` name the photo's megapixels and
 //!   whether it embeds a preview, and time more ways to step (`speed.rs`).
-//! - `COLIBRI_BENCH_TREE=1` (or `<file.png>` for pictures of the tree) with a folder inside
+//! - `VIOLETEAR_BENCH_TREE=1` (or `<file.png>` for pictures of the tree) with a folder inside
 //!   `/tmp`: adds `Burst/` with 3000 photos, links to one, and once the watcher has brought them
 //!   in opens it in the Folders pane and prints `bench tree expanded rows=<n> photos=<m> <ms>
 //!   longest-stall <ms>`, from opening it to the first frame with its rows and the longest the
@@ -524,7 +528,7 @@
 //!   arrow closed it and a double click opened it alone, and `bench tree clicked root open=true`
 //!   once a click on the root row has shown the whole library and neither it nor `-`, `/` or
 //!   Shift+Left has closed the root. It writes, so it refuses a library outside `/tmp`.
-//! - `COLIBRI_BENCH_SIDEBAR=1` (or a folder for pictures of the Info and Edit panes, light and
+//! - `VIOLETEAR_BENCH_SIDEBAR=1` (or a folder for pictures of the Info and Edit panes, light and
 //!   dark, as the sidebar opens and dragged to its narrowest) with a folder: opens `DSCF0401.JPG`
 //!   in the loupe with the Edit pane in front and every section open, lays Black & White by its
 //!   toggle and Warm's values through their sliders, and prints `bench sidebar looks on=<names>`,
@@ -535,7 +539,7 @@
 //!   cut=<labels>`, those cut at 280 px. It exits 1 unless both looks show as on, the Auto buttons
 //!   are of one size and a look's height, the sidebar opens at 280 px and drags down to 200 px,
 //!   and neither pane cuts a label at 280 px.
-//! - `COLIBRI_BENCH_DELETE=1` (or `<file.png>` for pictures of its two questions) with a folder
+//! - `VIOLETEAR_BENCH_DELETE=1` (or `<file.png>` for pictures of its two questions) with a folder
 //!   inside `/tmp`: deletes the closed stack of `IMG_0102.JPG` in the grid and then `DSCF0405.JPG`
 //!   in the loupe by Delete, answering Move to Trash and the Delete Permanently that follows where
 //!   GIO refuses the scratch directory's trash, and prints `bench delete stack photos=<n>
@@ -546,7 +550,7 @@
 //!   have both stepped on from it, `bench delete compare candidate=<rel>` once compare's
 //!   candidate has stepped on, and `bench delete behind candidate=<rel> survey=3` once compare and
 //!   survey behind a loupe let go of its photo, which the grid does not list (`trash.rs`).
-//! - `COLIBRI_BENCH_SPLIT=1` (or `<file.png>` for a picture of the split view) with a folder:
+//! - `VIOLETEAR_BENCH_SPLIT=1` (or `<file.png>` for a picture of the split view) with a folder:
 //!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, turns the wheel over a slider
 //!   and over the crop's aspect with every section open and prints `bench sidebar scroll
 //!   slider=kept pane=moved aspect=kept controllers=0` once the pane alone scrolled, presses `Y`
@@ -562,7 +566,7 @@
 //!   grid=hidden` once two clicks on the header's Before and After turned the split view off and
 //!   on and the grid in front hid it, and `bench split slow pair=shown` where Undo and Redo stayed
 //!   in the header while the next photo was decoded (`split.rs`).
-//! - `COLIBRI_BENCH_RELOAD=1` (or `<file.png>` for a picture of the banner) with a folder inside
+//! - `VIOLETEAR_BENCH_RELOAD=1` (or `<file.png>` for a picture of the banner) with a folder inside
 //!   `/tmp`: opens `DSCF0401.JPG` in the loupe, raises its exposure a stop and writes another
 //!   photo over its file, and prints `bench reload asked` once the banner asks, `bench reload kept
 //!   same=true part=false` once Keep Editing kept the old preview with no part of the new file at
@@ -570,9 +574,9 @@
 //!   reloaded exposure=1.0` once Reload decoded a second write with a new edit over it, and
 //!   `bench reload unedited reloaded=true banner=false` once a write over it unedited reloaded it
 //!   without asking (`reload.rs`).
-//! - `COLIBRI_BENCH_LOUPES=1` with a folder inside `/tmp`: opens a loupe behind the grid's tab and
-//!   one in a pane beside it, and prints `bench loupes edited both=true histogram-kept=true` once
-//!   an edit reached both on one photo and the Edit pane kept its histogram as the one behind
+//! - `VIOLETEAR_BENCH_LOUPES=1` with a folder inside `/tmp`: opens a loupe behind the grid's tab
+//!   and one in a pane beside it, and prints `bench loupes edited both=true histogram-kept=true`
+//!   once an edit reached both on one photo and the Edit pane kept its histogram as the one behind
 //!   rendered another, `bench loupes renamed behind=<name>` once the one behind
 //!   follows a rename, `bench loupes saved kept=true` where it stays on a photo another tool saved
 //!   by a rename over it and on one gone for a moment, `bench loupes removed behind=<name>
@@ -586,44 +590,44 @@
 //!   arrow and one as its photo was removed, `bench loupes lone front=grid` once that one is
 //!   removed too, and `bench loupes reopened followers=4` once the library, opened again, let its
 //!   first loupes go (`loupes.rs`).
-//! - `COLIBRI_BENCH_GONE=1` with a folder inside `/tmp`: opens compare and survey behind the grid's
-//!   tab, prints `bench gone changed compare=4 survey=4` once both reloaded a photo saved over and
-//!   show the stars it got while the grid lists another folder, `bench gone stepped was=<stars>
-//!   compare=5` once compare stepped to a photo rated meanwhile, and then `bench gone <leg>
-//!   compare=<select>,<candidate> survey=<names>` for `renamed`, once both follow renames while the
-//!   grid lists another folder, `removed` once another tool removed photos there, `saved` for a
-//!   photo that was gone for a moment and `unsaved` for one with edits not saved, which both keep,
-//!   and `settled` once those edits went, then `bench gone closed front=Loupe` once the tabs of
-//!   both closed behind the loupe with no photo left (`gone.rs`).
-//! - `COLIBRI_BENCH_DAV_LOADING=<library>` with a library inside `/tmp`: opens it through
-//!   colibri-dav's test server with each answer held back 100 ms, and prints `bench dav-loading
+//! - `VIOLETEAR_BENCH_GONE=1` with a folder inside `/tmp`: opens compare and survey behind the
+//!   grid's tab, prints `bench gone changed compare=4 survey=4` once both reloaded a photo saved
+//!   over and show the stars it got while the grid lists another folder, `bench gone stepped
+//!   was=<stars> compare=5` once compare stepped to a photo rated meanwhile, and then `bench gone
+//!   <leg> compare=<select>,<candidate> survey=<names>` for `renamed`, once both follow renames
+//!   while the grid lists another folder, `removed` once another tool removed photos there, `saved`
+//!   for a photo that was gone for a moment and `unsaved` for one with edits not saved, which both
+//!   keep, and `settled` once those edits went, then `bench gone closed front=Loupe` once the tabs
+//!   of both closed behind the loupe with no photo left (`gone.rs`).
+//! - `VIOLETEAR_BENCH_DAV_LOADING=<library>` with a library inside `/tmp`: opens it through
+//!   violetear-dav's test server with each answer held back 100 ms, and prints `bench dav-loading
 //!   held places=<n> photos=<m> rows=<k>` once the grid holds places for the photos still coming,
 //!   `bench dav-loading landing photos=<m> places=<n> rows=<k> bar=<shown>` once some have landed
 //!   with the operation bar up, and `bench dav-loading landed photos=<m> rows=0 bar=off
 //!   said-empty=<bool>` once the walk has landed, whether the grid said it was empty meanwhile.
-//!   `COLIBRI_BENCH_LOADING_SHOTS=<folder>` takes a picture at the last two.
-//! - `COLIBRI_BENCH_REMOTE_LOADING=<library>` with a library inside `/tmp`: the same of a library
-//!   served by `colibri-cli serve` on a pipe, with 40,000 photos more made in it, so its walk
+//!   `VIOLETEAR_BENCH_LOADING_SHOTS=<folder>` takes a picture at the last two.
+//! - `VIOLETEAR_BENCH_REMOTE_LOADING=<library>` with a library inside `/tmp`: the same of a library
+//!   served by `violetear-cli serve` on a pipe, with 40,000 photos more made in it, so its walk
 //!   outlasts the window's first answers, printed as `bench remote-loading …`.
-//! - `COLIBRI_BENCH_WINDOWS=1` with a folder inside `/tmp`: runs New Window twice and prints
+//! - `VIOLETEAR_BENCH_WINDOWS=1` with a folder inside `/tmp`: runs New Window twice and prints
 //!   `bench windows new windows=2 start=true`, opens the launch's empty library from the first
 //!   window as Open Folder… does and prints `bench windows folder windows=2 here=<name>
 //!   there=<name>` once the start screen took it, opens it again and prints `bench windows raised
 //!   windows=2`, then picks a third library in Open Recent with Shift+Return through
 //!   `build-aux/xtest.py` and prints `bench windows here windows=2 here=third` once it took the
-//!   first window's place. Then it launches colibri again on the library the second window has
+//!   first window's place. Then it launches violetear again on the library the second window has
 //!   open and on the first one, printing `bench windows launched raised=2 new=3` once that opened
 //!   in a window of its own. It exits 1 where a window too many opens, the first loses its library
 //!   before Shift+Return, or a library opens before a slow write has landed or holds the main loop
 //!   over it.
-//! - `COLIBRI_BENCH_SINGLE=1` with a photo inside `/tmp`: prints `bench single opened=<rel>
+//! - `VIOLETEAR_BENCH_SINGLE=1` with a photo inside `/tmp`: prints `bench single opened=<rel>
 //!   grid=false map=false duplicates=false search=false rate=true` once the window with no library
 //!   shows it in the loupe, presses Right, `3` and Escape there and prints `bench single
 //!   stepped=<rel> rated=3 title=<rel>` once the next photo's sidecar holds the rating, raises its
 //!   exposure in the Edit pane and saves it as Save As does, printing `bench single saved=<name>`
 //!   once it is in `edited` beside it, and over the photo itself, printing `bench single
 //!   overwrote=<rel> offered=true written=true unsaved=0 reloads=0 rated=3`, launches
-//!   colibri again on a photo of the Family folder and prints `bench single handed windows=2
+//!   violetear again on a photo of the Family folder and prints `bench single handed windows=2
 //!   opened=<rel>` once a window of its own shows it, then again on the first photo and prints
 //!   `bench single same-folder windows=2 shown=<rel>` once the first window shows it. Launched
 //!   on two photos of the Lisbon folder and one of the Coast folder, it prints `bench single
@@ -636,30 +640,30 @@
 //!   by F2 and the toast's Undo names it back, printing `bench single renamed=<name>
 //!   undone=<name>`, Redo and Undo in the loupe do both again, printing `bench single
 //!   redone=<name> undone=<name>`, and Delete moves it to the Trash, printing `bench single trashed=<name>
-//!   next=<name> via=<trash|delete>` once the next photo shows, each with nothing of colibri's own
-//!   left in the folder. It exits 1 where the window offers a view of a whole library or a photo
-//!   of its folder opens elsewhere.
-//! - `COLIBRI_BENCH_START=1` (or `<file.png>` for a picture of each width, as
+//!   next=<name> via=<trash|delete>` once the next photo shows, each with nothing of violetear's
+//!   own left in the folder. It exits 1 where the window offers a view of a whole library or a
+//!   photo of its folder opens elsewhere.
+//! - `VIOLETEAR_BENCH_START=1` (or `<file.png>` for a picture of each width, as
 //!   `<file>.<width>.png`): shows the start page with two recent libraries in a window of 360 px,
 //!   at Large Text too (`<file>.360-large.png`), and of 1100 px and prints `bench start width=<px>
 //!   needs=<px> elsewhere=<beside|wrapped>`, the least the page needs and how the buttons of a
 //!   library elsewhere stand, exiting 1 where it needs more than the window has or a wide one wraps
 //!   (`windows.rs`).
-//! - `COLIBRI_BENCH_CONNECTING=1` with a folder and an `ssh` in `PATH` that never answers: picks a
-//!   library on a host in Open Recent, again from a second window and again in the first, and
+//! - `VIOLETEAR_BENCH_CONNECTING=1` with a folder and an `ssh` in `PATH` that never answers: picks
+//!   a library on a host in Open Recent, again from a second window and again in the first, and
 //!   prints `bench connecting windows=1 dialogs=1` where one connection alone is on its way, then
 //!   `bench connecting again=1` once the library is asked for again after a Cancel (`remote.rs`).
-//! - `COLIBRI_BENCH_ACROSS=1` with a folder inside `/tmp`: places the start screen beside the
+//! - `VIOLETEAR_BENCH_ACROSS=1` with a folder inside `/tmp`: places the start screen beside the
 //!   library's window, drags tabs between the two through `build-aux/xtest.py` and prints `bench
 //!   across <leg> here=<file> there=<files> panes=<n> loose=<bool>` for each, the photos of the
 //!   loupes the library's window and the other show, the other's panes and whether it still has no
 //!   library: `start`, `edge`, `edited`, `folder`, `compare`, `back` and `library` (`windows.rs`).
 //!   It exits 1 where a photo never opened, or a tab stayed or went that should not have.
-//! - `COLIBRI_BENCH_SHOTS=<dir>` beside `COLIBRI_BENCH_WINDOWS`, `_PANES`, `_SINGLE` or `_MAP`
+//! - `VIOLETEAR_BENCH_SHOTS=<dir>` beside `VIOLETEAR_BENCH_WINDOWS`, `_PANES`, `_SINGLE` or `_MAP`
 //!   writes into `<dir>` a picture of each window once a folder opened in the second, of the two
 //!   loupes side by side, of the window with no library once it stepped and once it shows the
 //!   photo that landed, and of a fanned cluster.
-//! - `COLIBRI_BENCH_CHROME=1` with a folder inside `/tmp`: drags the sidebar's divider and prints
+//! - `VIOLETEAR_BENCH_CHROME=1` with a folder inside `/tmp`: drags the sidebar's divider and prints
 //!   `bench chrome dragged width=<px> dragging=<bool>`, whether the divider showed that it was held,
 //!   takes the window to 759 and 761 px and back and prints `bench chrome collapse 759=hidden
 //!   761=shown width=<px>` with the sidebar's width after it, double-clicks the divider and prints
@@ -670,20 +674,21 @@
 //!   row=<y>`, where the tabs at the top and the sidebar's first row start. It exits 1 where any
 //!   of them is off. A value that is no `1` names a folder for pictures of the divider held and of
 //!   each layout, light and dark (`chrome.rs`).
-//! - `COLIBRI_BENCH_PANES=1` with a folder inside `/tmp`: opens the loupe, presses `Ctrl+\`, Right and `4` through
-//!   `build-aux/xtest.py` and prints `bench panes split panes=2 loupes=2 left=<rel> right=<rel>
-//!   current=<rel>` once the second loupe shows the next photo, then clicks into the first pane and
-//!   prints `bench panes front=first current=<rel>`, presses `F6` and prints `bench panes f6
-//!   current=<rel>` once the second is in front, presses `Shift+Alt+Right` on the grid and
-//!   prints `bench panes moved grid=true panes=2`, closes the first pane's tabs and prints `bench
-//!   panes closed panes=1 loupes=1`, moves the map into a pane below, drags the loupe's tab onto
-//!   its middle, printing `bench panes dragged into=middle panes=2 second=2`, and back onto the
-//!   end of the first pane's bar, printing `bench panes dragged into=bar panes=2 second=1`, then
-//!   moves it to a new window, printing `bench panes apart windows=2 loose=true`. It exits 1 where a split, a move, a close
-//!   or a drag leaves the panes otherwise, the culling keys miss the photo of the pane in front or
-//!   the loupe moved to a new window opens no window of its own. A tab let go outside every window
-//!   is not dragged, as Xvfb's bare root window never ends such a drag.
-//! - `COLIBRI_BENCH_RECENT=1` (or `<file.png>` for a picture of Open Recent) with a folder inside
+//! - `VIOLETEAR_BENCH_PANES=1` with a folder inside `/tmp`: opens the loupe, presses `Ctrl+\`,
+//!   Right and `4` through `build-aux/xtest.py` and prints `bench panes split panes=2 loupes=2
+//!   left=<rel> right=<rel> current=<rel>` once the second loupe shows the next photo, then clicks
+//!   into the first pane and prints `bench panes front=first current=<rel>`, presses `F6` and
+//!   prints `bench panes f6 current=<rel>` once the second is in front, presses `Shift+Alt+Right`
+//!   on the grid and prints `bench panes moved grid=true panes=2`, closes the first pane's tabs and
+//!   prints `bench panes closed panes=1 loupes=1`, moves the map into a pane below, drags the
+//!   loupe's tab onto its middle, printing `bench panes dragged into=middle panes=2 second=2`, and
+//!   back onto the end of the first pane's bar, printing `bench panes dragged into=bar panes=2
+//!   second=1`, then moves it to a new window, printing `bench panes apart windows=2 loose=true`.
+//!   It exits 1 where a split, a move, a close or a drag leaves the panes otherwise, the culling
+//!   keys miss the photo of the pane in front or the loupe moved to a new window opens no window of
+//!   its own. A tab let go outside every window is not dragged, as Xvfb's bare root window never
+//!   ends such a drag.
+//! - `VIOLETEAR_BENCH_RECENT=1` (or `<file.png>` for a picture of Open Recent) with a folder inside
 //!   `/tmp`: adds the launch's empty library and a missing folder to the recent libraries, opens
 //!   Open Recent and presses Down and Delete through `build-aux/xtest.py`, printing `bench recent
 //!   forgot=true rows=<rows>` once the missing folder is forgotten, then types `lib`, Home and
@@ -694,7 +699,7 @@
 //!   a third library with Shift held then prints `bench recent clicked windows=2 here=third` once
 //!   it stands in the first window. It exits 1 where Delete forgot the wrong library or none, or
 //!   the first window lost its library before that click.
-//! - `COLIBRI_BENCH_CAMERA=1` (or `<file.png>` for a picture of the Camera tab after its FTP
+//! - `VIOLETEAR_BENCH_CAMERA=1` (or `<file.png>` for a picture of the Camera tab after its FTP
 //!   upload, `<file>.idle.png` and `<file>.focused.png` of its live view before and after a click
 //!   focused, `<file>.dropdown.png` of the shutter speed's list popped up, and
 //!   `<file>.{ftp-waiting,ftp-sending,ftp-over}.png` of FTP Transfer's page) with a folder inside
@@ -739,32 +744,33 @@
 //!   past the first pick's timer, the shutter speed's list showed the speed selected, FTP
 //!   Transfer's page took the live view's place with no button to connect and gave it back, Camera
 //!   left it alone while a file came in, and each tab's close closed its session.
-//! - `COLIBRI_BENCH_CAMERA_WIFI=1` (or `<file.png>` for a picture of the Camera tab connected over
-//!   Wi-Fi, and `<file>.{empty,changed,mac,fingerprint,forget,said,reconnect,stays}.png` of the
-//!   dialog) with a folder inside `/tmp`: has the camera crate's fake PTP/IP responder stand in for
-//!   every camera's SSH forward, with a made-up key, and writes another key for `changed.invalid`
-//!   into colibri's known_hosts. The camera remembered by an IP address while Connect over Wi-Fi…
-//!   is open prints `bench camera-wifi followed listed=true` once the dialog lists it. Connect over
-//!   Wi-Fi… to `changed.invalid` prints `bench camera-wifi changed fingerprint=<fingerprint>` once
-//!   the dialog stopped at the changed key, and to `AC-89-95-12-34-56` with Remember off `bench
-//!   camera-wifi compare fingerprint=<fingerprint>` once it shows the key's fingerprint to compare.
-//!   Trust and Connect prints `bench camera-wifi connected <ms>` once the Camera tab's session is
-//!   up over PTP/IP, and Shoot `bench camera-wifi shot <rel>`, then `bench camera-wifi kept
-//!   cameras=ac:89:95:12:34:56 key=true` and `bench camera-wifi once keys=1`, the IP address and
-//!   `changed.invalid`, which has no table, gone, and `bench camera-wifi closed session=closed`
-//!   once closing the tab closed the session. The dialog opened again stops at another key kept for
-//!   that camera and prints `bench camera-wifi said "<why>" in-view=true` with the camera listed,
-//!   and a click on the trash button of its row prints `bench camera-wifi forgot cameras=0
-//!   key=false listed=false`, after which Connect shows the fingerprint to compare again. Connected
-//!   once more, the camera drops and offers another key, and Reconnect prints `bench camera-wifi
-//!   reconnect changed fingerprint=<fingerprint> trusts=false` once it stopped at that key's page.
-//!   A click on the trash button prints `bench camera-wifi stays cameras=1 said="<why>"` while the
-//!   key cannot be taken out and `bench camera-wifi forgotten cameras=0` once it can. It exits 1
-//!   where Connect was offered at the changed key, the fingerprint is not the made-up key's, the
-//!   shot did not take `2025/2025-08-03/DSC00001.JPG`, the config or known_hosts did not keep the
-//!   camera or kept it once forgotten, what the dialog says was out of view, or it did not say that
-//!   the password stays in the keyring, which the private bus lacks.
-//! - `COLIBRI_BENCH_CAMERA_WAITING=1` (or `<file.png>` for
+//! - `VIOLETEAR_BENCH_CAMERA_WIFI=1` (or `<file.png>` for a picture of the Camera tab connected
+//!   over Wi-Fi, and `<file>.{empty,changed,mac,fingerprint,forget,said,reconnect,stays}.png` of
+//!   the dialog) with a folder inside `/tmp`: has the camera crate's fake PTP/IP responder stand in
+//!   for every camera's SSH forward, with a made-up key, and writes another key for
+//!   `changed.invalid` into violetear's known_hosts. The camera remembered by an IP address while
+//!   Connect over Wi-Fi… is open prints `bench camera-wifi followed listed=true` once the dialog
+//!   lists it. Connect over Wi-Fi… to `changed.invalid` prints `bench camera-wifi changed
+//!   fingerprint=<fingerprint>` once the dialog stopped at the changed key, and to
+//!   `AC-89-95-12-34-56` with Remember off `bench camera-wifi compare fingerprint=<fingerprint>`
+//!   once it shows the key's fingerprint to compare. Trust and Connect prints `bench camera-wifi
+//!   connected <ms>` once the Camera tab's session is up over PTP/IP, and Shoot `bench camera-wifi
+//!   shot <rel>`, then `bench camera-wifi kept cameras=ac:89:95:12:34:56 key=true` and `bench
+//!   camera-wifi once keys=1`, the IP address and `changed.invalid`, which has no table, gone, and
+//!   `bench camera-wifi closed session=closed` once closing the tab closed the session. The dialog
+//!   opened again stops at another key kept for that camera and prints `bench camera-wifi said
+//!   "<why>" in-view=true` with the camera listed, and a click on the trash button of its row
+//!   prints `bench camera-wifi forgot cameras=0 key=false listed=false`, after which Connect shows
+//!   the fingerprint to compare again. Connected once more, the camera drops and offers another
+//!   key, and Reconnect prints `bench camera-wifi reconnect changed fingerprint=<fingerprint>
+//!   trusts=false` once it stopped at that key's page. A click on the trash button prints `bench
+//!   camera-wifi stays cameras=1 said="<why>"` while the key cannot be taken out and `bench
+//!   camera-wifi forgotten cameras=0` once it can. It exits 1 where Connect was offered at the
+//!   changed key, the fingerprint is not the made-up key's, the shot did not take
+//!   `2025/2025-08-03/DSC00001.JPG`, the config or known_hosts did not keep the camera or kept it
+//!   once forgotten, what the dialog says was out of view, or it did not say that the password
+//!   stays in the keyring, which the private bus lacks.
+//! - `VIOLETEAR_BENCH_CAMERA_WAITING=1` (or `<file.png>` for
 //!   `<file>.{waiting,again,cancel-tab,gone,cancel-window,cancel-library,landed,discard}.png`) with
 //!   a folder inside `/tmp`: puts a plain file where the import template's folder would be made,
 //!   fires the fake camera's shutter behind the grid, which a toast says, and prints `bench
@@ -782,7 +788,7 @@
 //!   opening that again prints `bench camera-waiting left said "<toast>"` while its folder cannot
 //!   be made and `bench camera-waiting left landed` once it can. It exits 1 where a shot was lost,
 //!   landed out of order or changed, a toast stood over the tab or nothing asked (`camera.rs`).
-//! - `COLIBRI_BENCH_RAW=1` (or a folder for pictures of the grid and the loupe) with a folder
+//! - `VIOLETEAR_BENCH_RAW=1` (or a folder for pictures of the grid and the loupe) with a folder
 //!   inside `/tmp`: writes a DNG of `IMG_0106.JPG` beside it, shows the Alps folder with every
 //!   photo on its own and prints `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the
 //!   DNG's cell shows its preview and the zero-byte `IMG_0102.CR3` the broken-image sign, `bench
@@ -791,7 +797,7 @@
 //!   preview, exiting 1 where it shows another size or offers the RAW to the editor, and last
 //!   `bench raw bare cell=true developed=300x200 full=600x400` for a DNG that holds no preview
 //!   (`previews.rs`).
-//! - `COLIBRI_BENCH_FRAME=1` (or a folder for a picture of the grid) with a folder inside `/tmp`
+//! - `VIOLETEAR_BENCH_FRAME=1` (or a folder for a picture of the grid) with a folder inside `/tmp`
 //!   whose first video `make drills` made a real clip of: shows the Family folder and prints
 //!   `bench frame clip=<w>x<h> bars=true placeholder=missing cached=true` once the clip's cell
 //!   shows a frame of its colour bars, which the shared cache holds as its thumbnail, past the
@@ -834,13 +840,13 @@ pub use places::geotagged;
 
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::Event;
 use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use violetear_core::Event;
 
 thread_local! {
     /// Whether the library's walk has reached the window.
@@ -860,7 +866,7 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
         before = at;
         glib::ControlFlow::Continue
     });
-    if std::env::var_os("COLIBRI_BENCH_SMOKE").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_SMOKE").is_some() {
         let first = Cell::new(true);
         return after_paint(window, move |window| {
             if first.replace(false) {
@@ -869,212 +875,212 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
             settled(window)
         });
     }
-    if let Some(path) = std::env::var_os("COLIBRI_BENCH_SHOT") {
+    if let Some(path) = std::env::var_os("VIOLETEAR_BENCH_SHOT") {
         let path = PathBuf::from(path);
         return after_paint(window, move |window| {
             settled(window) && shot(&window.window, &path)
         });
     }
-    if std::env::var_os("COLIBRI_BENCH_PREFS").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_PREFS").is_some() {
         prefs(window);
     }
-    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_HIDDEN") {
+    if let Some(shot) = std::env::var_os("VIOLETEAR_BENCH_HIDDEN") {
         hidden(window, PathBuf::from(shot));
     }
-    if std::env::var_os("COLIBRI_BENCH_GRID").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_GRID").is_some() {
         grid::grid(window);
     }
-    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_RESIZE") {
+    if let Some(shot) = std::env::var_os("VIOLETEAR_BENCH_RESIZE") {
         grid::resize(window, PathBuf::from(shot));
     }
-    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_SEARCH") {
+    if let Some(shot) = std::env::var_os("VIOLETEAR_BENCH_SEARCH") {
         grid::search(window, PathBuf::from(shot));
     }
-    if std::env::var_os("COLIBRI_BENCH_CULL").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_CULL").is_some() {
         cull(window);
     }
-    if let Some(source) = std::env::var_os("COLIBRI_BENCH_IMPORT") {
+    if let Some(source) = std::env::var_os("VIOLETEAR_BENCH_IMPORT") {
         dialogs::import(window, PathBuf::from(source));
     }
-    if let Some(source) = std::env::var_os("COLIBRI_BENCH_IMPORT_CLOSE") {
+    if let Some(source) = std::env::var_os("VIOLETEAR_BENCH_IMPORT_CLOSE") {
         dialogs::import_close(window, PathBuf::from(source), true);
     }
-    if let Some(source) = std::env::var_os("COLIBRI_BENCH_IMPORT_STOP") {
+    if let Some(source) = std::env::var_os("VIOLETEAR_BENCH_IMPORT_STOP") {
         dialogs::import_close(window, PathBuf::from(source), false);
     }
-    if let Some(source) = std::env::var_os("COLIBRI_BENCH_OPEN_IMPORT") {
+    if let Some(source) = std::env::var_os("VIOLETEAR_BENCH_OPEN_IMPORT") {
         dialogs::open_import(window, PathBuf::from(source));
     }
-    if std::env::var_os("COLIBRI_BENCH_RENAME").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_RENAME").is_some() {
         dialogs::rename(window);
     }
-    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_COMPARE") {
+    if let Some(shot) = std::env::var_os("VIOLETEAR_BENCH_COMPARE") {
         views::compare(window, PathBuf::from(shot));
     }
-    if std::env::var_os("COLIBRI_BENCH_SURVEY").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_SURVEY").is_some() {
         views::survey(window);
     }
-    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_SURVEY_FOLLOW") {
+    if let Some(shot) = std::env::var_os("VIOLETEAR_BENCH_SURVEY_FOLLOW") {
         survey::follow(window, PathBuf::from(shot));
     }
-    if std::env::var_os("COLIBRI_BENCH_MENU").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_MENU").is_some() {
         views::menu(window);
     }
-    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_EDIT") {
+    if let Some(shot) = std::env::var_os("VIOLETEAR_BENCH_EDIT") {
         edit::latency(window, PathBuf::from(shot));
     }
-    if std::env::var_os("COLIBRI_BENCH_EXPORT").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_EXPORT").is_some() {
         edit::export(window);
     }
-    if std::env::var_os("COLIBRI_BENCH_STACKS").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_STACKS").is_some() {
         library::stacks(window);
     }
     // A value that is no `1` names a picture of the tab as it first lists.
     let shot = |name: &str| std::env::var_os(name).map(|v| (v != "1").then(|| PathBuf::from(v)));
-    if let Some(shot) = shot("COLIBRI_BENCH_SIMILAR") {
+    if let Some(shot) = shot("VIOLETEAR_BENCH_SIMILAR") {
         library::similar(window, shot);
     }
-    if let Some(shot) = shot("COLIBRI_BENCH_QUALITY") {
+    if let Some(shot) = shot("VIOLETEAR_BENCH_QUALITY") {
         library::quality(window, shot);
     }
-    if let Some(shot) = shot("COLIBRI_BENCH_ANALYSIS") {
+    if let Some(shot) = shot("VIOLETEAR_BENCH_ANALYSIS") {
         library::analysis(window, shot);
     }
-    if let Some(shot) = shot("COLIBRI_BENCH_DELETE") {
+    if let Some(shot) = shot("VIOLETEAR_BENCH_DELETE") {
         trash::delete(window, shot);
     }
-    if let Some(shot) = shot("COLIBRI_BENCH_SPLIT") {
+    if let Some(shot) = shot("VIOLETEAR_BENCH_SPLIT") {
         split::split(window, shot);
     }
-    if let Some(shot) = shot("COLIBRI_BENCH_RELOAD") {
+    if let Some(shot) = shot("VIOLETEAR_BENCH_RELOAD") {
         reload::reload(window, shot);
     }
-    if std::env::var_os("COLIBRI_BENCH_LOUPES").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_LOUPES").is_some() {
         loupes::loupes(window);
     }
-    if std::env::var_os("COLIBRI_BENCH_GONE").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_GONE").is_some() {
         gone::gone(window);
     }
-    if let Some(shot) = shot("COLIBRI_BENCH_START") {
+    if let Some(shot) = shot("VIOLETEAR_BENCH_START") {
         windows::start(window, shot);
     }
-    if std::env::var_os("COLIBRI_BENCH_CONNECTING").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_CONNECTING").is_some() {
         remote::connecting(window);
     }
     let hold = |name: &str| std::env::var(name).ok().map(|v| v == "hold");
-    if let Some(hold) = hold("COLIBRI_BENCH_VIDEO") {
+    if let Some(hold) = hold("VIOLETEAR_BENCH_VIDEO") {
         output::video(window, hold);
     }
-    if let Some(hold) = hold("COLIBRI_BENCH_SLIDESHOW") {
+    if let Some(hold) = hold("VIOLETEAR_BENCH_SLIDESHOW") {
         output::slideshow(window, hold);
     }
-    if let Ok(to) = std::env::var("COLIBRI_BENCH_PRINT") {
+    if let Ok(to) = std::env::var("VIOLETEAR_BENCH_PRINT") {
         output::print(window, to);
     }
-    if std::env::var_os("COLIBRI_BENCH_PRESET_EXPORT").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_PRESET_EXPORT").is_some() {
         edit::preset_export(window);
     }
-    if let Some(shot) = shot("COLIBRI_BENCH_BUSY") {
+    if let Some(shot) = shot("VIOLETEAR_BENCH_BUSY") {
         edit::busy(window, shot);
     }
-    if let Some(shot) = shot("COLIBRI_BENCH_STOP") {
+    if let Some(shot) = shot("VIOLETEAR_BENCH_STOP") {
         edit::stop(window, shot);
     }
-    if std::env::var_os("COLIBRI_BENCH_BATCH_STOP").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_BATCH_STOP").is_some() {
         edit::batch_stop(window);
     }
-    if let Some(shots) = shot("COLIBRI_BENCH_CONTENT") {
+    if let Some(shots) = shot("VIOLETEAR_BENCH_CONTENT") {
         content::content(window, shots);
     }
-    if let Some(what) = std::env::var_os("COLIBRI_BENCH_SHOWS") {
+    if let Some(what) = std::env::var_os("VIOLETEAR_BENCH_SHOWS") {
         shows::shows(window, PathBuf::from(what));
     }
-    if let Some(what) = std::env::var_os("COLIBRI_BENCH_TAGS") {
+    if let Some(what) = std::env::var_os("VIOLETEAR_BENCH_TAGS") {
         tags::tags(window, PathBuf::from(what));
     }
-    if let Some(what) = std::env::var_os("COLIBRI_BENCH_OPEN") {
+    if let Some(what) = std::env::var_os("VIOLETEAR_BENCH_OPEN") {
         match what.to_str() {
             Some("nextcloud") => remote::nextcloud(window),
             _ => places::open(window, what.to_string_lossy().into_owned()),
         }
     }
-    if std::env::var_os("COLIBRI_BENCH_MAP").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_MAP").is_some() {
         places::map(window);
     }
-    if std::env::var_os("COLIBRI_BENCH_GEOTAG").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_GEOTAG").is_some() {
         places::geotag(window);
     }
-    if let Ok(step) = std::env::var("COLIBRI_BENCH_SHELL") {
+    if let Ok(step) = std::env::var("VIOLETEAR_BENCH_SHELL") {
         shell::drill(window, step);
     }
-    if let Some(root) = std::env::var_os("COLIBRI_BENCH_REMOTE") {
+    if let Some(root) = std::env::var_os("VIOLETEAR_BENCH_REMOTE") {
         remote::ssh(window, PathBuf::from(root));
     }
-    if let Some(root) = std::env::var_os("COLIBRI_BENCH_DAV") {
+    if let Some(root) = std::env::var_os("VIOLETEAR_BENCH_DAV") {
         remote::dav(window, PathBuf::from(root));
     }
     remote::legs(window);
-    if std::env::var_os("COLIBRI_BENCH_PALETTE").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_PALETTE").is_some() {
         commands::palette(window);
     }
-    if std::env::var_os("COLIBRI_BENCH_UNDO").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_UNDO").is_some() {
         commands::undo(window);
     }
-    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_ZOOM") {
+    if let Some(shot) = std::env::var_os("VIOLETEAR_BENCH_ZOOM") {
         loupe::zoom(window, PathBuf::from(shot));
     }
-    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_LOADING") {
+    if let Some(shot) = std::env::var_os("VIOLETEAR_BENCH_LOADING") {
         loupe::loading(window, PathBuf::from(shot));
     }
-    if let Some(raw) = std::env::var_os("COLIBRI_BENCH_RAW_STEP") {
+    if let Some(raw) = std::env::var_os("VIOLETEAR_BENCH_RAW_STEP") {
         rawstep::raw_step(window, raw.into());
     }
-    if let Ok(what) = std::env::var("COLIBRI_BENCH_SPEED") {
+    if let Ok(what) = std::env::var("VIOLETEAR_BENCH_SPEED") {
         speed::speed(window, what);
     }
-    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_TREE") {
+    if let Some(shot) = std::env::var_os("VIOLETEAR_BENCH_TREE") {
         tree::tree(window, PathBuf::from(shot));
     }
-    if let Some(shots) = std::env::var_os("COLIBRI_BENCH_SIDEBAR") {
+    if let Some(shots) = std::env::var_os("VIOLETEAR_BENCH_SIDEBAR") {
         sidebar::sidebar(window, PathBuf::from(shots));
     }
-    if let Some(root) = std::env::var_os("COLIBRI_BENCH_DAV_LOADING") {
+    if let Some(root) = std::env::var_os("VIOLETEAR_BENCH_DAV_LOADING") {
         remote::loading(window, PathBuf::from(root), true);
     }
-    if let Some(root) = std::env::var_os("COLIBRI_BENCH_REMOTE_LOADING") {
+    if let Some(root) = std::env::var_os("VIOLETEAR_BENCH_REMOTE_LOADING") {
         remote::loading(window, PathBuf::from(root), false);
     }
-    if std::env::var_os("COLIBRI_BENCH_WINDOWS").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_WINDOWS").is_some() {
         windows::windows(window);
     }
-    if std::env::var_os("COLIBRI_BENCH_ACROSS").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_ACROSS").is_some() {
         windows::across(window);
     }
-    if std::env::var_os("COLIBRI_BENCH_SINGLE").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_SINGLE").is_some() {
         windows::single(window);
     }
-    if std::env::var_os("COLIBRI_BENCH_PANES").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_PANES").is_some() {
         windows::panes(window);
     }
-    if let Some(shots) = shot("COLIBRI_BENCH_CHROME") {
+    if let Some(shots) = shot("VIOLETEAR_BENCH_CHROME") {
         chrome::chrome(window, shots);
     }
-    if std::env::var_os("COLIBRI_BENCH_RECENT").is_some() {
+    if std::env::var_os("VIOLETEAR_BENCH_RECENT").is_some() {
         commands::recent(window);
     }
-    if let Some(shot) = shot("COLIBRI_BENCH_CAMERA") {
+    if let Some(shot) = shot("VIOLETEAR_BENCH_CAMERA") {
         camera::camera(window, shot);
     }
-    if let Some(shot) = shot("COLIBRI_BENCH_CAMERA_WIFI") {
+    if let Some(shot) = shot("VIOLETEAR_BENCH_CAMERA_WIFI") {
         camera::wifi(window, shot);
     }
-    if let Some(shot) = shot("COLIBRI_BENCH_CAMERA_WAITING") {
+    if let Some(shot) = shot("VIOLETEAR_BENCH_CAMERA_WAITING") {
         camera::waiting(window, shot);
     }
-    if let Some(shots) = std::env::var_os("COLIBRI_BENCH_RAW") {
+    if let Some(shots) = std::env::var_os("VIOLETEAR_BENCH_RAW") {
         previews::raw(window, PathBuf::from(shots));
     }
-    if let Some(shots) = std::env::var_os("COLIBRI_BENCH_FRAME") {
+    if let Some(shots) = std::env::var_os("VIOLETEAR_BENCH_FRAME") {
         previews::frame(window, PathBuf::from(shots));
     }
 }
@@ -1101,7 +1107,7 @@ fn cull(window: &Rc<Window>) {
         let (writes, win) = (window.writes.clone(), window.window.downgrade());
         glib::spawn_future_local(async move {
             writes.run(|| ()).await;
-            let meta = colibri_core::sidecar::read(&root.join(&rel)).unwrap_or_default();
+            let meta = violetear_core::sidecar::read(&root.join(&rel)).unwrap_or_default();
             println!(
                 "bench cull {rel} rating={} flag={}",
                 meta.rating.unwrap_or(0),
@@ -1218,7 +1224,7 @@ fn quit(window: &glib::WeakRef<adw::ApplicationWindow>) {
 pub fn heard(window: &Window, event: &Event) {
     dialogs::heard(event);
     if *event == Event::Walked && !WALKED.replace(true) {
-        if std::env::var_os("COLIBRI_BENCH_SMOKE").is_some() {
+        if std::env::var_os("VIOLETEAR_BENCH_SMOKE").is_some() {
             println!("bench smoke walked {}", crate::ms());
         }
         // A drill waiting for the walk looks again after the next frame.
@@ -1278,7 +1284,7 @@ fn prefs(window: &Rc<Window>) {
     });
 }
 
-/// `COLIBRI_BENCH_HIDDEN`: Preferences on the library, whose Hidden Folders ends in Add Folders…,
+/// `VIOLETEAR_BENCH_HIDDEN`: Preferences on the library, whose Hidden Folders ends in Add Folders…,
 /// which hides `2025/2025-08 Alps` as its pick would and refuses a folder outside the library.
 fn hidden(window: &Rc<Window>, picture: PathBuf) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());

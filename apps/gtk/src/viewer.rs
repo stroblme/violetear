@@ -19,11 +19,11 @@ use crate::standin::{self, StandIn};
 use crate::tile::set_class;
 use crate::zoom::{self, stepped_zoom};
 use adw::prelude::*;
-use colibri_core::Kind;
 use gtk::{gdk, glib, graphene};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
+use violetear_core::Kind;
 
 /// A zoom, `None` for fitted, and the point of the photo in the middle of the view ([`Centre`]).
 pub type View = (Option<f64>, Centre);
@@ -37,8 +37,8 @@ const LOADING: &str = "loading";
 
 /// The class of the picture while it draws a stand-in, and the one while that is a thumbnail,
 /// which is blurred (`css`).
-const STANDING: &str = "colibri-standing";
-const BLURRED: &str = "colibri-blurred";
+const STANDING: &str = "violetear-standing";
+const BLURRED: &str = "violetear-blurred";
 
 /// What a view shows of a photo's decode, `None` for nothing yet.
 type ShowAs = Box<dyn Fn(&Item, Shown) -> Option<Shown>>;
@@ -94,7 +94,7 @@ impl Viewer {
         let picture = gtk::Picture::builder()
             .content_fit(gtk::ContentFit::ScaleDown)
             .can_shrink(true)
-            .css_classes(["colibri-picture"])
+            .css_classes(["violetear-picture"])
             .build();
         let sizer = gtk::Overlay::builder().hexpand(true).vexpand(true).build();
         sizer.add_overlay(&picture);
@@ -717,14 +717,14 @@ impl Viewer {
         self.wait.done();
     }
 
-    /// Whether the spinner is up in the photo's place, for `COLIBRI_BENCH_LOADING`.
+    /// Whether the spinner is up in the photo's place, for `VIOLETEAR_BENCH_LOADING`.
     #[cfg(feature = "bench")]
     pub fn spinning(&self) -> bool {
         self.page.visible_child_name().as_deref() == Some(LOADING)
     }
 
     /// The point of the view at `at`, fractions of its width and height, in the window's
-    /// coordinates, where `COLIBRI_BENCH_ZOOM` puts the pointer.
+    /// coordinates, where `VIOLETEAR_BENCH_ZOOM` puts the pointer.
     #[cfg(feature = "bench")]
     pub fn spot(&self, at: (f64, f64)) -> Option<(f64, f64)> {
         let root = self.stage.root()?;
@@ -737,20 +737,20 @@ impl Viewer {
         Some((f64::from(point.x()), f64::from(point.y())))
     }
 
-    /// Where the pointer is over the view, for `COLIBRI_BENCH_ZOOM`.
+    /// Where the pointer is over the view, for `VIOLETEAR_BENCH_ZOOM`.
     #[cfg(feature = "bench")]
     pub fn pointer(&self) -> Option<(f64, f64)> {
         self.pointer.get()
     }
 
-    /// The picture that stands in for the photo, for `COLIBRI_BENCH_LOADING`.
+    /// The picture that stands in for the photo, for `VIOLETEAR_BENCH_LOADING`.
     #[cfg(feature = "bench")]
     pub fn standing(&self) -> Option<gdk::Texture> {
         self.stand_in.borrow().as_ref().map(|s| s.texture.clone())
     }
 
     /// The point of the photo under the pointer, as fractions of its width and height, the size
-    /// the photo is drawn at and the size of the view, for `COLIBRI_BENCH_ZOOM`.
+    /// the photo is drawn at and the size of the view, for `VIOLETEAR_BENCH_ZOOM`.
     #[cfg(feature = "bench")]
     pub fn under_pointer(&self) -> Option<[(f64, f64); 3]> {
         let (x, y) = self.pointer.get()?;
@@ -784,14 +784,14 @@ impl Viewer {
         Some([corner, (dw, dh)])
     }
 
-    /// The size of the view, for `COLIBRI_BENCH_COMPARE`.
+    /// The size of the view, for `VIOLETEAR_BENCH_COMPARE`.
     #[cfg(feature = "bench")]
     pub fn room(&self) -> (f64, f64) {
         let scroller = &self.scroller;
         (f64::from(scroller.width()), f64::from(scroller.height()))
     }
 
-    /// Move the photo by `dx`, `dy` in the view, as a drag would, for `COLIBRI_BENCH_COMPARE`.
+    /// Move the photo by `dx`, `dy` in the view, as a drag would, for `VIOLETEAR_BENCH_COMPARE`.
     #[cfg(feature = "bench")]
     pub fn pan(&self, dx: f64, dy: f64) {
         let (h, v) = (self.scroller.hadjustment(), self.scroller.vadjustment());
@@ -804,9 +804,9 @@ impl Viewer {
 /// crossfade. A preview takes the thumbnail's place without one, as a fade would only keep it soft.
 pub fn css() -> String {
     format!(
-        ".colibri-picture {{ transition: filter {}ms ease-out; }} \
-         .colibri-picture.{STANDING} {{ transition-duration: 0ms; }} \
-         .colibri-picture.{BLURRED} {{ filter: blur(24px); }}",
+        ".violetear-picture {{ transition: filter {}ms ease-out; }} \
+         .violetear-picture.{STANDING} {{ transition-duration: 0ms; }} \
+         .violetear-picture.{BLURRED} {{ filter: blur(24px); }}",
         loading::FADE_MS
     )
 }

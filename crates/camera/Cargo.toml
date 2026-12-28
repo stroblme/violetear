@@ -1,13 +1,13 @@
 [package]
-name = "colibri-camera"
+name = "violetear-camera"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# A crate of its own, as colibri-dav is, since colibri-cli links the core for `serve` and is built
-# static for every host a remote library is uploaded to, which then carried a USB stack it never
-# uses.
+# A crate of its own, as violetear-dav is, since violetear-cli links the core for `serve` and is
+# built static for every host a remote library is uploaded to, which then carried a USB stack it
+# never uses.
 [features]
 # `Fake`, a camera answering PTP over memory, for the window's drills. The crate's tests have it
 # without the feature.
@@ -36,7 +36,7 @@ futures-core = "0.3"
 
 [dev-dependencies]
 # Itself, which gives its tests and examples the features and no build of the desktop.
-colibri-camera = { workspace = true, features = ["fake", "login"] }
+violetear-camera = { workspace = true, features = ["fake", "login"] }
 # The shoot example's dump of each container, with `-v`.
 tracing-subscriber.workspace = true
 # The card example's times.

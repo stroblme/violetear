@@ -79,7 +79,7 @@ pub fn parse_size(bytes: &[u8]) -> Option<(u16, u16)> {
 pub struct Hello {
     pub id: String,
     pub cwd: PathBuf,
-    /// Whom the shell is for, as `held` lists it: the library's root in colibri, empty for none.
+    /// Whom the shell is for, as `held` lists it: the library's root in violetear, empty for none.
     pub owner: String,
     pub rows: u16,
     pub cols: u16,

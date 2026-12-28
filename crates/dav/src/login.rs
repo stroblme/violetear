@@ -1,21 +1,21 @@
-//! Nextcloud's Login Flow v2, which hands colibri an app password of its own once the user has
-//! signed in through their browser, so colibri never sees their password.
+//! Nextcloud's Login Flow v2, which hands violetear an app password of its own once the user has
+//! signed in through their browser, so violetear never sees their password.
 //!
 //! [`start`] asks the server where to sign in and where to poll, and [`Flow::poll`] asks whether
 //! the user has signed in yet, which Nextcloud answers with the server's address, the login name
-//! and an app password named after colibri's user agent. A login name may be an email address
+//! and an app password named after violetear's user agent. A login name may be an email address
 //! while the files lie under the user's id, so the id is asked for with the new password before
 //! the account is answered.
 
-use colibri_api::{Error, Result};
 use serde::Deserialize;
 use ureq::Body;
 use ureq::http::Response;
+use violetear_api::{Error, Result};
 
 use crate::http::{Server, agent, basic};
 
 /// What Nextcloud names the app password after, in the user's list of devices and sessions.
-const USER_AGENT: &str = "Colibri";
+const USER_AGENT: &str = "Violetear";
 
 /// A sign-in under way, valid for 20 minutes on Nextcloud's side.
 #[derive(Debug, Clone)]

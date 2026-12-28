@@ -20,14 +20,14 @@ use crate::loupe::Tool;
 use crate::window::Window;
 use crate::work::Later;
 use adw::prelude::*;
-use colibri_core::Kind;
-use colibri_core::develop::{self, Histogram, History, Params, history};
-use colibri_core::export::Format;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
+use violetear_core::Kind;
+use violetear_core::develop::{self, Histogram, History, Params, history};
+use violetear_core::export::Format;
 
 /// How long after a press ends its step stays open, so a double-click that resets a slider
 /// joins the press before it rather than leave its jump as a step of its own.
@@ -43,7 +43,7 @@ fn read_lens_database_ahead() {
     AHEAD.call_once(|| {
         glib::idle_add_local_once(|| {
             let spawned = std::thread::Builder::new()
-                .name("colibri-lensfun".to_string())
+                .name("violetear-lensfun".to_string())
                 .spawn(develop::read_lens_database);
             if let Err(e) = spawned {
                 tracing::warn!("Cannot read LensFun's database ahead: {e}");
@@ -247,7 +247,7 @@ impl Edit {
         }
     }
 
-    /// Offer Overwrite only while the pane edits a photo in a format colibri writes, as it acts
+    /// Offer Overwrite only while the pane edits a photo in a format violetear writes, as it acts
     /// on that one, and say in its place that a RAW is never overwritten. Save As follows the photos in front (`Window::sync_front`). Once a library is
     /// open, which syncs these, LensFun's database is read ahead too.
     pub fn sync_actions(&self) {
@@ -292,7 +292,7 @@ impl Edit {
         self.pane.show_tool(tool);
     }
 
-    /// How often each lightness stands in the histogram drawn, for `COLIBRI_BENCH_LOUPES`.
+    /// How often each lightness stands in the histogram drawn, for `VIOLETEAR_BENCH_LOUPES`.
     #[cfg(feature = "bench")]
     pub fn counts(&self) -> Option<[u32; 256]> {
         self.pane.counts()
@@ -452,7 +452,7 @@ impl Edit {
         };
         // A video has no pixels to edit.
         let items: Vec<Item> = (items.iter())
-            .filter(|i| colibri_core::decode::decodes(i.rel().as_ref()))
+            .filter(|i| violetear_core::decode::decodes(i.rel().as_ref()))
             .cloned()
             .collect();
         self.apply(

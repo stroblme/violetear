@@ -1,6 +1,6 @@
-//! What the tests of colibri-api, colibri-dav and colibri-cli share, and the drills a RAW, behind
-//! the `test-support` feature their dev-dependencies and the drills' build turn on, so a shipped
-//! build leaves it out.
+//! What the tests of violetear-api, violetear-dav and violetear-cli share, and the drills a RAW,
+//! behind the `test-support` feature their dev-dependencies and the drills' build turn on, so a
+//! shipped build leaves it out.
 
 use std::io::Write;
 use std::path::Path;
@@ -10,11 +10,11 @@ use std::time::{Duration, Instant};
 use crate::Event;
 
 /// The generated library in `library`, which has to be inside `/tmp`, a copy of the one `make
-/// test` names in `$COLIBRI_TEST_LIBRARY`. Without one it says on stderr that the calling test
+/// test` names in `$VIOLETEAR_TEST_LIBRARY`. Without one it says on stderr that the calling test
 /// skips and answers `false`, since a plain `cargo test` running the generator in a debug build
-/// took 43.5 s for colibri-cli's tests after a core change.
+/// took 43.5 s for violetear-cli's tests after a core change.
 pub fn generate(library: &Path) -> bool {
-    let Some(made) = std::env::var_os("COLIBRI_TEST_LIBRARY") else {
+    let Some(made) = std::env::var_os("VIOLETEAR_TEST_LIBRARY") else {
         // In one write past the harness's capture, which shows a passing test's output nowhere.
         let test = std::thread::current().name().map(str::to_string);
         let said = format!(

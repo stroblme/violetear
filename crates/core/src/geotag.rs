@@ -160,7 +160,7 @@ mod tests {
     use chrono::Datelike;
 
     const GPX: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
-<gpx version="1.1" creator="colibri" xmlns="http://www.topografix.com/GPX/1/1">
+<gpx version="1.1" creator="violetear" xmlns="http://www.topografix.com/GPX/1/1">
  <trk><trkseg>
   <trkpt lat="46.0" lon="8.0"><ele>1000</ele><time>2025-08-03T06:00:00Z</time></trkpt>
   <trkpt lat="46.1" lon="8.2"><ele>1200</ele><time>2025-08-03T06:02:00.000Z</time></trkpt>

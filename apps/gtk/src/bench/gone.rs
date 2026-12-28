@@ -1,5 +1,5 @@
-//! The gone drill, `COLIBRI_BENCH_GONE`, which keeps compare and survey open behind the grid's
-//! tab and has colibri rename the photos they show and another tool remove them.
+//! The gone drill, `VIOLETEAR_BENCH_GONE`, which keeps compare and survey open behind the grid's
+//! tab and has violetear rename the photos they show and another tool remove them.
 
 use super::dialogs::heard_gone;
 use super::loupes::{FOLDER, OTHER, PAST, listed, of, read, remove, rename, rename_to, write};
@@ -16,8 +16,8 @@ use gtk::glib;
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 
-/// `COLIBRI_BENCH_GONE`, with a library inside `/tmp`: opens compare on two photos of a folder and
-/// survey on three more and turns the grid in front to another folder. It prints `bench gone
+/// `VIOLETEAR_BENCH_GONE`, with a library inside `/tmp`: opens compare on two photos of a folder
+/// and survey on three more and turns the grid in front to another folder. It prints `bench gone
 /// changed compare=4 survey=4` once a photo of each that another tool saved over and rated is
 /// decoded again and shows its stars, compare at the zoom it had, `bench gone stepped was=<stars>
 /// compare=5` once compare steps to a photo rated meanwhile that no view showed, and then `bench
@@ -98,7 +98,7 @@ pub fn gone(window: &Rc<Window>) {
         // One of compare's photos that no view shows yet, before the news the others are waited for.
         let mut stepped = order[10].meta();
         stepped.set_rating(5);
-        if let Err(e) = colibri_core::sidecar::write(&root.join(order[10].rel()), &stepped) {
+        if let Err(e) = violetear_core::sidecar::write(&root.join(order[10].rel()), &stepped) {
             fail("gone", &e.to_string());
         }
         let rated = [&order[11], &order[13]];
@@ -109,7 +109,7 @@ pub fn gone(window: &Rc<Window>) {
             let path = root.join(item.rel());
             let mut meta = item.meta();
             meta.set_rating(4);
-            if let Err(e) = colibri_core::sidecar::write(&path, &meta) {
+            if let Err(e) = violetear_core::sidecar::write(&path, &meta) {
                 fail("gone", &e.to_string());
             }
             write(&path, &bytes);

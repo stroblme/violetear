@@ -793,7 +793,7 @@ fn params_round_trip_through_toml() {
 }
 
 /// The engine's timings on a synthetic photo, run on the P-cores of a release build:
-/// `nice -n 10 taskset -c 0-7 cargo test --release -p colibri-core -- --ignored --nocapture`.
+/// `nice -n 10 taskset -c 0-7 cargo test --release -p violetear-core -- --ignored --nocapture`.
 #[test]
 #[ignore = "timing, run by hand"]
 fn timings() {
@@ -1037,7 +1037,7 @@ fn timings() {
 /// A hash of every stage's output alone, of a pipeline's renders as its sliders move, of a
 /// part and of a save's in-place render, for telling whether a change to the engine keeps its
 /// output to the bit: run it on two builds and compare the lines,
-/// `cargo test --release -p colibri-core -- --ignored --nocapture hashes`.
+/// `cargo test --release -p violetear-core -- --ignored --nocapture hashes`.
 #[test]
 #[ignore = "compares two builds, run by hand"]
 fn hashes() {

@@ -11,7 +11,7 @@
 //
 // libgphoto2 is licensed "under the terms of the GNU Lesser General Public License as published by
 // the Free Software Foundation; either version 2 of the License, or (at your option) any later
-// version", and LGPL-2.1 §3 lets this copy be under the GPL-3.0-or-later colibri is under.
+// version", and LGPL-2.1 §3 lets this copy be under the GPL-3.0-or-later violetear is under.
 //
 // The touch at a point of the live view, its cancel and whether each is taken follow alpha2go's
 // ptpip/sonycontrols.go, and the AF frames in the live view's metadata its

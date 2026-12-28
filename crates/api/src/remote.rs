@@ -1,5 +1,5 @@
-//! A library on a host, whose reads and writes are those of `colibri_core::Library`, answered by
-//! the host's `colibri-cli serve`, so a window can hold either behind one type.
+//! A library on a host, whose reads and writes are those of `violetear_core::Library`, answered by
+//! the host's `violetear-cli serve`, so a window can hold either behind one type.
 //!
 //! The host indexes the library, watches it and makes its thumbnails, and its sidecars and files
 //! stay the truth there. A thumbnail or a photo's bytes come by `cat` over the master into the
@@ -13,14 +13,14 @@ use std::process::{Child, Command, Stdio};
 use std::sync::mpsc::{Receiver, channel};
 use std::time::{Duration, Instant};
 
-use colibri_core::fs::Etag;
-use colibri_core::import::{Item, Sent, There};
-use colibri_core::index::Timeline;
-use colibri_core::quality::{Suspect, Thresholds};
-use colibri_core::rename::{Plan, Report};
-use colibri_core::similar::Alike;
-use colibri_core::{Coming, Event, Gps, Meta, Photo, Query};
 use serde_json::json;
+use violetear_core::fs::Etag;
+use violetear_core::import::{Item, Sent, There};
+use violetear_core::index::Timeline;
+use violetear_core::quality::{Suspect, Thresholds};
+use violetear_core::rename::{Plan, Report};
+use violetear_core::similar::Alike;
+use violetear_core::{Coming, Event, Gps, Meta, Photo, Query};
 
 use crate::rpc::{Bytes, Client, Hello};
 use crate::ssh::{self, Url};
@@ -89,7 +89,7 @@ impl RemoteLibrary {
         })
     }
 
-    /// The library at `root` served by `colibri-cli serve` run here as `server`, its bytes
+    /// The library at `root` served by `violetear-cli serve` run here as `server`, its bytes
     /// fetched by a local `sh` into a cache in `cache`, as the drills open a remote library with
     /// no ssh, which neither machine logs into itself without a prompt.
     #[cfg(feature = "test-server")]
@@ -263,7 +263,7 @@ impl RemoteLibrary {
     /// call, as `Library::geotag` writes them there, answering the paths written and those that
     /// failed with why.
     pub fn geotag(&self, planned: &[(String, Option<Gps>)], replace: bool) -> Result<Geotagged> {
-        type Done = (Vec<String>, Vec<(String, colibri_core::Error)>);
+        type Done = (Vec<String>, Vec<(String, violetear_core::Error)>);
         let (written, failed): Done = self.client.call("geotag", json!([planned, replace]))?;
         let failed = failed.into_iter().map(|(rel, e)| (rel, e.into()));
         Ok((written, failed.collect()))
@@ -292,7 +292,7 @@ impl RemoteLibrary {
     /// holds their names once they are there whole, telling `copied` the photo's bytes as they go,
     /// which stops it by answering `false`.
     pub fn import(&self, item: &Item, copied: &mut dyn FnMut(u64) -> bool) -> Result<()> {
-        let failed = |e| Error::from(colibri_core::Error::io(item.source.display(), e));
+        let failed = |e| Error::from(violetear_core::Error::io(item.source.display(), e));
         let rel = |path: &Path| path.to_string_lossy().into_owned();
         let photo = std::fs::File::open(&item.source).map_err(failed)?;
         let etag = Etag::from_meta(&photo.metadata().map_err(failed)?);
@@ -355,7 +355,7 @@ impl RemoteLibrary {
     /// thumbnail as the host has it ready, and the copies the cache lacks come in waves, each one
     /// `tar` of what has been named since the last began. A host whose thumbnails were made names
     /// them all at once, so they come in one wave. A photo `wanted` no longer wants as its wave
-    /// is fetched is told [`Cancelled`](colibri_core::Error::Cancelled) and left out of it.
+    /// is fetched is told [`Cancelled`](violetear_core::Error::Cancelled) and left out of it.
     pub fn thumbnails(
         &self,
         rels: &[String],
@@ -378,7 +378,7 @@ impl RemoteLibrary {
                     wave.retain(|(at, _)| {
                         let keep = wanted(&rels[*at]);
                         if !keep {
-                            made(&rels[*at], Err(colibri_core::Error::Cancelled.into()));
+                            made(&rels[*at], Err(violetear_core::Error::Cancelled.into()));
                         }
                         keep
                     });
@@ -445,13 +445,13 @@ impl Drop for RemoteLibrary {
 /// ssh's and the server's stderr, line by line into the log, so a full pipe never stops them.
 fn log(stderr: impl Read + Send + 'static) {
     let _ = std::thread::Builder::new()
-        .name("colibri-ssh-log".to_string())
+        .name("violetear-ssh-log".to_string())
         .spawn(move || {
             for line in BufReader::new(stderr)
                 .lines()
                 .map_while(std::io::Result::ok)
             {
-                tracing::debug!(target: "colibri_api::remote", "host: {line}");
+                tracing::debug!(target: "violetear_api::remote", "host: {line}");
             }
         });
 }

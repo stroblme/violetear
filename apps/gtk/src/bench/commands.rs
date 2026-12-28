@@ -1,5 +1,5 @@
-//! The drills of the window's commands, `COLIBRI_BENCH_PALETTE`, `COLIBRI_BENCH_UNDO` and
-//! `COLIBRI_BENCH_RECENT`, which drive the palette and the window's history through their own
+//! The drills of the window's commands, `VIOLETEAR_BENCH_PALETTE`, `VIOLETEAR_BENCH_UNDO` and
+//! `VIOLETEAR_BENCH_RECENT`, which drive the palette and the window's history through their own
 //! code. They write, so they refuse a library outside `/tmp`.
 
 use super::dialogs::{heard_of, poll};
@@ -10,12 +10,12 @@ use crate::item::Item;
 use crate::palette::{self, Mode, Palette};
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::{Query, sidecar};
 use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 use std::time::Instant;
+use violetear_core::{Query, sidecar};
 
 /// The first `n` rows of `palette`, comma-separated.
 fn first(palette: &Palette, n: usize) -> String {
@@ -299,7 +299,7 @@ pub fn undo(window: &Rc<Window>) {
 
 /// The undo drill's last steps, with the Info pane in front on the grid's first two photos: `5`
 /// pressed on them shows as their stars, `bench undo info stars=5`, and a sidecar of the second
-/// written beside colibri shows as stars they no longer share once the index has its news,
+/// written beside violetear shows as stars they no longer share once the index has its news,
 /// `bench undo info mixed=true`. A Title, a Caption and a Copyright typed on the first photo are
 /// its own once the second is selected, whose texts the entries then show, `bench undo info
 /// typed=true`. A Copyright given to a photo with one in its EXIF and emptied again leaves that one
@@ -321,7 +321,7 @@ async fn info(window: Weak<Window>, root: PathBuf) {
     println!("bench undo info stars=5");
     window.writes.run(|| ()).await;
     let second = &items[1];
-    let meta = colibri_core::Meta {
+    let meta = violetear_core::Meta {
         rating: Some(1),
         ..second.meta()
     };
@@ -446,7 +446,7 @@ pub fn recent(window: &Rc<Window>) {
     let mut opened = Instant::now();
     // Where the row to click stands and for how many polls.
     let (mut at, mut stood) = (None, 0);
-    let shot = (std::env::var("COLIBRI_BENCH_RECENT").ok())
+    let shot = (std::env::var("VIOLETEAR_BENCH_RECENT").ok())
         .filter(|v| v.ends_with(".png"))
         .map(PathBuf::from);
     let press = move |steps: String, pressed: &Rc<Cell<bool>>| {

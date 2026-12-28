@@ -36,7 +36,7 @@ pub struct Bar {
 impl Bar {
     pub fn new() -> Bar {
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 12);
-        row.add_css_class("colibri-statusbar");
+        row.add_css_class("violetear-statusbar");
         // Cut at its end before it takes room from the zoom or the slider in a narrow window.
         let indexing = gtk::Label::builder()
             .ellipsize(gtk::pango::EllipsizeMode::End)
@@ -55,7 +55,7 @@ impl Bar {
             .focus_on_click(false)
             .halign(gtk::Align::End)
             .valign(gtk::Align::Center)
-            .css_classes(["flat", "colibri-bar-button"])
+            .css_classes(["flat", "violetear-bar-button"])
             .build();
         // Kept in the layout while it says nothing, so the bar is one height in every view and
         // the photo above it never moves as a video or the grid comes to the front.
@@ -68,7 +68,7 @@ impl Bar {
             .tooltip_text("Thumbnail Size")
             .focus_on_click(false)
             .valign(gtk::Align::Center)
-            .css_classes(["colibri-size"])
+            .css_classes(["violetear-size"])
             .build();
         size.update_property(&[gtk::accessible::Property::Label("Thumbnail Size")]);
         let end = gtk::Stack::builder()
@@ -217,7 +217,7 @@ impl Progress {
             .can_target(false)
             .build();
         // Added, as the builder's `css-classes` would take away its `horizontal`, which sizes it.
-        bar.add_css_class("colibri-operation");
+        bar.add_css_class("violetear-operation");
         // accent's Stop, a caption beside the line, which a work that can be stopped offers.
         let stop = gtk::Button::builder()
             .child(
@@ -229,7 +229,7 @@ impl Progress {
             .focus_on_click(false)
             .valign(gtk::Align::Center)
             .visible(false)
-            .css_classes(["flat", "colibri-bar-button"])
+            .css_classes(["flat", "violetear-bar-button"])
             .build();
         let progress = Rc::new(Progress {
             bar,
@@ -430,11 +430,11 @@ pub fn zoom_text(zoom: Option<f64>) -> String {
 /// fading in but going at once. A scroller of the main column draws no line where it meets the bar, which
 /// Adwaita's undershoot draws while there is more below.
 pub fn css() -> &'static str {
-    ".colibri-statusbar { padding: 6px 12px; } \
-     .colibri-bar-button { min-height: 0; padding: 0 6px; border-radius: 6px; } \
-     .colibri-size { min-height: 0; padding: 0 6px; } \
-     .colibri-size > trough > slider { min-width: 14px; min-height: 14px; margin: -5px; } \
-     .colibri-operation { opacity: 0; } \
-     .colibri-operation.up { opacity: 1; transition: opacity 250ms ease; } \
-     .colibri-main scrolledwindow > undershoot.bottom { box-shadow: none; background: none; }"
+    ".violetear-statusbar { padding: 6px 12px; } \
+     .violetear-bar-button { min-height: 0; padding: 0 6px; border-radius: 6px; } \
+     .violetear-size { min-height: 0; padding: 0 6px; } \
+     .violetear-size > trough > slider { min-width: 14px; min-height: 14px; margin: -5px; } \
+     .violetear-operation { opacity: 0; } \
+     .violetear-operation.up { opacity: 1; transition: opacity 250ms ease; } \
+     .violetear-main scrolledwindow > undershoot.bottom { box-shadow: none; background: none; }"
 }

@@ -1,4 +1,4 @@
-//! `COLIBRI_BENCH_TAGS`, which adds the tags the Info pane suggests by the pointer and the
+//! `VIOLETEAR_BENCH_TAGS`, which adds the tags the Info pane suggests by the pointer and the
 //! keyboard, on the stand-in for content search's model, and times them over many photos.
 
 use super::loupe::xtest;
@@ -11,12 +11,12 @@ use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_core::config::Theme;
-use colibri_core::{Library, Meta, Query, sidecar, testing};
 use gtk::{gdk, glib};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use violetear_core::config::Theme;
+use violetear_core::{Library, Meta, Query, sidecar, testing};
 
 /// What three red photos are tagged with, in the order they are suggested for another one.
 const OWN: &str = "Abendlicht über dem alten Hafen|Orte/Schleswig-Holstein/Husum|sunset";

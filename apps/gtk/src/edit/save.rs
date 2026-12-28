@@ -17,14 +17,14 @@ use crate::statusbar::Operation;
 use crate::window::{Window, name_of};
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_core::develop::Params;
-use colibri_core::export::{self, ExportOptions, Format, Metadata, NameFields};
-use colibri_core::{Library, Meta, Photo, decode, sidecar};
 use gtk::glib;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
+use violetear_core::develop::Params;
+use violetear_core::export::{self, ExportOptions, Format, Metadata, NameFields};
+use violetear_core::{Library, Meta, Photo, decode, sidecar};
 
 /// The folder beside a photo that a save goes into until another is picked.
 const EDITED: &str = "edited";
@@ -95,7 +95,7 @@ fn hidden_said(window: &Rc<Window>, hid: Option<String>, folder: &Path) -> &'sta
 
 /// Write `meta` into a sidecar beside the saved file `dest`, without its place for `NoGps` and
 /// only its copyright for that alone, as the core's export carries the sidecar of a photo here.
-fn carry(dest: &Path, meta: Meta, what: Metadata) -> colibri_core::Result<()> {
+fn carry(dest: &Path, meta: Meta, what: Metadata) -> violetear_core::Result<()> {
     let meta = match what {
         Metadata::All => meta,
         Metadata::NoGps => Meta { gps: None, ..meta },
@@ -150,7 +150,7 @@ pub(super) fn numbered(source: &Path, folder: &Path, ext: &str) -> String {
 /// what, then save it there, answering the dialog's rows.
 pub fn save_as(window: &Rc<Window>) -> Option<Rc<Output>> {
     let current = || match window.current().as_slice() {
-        [item] if colibri_core::decode::decodes(item.rel().as_ref()) => Some(item.clone()),
+        [item] if violetear_core::decode::decodes(item.rel().as_ref()) => Some(item.clone()),
         _ => None,
     };
     let item = window.edit.item().or_else(current)?;
@@ -228,7 +228,7 @@ pub fn overwrite(window: &Rc<Window>) {
     let name = rel.rsplit('/').next().unwrap_or(&rel).to_string();
     if Format::over(Path::new(&rel)).is_none() {
         return window.toast(&format!(
-            "Cannot overwrite {name}: colibri cannot write its format yet"
+            "Cannot overwrite {name}: violetear cannot write its format yet"
         ));
     }
     let dialog = adw::AlertDialog::builder()
@@ -261,7 +261,7 @@ pub async fn overwrite_now(window: &Rc<Window>, item: &Item) -> Result<(), Strin
     let library = window.library().ok_or("the library is closed")?;
     let library = library.local().ok_or("it is in a library elsewhere")?;
     let format =
-        Format::over(Path::new(&item.rel())).ok_or("colibri cannot write its format yet")?;
+        Format::over(Path::new(&item.rel())).ok_or("violetear cannot write its format yet")?;
     let source = library.root().join(item.rel());
     let opts = ExportOptions {
         format,
@@ -441,7 +441,7 @@ impl Batch {
         opts: &ExportOptions,
         stop: &AtomicBool,
         progress: impl Fn(usize) + Sync,
-    ) -> Vec<colibri_core::Result<PathBuf>> {
+    ) -> Vec<violetear_core::Result<PathBuf>> {
         let dests = export::destinations(&self.sources, &self.names, to, opts);
         let link = Link::default();
         let fetch = |i: usize| {
@@ -528,7 +528,7 @@ fn run_batch(
         let saved = results.iter().filter(|r| r.is_ok()).count();
         let place = name_of(&folder);
         let hidden = hidden_said(&window, hid, &folder);
-        let stopped = Err(colibri_core::Error::Cancelled);
+        let stopped = Err(violetear_core::Error::Cancelled);
         let failed = (results.iter().filter(|r| **r != stopped)).find_map(|r| r.as_ref().err());
         let said = match (saved, failed) {
             (saved, None) if results.contains(&stopped) => {
@@ -632,7 +632,7 @@ mod tests {
     fn a_save_from_elsewhere_carries_what_one_here_does() {
         const PIXEL: &[u8] =
             b"GIF89a\x01\0\x01\0\x80\0\0\xff\xff\xff\0\0\0,\0\0\0\0\x01\0\x01\0\0\x02\x02D\x01\0;";
-        let gps = colibri_core::Gps {
+        let gps = violetear_core::Gps {
             lat: 47.5,
             lon: 11.25,
             ele: None,

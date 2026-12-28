@@ -6,12 +6,12 @@
 //! Nothing is asked of the card before the app asks for it or an earlier session left photos to fetch.
 
 use crate::{Landing, News, POLL, STALLED, Slot, lock};
-use colibri_camera::card::{self, ARW, File, HEIF, JPEG, Preview, Shot, Size};
-use colibri_camera::{Camera, Error, Result};
-use colibri_core::import::Held;
 use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use violetear_camera::card::{self, ARW, File, HEIF, JPEG, Preview, Shot, Size};
+use violetear_camera::{Camera, Error, Result};
+use violetear_core::import::Held;
 
 /// The most bytes of a file asked for at once, which a press of Shoot waits behind.
 ///

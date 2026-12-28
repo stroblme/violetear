@@ -105,7 +105,7 @@ fn relay(id: &str, mut cwd: PathBuf, owner: &str, unshown: bool, winch: libc::si
         let mut conn = match connect() {
             Ok(conn) => conn,
             Err(e) => {
-                eprintln!("colibri-cli: cannot start the terminal holder: {e}");
+                eprintln!("violetear-cli: cannot start the terminal holder: {e}");
                 return FAILED;
             }
         };
@@ -157,7 +157,7 @@ fn relay(id: &str, mut cwd: PathBuf, owner: &str, unshown: bool, winch: libc::si
         shown |= heard;
         silent = if heard { 0 } else { silent + 1 };
     }
-    eprintln!("colibri-cli: the terminal holder keeps going away");
+    eprintln!("violetear-cli: the terminal holder keeps going away");
     FAILED
 }
 

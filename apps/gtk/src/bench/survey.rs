@@ -1,4 +1,4 @@
-//! `COLIBRI_BENCH_SURVEY_FOLLOW`: survey following the grid's selection and holding only the
+//! `VIOLETEAR_BENCH_SURVEY_FOLLOW`: survey following the grid's selection and holding only the
 //! photos it shows, with the outline around each photo as it is drawn, its active tile and
 //! compare's candidate following a cull with Auto Advance, and compare's Survey taking the photos
 //! compare shows.

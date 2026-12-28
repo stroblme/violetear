@@ -1,9 +1,9 @@
 //! A generated library on a real Nextcloud, run by hand and timed:
 //!
 //! ```text
-//! COLIBRI_DAV_URL=http://127.0.0.1:8080/remote.php/dav/files/admin/library \
-//! COLIBRI_DAV_LOGIN=admin COLIBRI_DAV_PASSWORD=… \
-//!     cargo test -p colibri-dav --release --test nextcloud -- --ignored --nocapture
+//! VIOLETEAR_DAV_URL=http://127.0.0.1:8080/remote.php/dav/files/admin/library \
+//! VIOLETEAR_DAV_LOGIN=admin VIOLETEAR_DAV_PASSWORD=… \
+//!     cargo test -p violetear-dav --release --test nextcloud -- --ignored --nocapture
 //! ```
 //!
 //! It writes a rating into a sidecar there and then the one it found, so the library there has
@@ -12,8 +12,8 @@
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use colibri_core::{Event, Kind, Meta, Query, exif};
-use colibri_dav::DavLibrary;
+use violetear_core::{Event, Kind, Meta, Query, exif};
+use violetear_dav::DavLibrary;
 
 /// The photos the walk read, once it has ended, a slow first walk included.
 fn walked(events: &Receiver<Event>) -> Vec<String> {
@@ -30,11 +30,11 @@ fn walked(events: &Receiver<Event>) -> Vec<String> {
 }
 
 #[test]
-#[ignore = "needs a Nextcloud named by COLIBRI_DAV_URL, COLIBRI_DAV_LOGIN and COLIBRI_DAV_PASSWORD"]
+#[ignore = "needs a Nextcloud named by VIOLETEAR_DAV_URL, VIOLETEAR_DAV_LOGIN and VIOLETEAR_DAV_PASSWORD"]
 fn a_generated_library_on_nextcloud() {
     let var = |name| std::env::var(name).unwrap_or_else(|_| panic!("{name} is not set"));
-    let url = var("COLIBRI_DAV_URL");
-    let (login, password) = (var("COLIBRI_DAV_LOGIN"), var("COLIBRI_DAV_PASSWORD"));
+    let url = var("VIOLETEAR_DAV_URL");
+    let (login, password) = (var("VIOLETEAR_DAV_LOGIN"), var("VIOLETEAR_DAV_PASSWORD"));
     let open = |cache: &std::path::Path| {
         let started = Instant::now();
         let (library, events) = DavLibrary::open_at(&url, &login, &password, cache).unwrap();

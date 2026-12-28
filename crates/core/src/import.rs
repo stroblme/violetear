@@ -667,7 +667,7 @@ fn same_shot(
 /// The prefix of the copy a small copy leaves beside its name while its original takes its place,
 /// which the shot's next landing finishes from where a crash cut it short, and which the walk
 /// removes a day later ([`crate::fs::left_behind`]).
-pub(crate) const SMALL: &str = ".colibri-small-";
+pub(crate) const SMALL: &str = ".violetear-small-";
 
 /// How far a camera rounds the sides of a copy in another size, to JPEG's blocks of 16 pixels, as an
 /// a7C II makes 1616 by 1080 of 7008 by 4672, where 1620 would keep the shape.
@@ -686,9 +686,9 @@ struct Sized {
 struct Looks {
     width: u64,
     height: u64,
-    /// Whether its EXIF holds a thumbnail, which a save of colibri's drops.
+    /// Whether its EXIF holds a thumbnail, which a save of violetear's drops.
     thumbnail: bool,
-    /// The colour profile it embeds, which a save of colibri's always adds.
+    /// The colour profile it embeds, which a save of violetear's always adds.
     profile: Option<Vec<u8>>,
 }
 
@@ -712,7 +712,7 @@ impl Looks {
 /// with its Remote Shoot Setting at 2M sends a small copy at once and FTP Transfer the original
 /// later: a JPEG of the shot `fields` describes ([`same_shot`]), smaller or larger in pixels but
 /// of the same shape but for [`BLOCK`], with a thumbnail and a colour profile where the newcomer
-/// has them. A small copy saved over in colibri differs in both, so it is no camera's copy. One
+/// has them. A small copy saved over in violetear differs in both, so it is no camera's copy. One
 /// that went to the Trash counts where its copy lies beside its name ([`SMALL`]).
 fn other_size(
     listed: &mut Listings,
@@ -1528,7 +1528,7 @@ mod tests {
         let (small, original) = (sized(48), sized(192));
         std::fs::write(folder.join("DSC09192.JPG"), &small).unwrap();
         std::fs::write(folder.join("DSC09192.JPG.xmp"), "rated").unwrap();
-        let upload = folder.join(".colibri-ftp-1-DSC09192.JPG");
+        let upload = folder.join(".violetear-ftp-1-DSC09192.JPG");
         std::fs::write(&upload, &original).unwrap();
         let pair = [
             ("DSC09192.JPG".to_string(), Held::File(upload.clone())),
@@ -1588,7 +1588,7 @@ mod tests {
         let again = land("{name}", Held::Bytes(small.clone()), Some(trash));
         assert_eq!(again.unwrap(), Vec::<PathBuf>::new());
         assert_eq!(names(&folder), ["DSC09192.JPG"]);
-        // Saved over in colibri, as without its thumbnail and with a profile, it is no camera's.
+        // Saved over in violetear, as without its thumbnail and with a profile, it is no camera's.
         std::fs::write(&at, &small).unwrap();
         let opts = crate::export::ExportOptions {
             overwrite: true,
@@ -1615,7 +1615,7 @@ mod tests {
         let (small, original) = (sized(48), sized(192));
         let at = folder.join("DSC09192.JPG");
         std::fs::write(&at, &small).unwrap();
-        let upload = folder.join(".colibri-ftp-1-DSC09192.JPG");
+        let upload = folder.join(".violetear-ftp-1-DSC09192.JPG");
         std::fs::write(&upload, &original).unwrap();
         // Its RAW, gone, fails after the small copy went to the Trash, which puts that back.
         let pair = [

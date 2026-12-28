@@ -1,6 +1,6 @@
-//! The drills of what stands in for a file colibri does not decode: `COLIBRI_BENCH_RAW`, a RAW's
-//! cell and loupe from its embedded preview, and `COLIBRI_BENCH_FRAME`, a video's cell and its tile
-//! in survey from one of its frames.
+//! The drills of what stands in for a file violetear does not decode: `VIOLETEAR_BENCH_RAW`, a
+//! RAW's cell and loupe from its embedded preview, and `VIOLETEAR_BENCH_FRAME`, a video's cell and
+//! its tile in survey from one of its frames.
 
 use super::{fail, quit, ready, soon, until};
 use crate::decodes::Shown;
@@ -25,7 +25,7 @@ const FAMILY: &str = "2026/2026-01 Family";
 const CLIP: &str = "PXL_20260101_150300000.mp4";
 const NO_CLIP: &str = "PXL_20260101_154500000.mp4";
 
-/// `COLIBRI_BENCH_RAW`: write a DNG of `IMG_0106.JPG` beside it, show the Alps folder with every
+/// `VIOLETEAR_BENCH_RAW`: write a DNG of `IMG_0106.JPG` beside it, show the Alps folder with every
 /// photo on its own and print `bench raw cell thumbnail=<w>x<h> placeholder=missing` once the
 /// DNG's cell shows its preview and the zero-byte CR3's the broken-image sign. Zoom the grid in and
 /// print `bench raw zoomed thumbnail=<w>x<h>` once the DNG's thumbnail has grown with its cell.
@@ -42,13 +42,13 @@ pub fn raw(window: &Rc<Window>, shots: PathBuf) {
         let root = until(&win, || ready(&window, 1, "raw")).await;
         let alps = root.join(ALPS);
         let jpeg = std::fs::read(alps.join(JPEG)).unwrap_or_else(|e| fail("raw", &e.to_string()));
-        let taken = (colibri_core::exif::read(&alps.join(JPEG)).ok())
+        let taken = (violetear_core::exif::read(&alps.join(JPEG)).ok())
             .and_then(|exif| exif.taken)
             .map(|t| t.format("%Y:%m:%d %H:%M:%S").to_string())
             .unwrap_or_default();
-        let dng = colibri_core::testing::dng(&jpeg, 1, &taken);
+        let dng = violetear_core::testing::dng(&jpeg, 1, &taken);
         std::fs::write(alps.join(DNG), dng).unwrap_or_else(|e| fail("raw", &e.to_string()));
-        let bare = colibri_core::testing::bare_dng(&jpeg, 1, &taken);
+        let bare = violetear_core::testing::bare_dng(&jpeg, 1, &taken);
         std::fs::write(alps.join(BARE), bare).unwrap_or_else(|e| fail("raw", &e.to_string()));
         window.show_folder(ALPS);
         if window.shell.config.borrow().stacks
@@ -110,7 +110,7 @@ pub fn raw(window: &Rc<Window>, shots: PathBuf) {
                     / n
             })
         };
-        let jpeg = colibri_core::decode::decode(&root.join(ALPS).join(JPEG))
+        let jpeg = violetear_core::decode::decode(&root.join(ALPS).join(JPEG))
             .unwrap_or_else(|e| fail("raw", &e.to_string()));
         let (got, want) = (linear(&pixels.data), linear(&jpeg.pixels.data));
         let colours = got
@@ -227,12 +227,13 @@ async fn edit_raw(window: &Rc<Window>, root: &Path, shots: &Path) {
         .unwrap_or_default();
     let dest = folder.join("IMG_0106.jpg");
     let _ = std::fs::create_dir_all(&folder);
-    let opts = colibri_core::export::ExportOptions::default();
+    let opts = violetear_core::export::ExportOptions::default();
     crate::edit::save::save_to(window, &item, params, dest.clone(), opts)
         .await
         .unwrap_or_else(|why| fail("raw", &why));
-    let saved = colibri_core::decode::decode(&dest).unwrap_or_else(|e| fail("raw", &e.to_string()));
-    let camera = (colibri_core::exif::read(&dest))
+    let saved =
+        violetear_core::decode::decode(&dest).unwrap_or_else(|e| fail("raw", &e.to_string()));
+    let camera = (violetear_core::exif::read(&dest))
         .map(|e| e.camera())
         .unwrap_or_default();
     let size = saved.size;
@@ -303,8 +304,8 @@ async fn picture(window: &Rc<Window>, shots: &Path, name: &str) {
     }
 }
 
-/// `COLIBRI_BENCH_FRAME`: show the Family folder, whose first video `make drills` made a real clip
-/// of colour bars after a second of black, and print `bench frame clip=<w>x<h> bars=true
+/// `VIOLETEAR_BENCH_FRAME`: show the Family folder, whose first video `make drills` made a real
+/// clip of colour bars after a second of black, and print `bench frame clip=<w>x<h> bars=true
 /// placeholder=missing cached=true` once the clip's cell shows a frame, its leftmost bar unlike its
 /// rightmost, that the shared cache holds as its thumbnail, while the zero-byte video keeps the
 /// broken-image sign and is noted as failed. Zoom the grid in and print `bench frame zoomed
@@ -320,11 +321,11 @@ pub fn frame(window: &Rc<Window>, shots: PathBuf) {
         let item = |name: &str| window.grid()?.items().find(|i| i.rel().ends_with(name));
         let why = "the clip's cell never showed a frame";
         let texture = soon(&win, 20, "frame", why, || item(CLIP)?.thumbnail()).await;
-        let thumbnails = colibri_core::paths::thumbnails_dir();
+        let thumbnails = violetear_core::paths::thumbnails_dir();
         let why = "the placeholder was never noted as a video no frame could be made of";
         let empty = root.join(FAMILY).join(NO_CLIP);
         soon(&win, 20, "frame", why, || {
-            colibri_core::thumb::failed(&thumbnails, &empty).then_some(())
+            violetear_core::thumb::failed(&thumbnails, &empty).then_some(())
         })
         .await;
         let placeholder = item(NO_CLIP).is_some_and(|i| i.missing() && i.thumbnail().is_none());
@@ -335,7 +336,7 @@ pub fn frame(window: &Rc<Window>, shots: PathBuf) {
         let bars = (at(w / 14).iter().zip(at(w - w / 14))).any(|(a, b)| a.abs_diff(*b) > 64);
         let edge = crate::grid::thumb_edge(window.window.scale_factor());
         let cached =
-            colibri_core::thumb::thumbnail(&thumbnails, &root.join(FAMILY).join(CLIP), edge);
+            violetear_core::thumb::thumbnail(&thumbnails, &root.join(FAMILY).join(CLIP), edge);
         println!(
             "bench frame clip={w}x{h} bars={bars} placeholder={} cached={}",
             if placeholder { "missing" } else { "shown" },
@@ -363,7 +364,7 @@ pub fn frame(window: &Rc<Window>, shots: PathBuf) {
 
         // Both of its sizes, so survey has none to show.
         let clip = root.join(FAMILY).join(CLIP);
-        while let Some((png, _)) = colibri_core::thumb::held(&thumbnails, &clip, edge) {
+        while let Some((png, _)) = violetear_core::thumb::held(&thumbnails, &clip, edge) {
             std::fs::remove_file(png).unwrap_or_else(|e| fail("frame", &e.to_string()));
         }
         let photo = "IMG_0302.JPG";

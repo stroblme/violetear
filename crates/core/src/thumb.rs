@@ -4,7 +4,7 @@
 //! A thumbnail is `<root>/<size>/<MD5 of the photo's URI>.png`, and its tEXt chunks name the
 //! photo and the mtime it had, as the
 //! [thumbnail spec](https://specifications.freedesktop.org/thumbnail-spec/latest/) has it. A
-//! photo no thumbnail could be made of is noted the same way in `<root>/fail/colibri-<version>/`,
+//! photo no thumbnail could be made of is noted the same way in `<root>/fail/violetear-<version>/`,
 //! so it is not tried again until it changes.
 
 use std::fmt::Write as _;
@@ -46,11 +46,11 @@ pub fn size_for(edge_px: u32) -> u32 {
 }
 
 /// The thumbnail of `path` in the cache at `root` (`paths::thumbnails_dir()` for the user's),
-/// made first unless a valid one is there, by colibri or another app.
+/// made first unless a valid one is there, by violetear or another app.
 ///
 /// It is the spec's smallest size that holds `edge_px` × `edge_px`, 1024 at most, and a smaller
 /// photo is never grown. A RAW's is made of its largest embedded picture ([`pixels`]), or of its
-/// development where it holds none or too small a one, and colibri makes none for a video, so for
+/// development where it holds none or too small a one, and violetear makes none for a video, so for
 /// those one another app made at a larger size stands in, and for a video or for a RAW that holds
 /// no larger picture a smaller one too. A photo that does not decode is noted as failed, and a
 /// note that still stands for it fails at once.
@@ -120,10 +120,10 @@ pub fn failed(root: &Path, path: &Path) -> bool {
     Entry::of(path, 0).is_ok_and(|e| valid(&root.join(FAILED).join(e.name), &e.keys))
 }
 
-/// Where colibri notes its failures under the cache's root, as the spec has each app note its own.
-/// Raise the last number where a decoder comes to read files it could not, which are tried again
-/// then.
-const FAILED: &str = concat!("fail/colibri-", env!("CARGO_PKG_VERSION"), "-3");
+/// Where violetear notes its failures under the cache's root, as the spec has each app note its
+/// own. Raise the last number where a decoder comes to read files it could not, which are tried
+/// again then.
+const FAILED: &str = concat!("fail/violetear-", env!("CARGO_PKG_VERSION"), "-3");
 
 /// Note at `failed` that the photo `keys` name has no thumbnail, in an empty PNG holding them as
 /// the spec's failures do. A note that cannot be written only means the photo is tried again.
@@ -261,7 +261,8 @@ fn capped(paths: &[PathBuf], most: usize, make: impl Fn(&Path) + Sync) {
         (paths.chunks(most)).for_each(|part| part.par_iter().for_each(|path| make(path)));
     };
     let pool = POOL.get_or_init(|| {
-        let threads = rayon::ThreadPoolBuilder::new().thread_name(|i| format!("colibri-thumb-{i}"));
+        let threads =
+            rayon::ThreadPoolBuilder::new().thread_name(|i| format!("violetear-thumb-{i}"));
         // Without them the batch takes the global pool, as it did before it had its own.
         threads
             .build()
@@ -285,7 +286,7 @@ fn at_once(available: Option<u64>, cores: usize) -> usize {
 }
 
 /// A PNG of `path` in sRGB no longer than `edge` either way, as a thumbnail is made, for a cache of
-/// colibri's own that names no photo in its keys, as a library over WebDAV keeps one of a photo
+/// violetear's own that names no photo in its keys, as a library over WebDAV keeps one of a photo
 /// its server makes no preview of.
 pub fn png(path: &Path, edge: u32) -> Result<Vec<u8>> {
     render(path, edge, &[])
@@ -326,7 +327,7 @@ fn valid(thumb: &Path, keys: &[(&str, String)]) -> bool {
 fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
     if Kind::of(path) == Some(Kind::Video) {
         let why = format!(
-            "{}: videos have no thumbnails of colibri's own",
+            "{}: videos have no thumbnails of violetear's own",
             path.display()
         );
         return Err(Error::Thumb(why));
@@ -851,7 +852,7 @@ mod tests {
         std::fs::write(&video, b"frames").unwrap();
         assert!(
             thumbnail(&root, &video, 168).is_err(),
-            "none of colibri's own"
+            "none of violetear's own"
         );
 
         let larger = plant(&root, &video, "x-large");

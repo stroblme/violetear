@@ -15,14 +15,14 @@ use crate::source;
 use crate::window::Window;
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
-use colibri_core::fuzzy::{self, Corpus};
-use colibri_core::{Event, Kind};
 use gtk::{gdk, gio, glib, pango};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
+use violetear_core::fuzzy::{self, Corpus};
+use violetear_core::{Event, Kind};
 
 /// Beyond this the list stops being scannable.
 const MAX_RESULTS: usize = 200;
@@ -213,7 +213,7 @@ impl State {
         }
     }
 
-    /// Whether the library's photos are listed, for `COLIBRI_BENCH_PALETTE`.
+    /// Whether the library's photos are listed, for `VIOLETEAR_BENCH_PALETTE`.
     #[cfg(feature = "bench")]
     pub fn listed(&self) -> bool {
         self.0.photos.borrow().is_some()
@@ -250,7 +250,7 @@ pub(crate) fn state_file(root: &Path, kind: &str) -> PathBuf {
     let hash = glib::compute_checksum_for_data(glib::ChecksumType::Sha256, path.as_bytes())
         .map(|h| h[..16].to_string())
         .unwrap_or_default();
-    colibri_core::paths::state_dir()
+    violetear_core::paths::state_dir()
         .join(kind)
         .join(format!("{hash}.txt"))
 }
@@ -822,14 +822,14 @@ impl Palette {
         factory
     }
 
-    /// Type `query` into the entry, as `COLIBRI_BENCH_PALETTE` does.
+    /// Type `query` into the entry, as `VIOLETEAR_BENCH_PALETTE` does.
     #[cfg(feature = "bench")]
     pub fn type_query(&self, query: &str) {
         self.entry.set_text(query);
     }
 
     /// The rows listed, as each reads, and whether the library's photos are listed yet, for
-    /// `COLIBRI_BENCH_PALETTE`.
+    /// `VIOLETEAR_BENCH_PALETTE`.
     #[cfg(feature = "bench")]
     pub fn rows(&self) -> (Vec<String>, bool) {
         let rows = (0..self.model.n_items()).filter_map(|at| self.row(at));
@@ -848,7 +848,7 @@ impl Palette {
         *self.shown.borrow() == self.entry.text() && !self.debounce.waiting()
     }
 
-    /// The entry's text, for `COLIBRI_BENCH_RECENT`.
+    /// The entry's text, for `VIOLETEAR_BENCH_RECENT`.
     #[cfg(feature = "bench")]
     pub fn text(&self) -> String {
         self.entry.text().to_string()

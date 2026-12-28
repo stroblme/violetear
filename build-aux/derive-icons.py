@@ -27,7 +27,7 @@ SVG = "{http://www.w3.org/2000/svg}"
 
 ROOT = Path(__file__).resolve().parent.parent
 MASTER = ROOT / "data/icons/logo.svg"
-APP_ID = "io.github.stroblme.Colibri"
+APP_ID = "io.github.stroblme.Violetear"
 SCALABLE = ROOT / f"data/icons/hicolor/scalable/apps/{APP_ID}.svg"
 SYMBOLIC = ROOT / f"data/icons/hicolor/symbolic/apps/{APP_ID}-symbolic.svg"
 

@@ -1,19 +1,19 @@
-//! The drills of the views over the whole library, `COLIBRI_BENCH_STACKS`, `COLIBRI_BENCH_SIMILAR`
-//! and `COLIBRI_BENCH_QUALITY`, which drive the grid's stacks, the similar photos tab and the
-//! quality tab through their own code. The last two add photos to the library first, made from
-//! its own with the `image` crate, and wait for the analysis pass to measure them, whose progress
-//! in the status bar `COLIBRI_BENCH_ANALYSIS` watches.
+//! The drills of the views over the whole library, `VIOLETEAR_BENCH_STACKS`,
+//! `VIOLETEAR_BENCH_SIMILAR` and `VIOLETEAR_BENCH_QUALITY`, which drive the grid's stacks, the
+//! similar photos tab and the quality tab through their own code. The last two add photos to the
+//! library first, made from its own with the `image` crate, and wait for the analysis pass to
+//! measure them, whose progress in the status bar `VIOLETEAR_BENCH_ANALYSIS` watches.
 
 use super::dialogs::{heard_of, poll};
 use super::{fail, ready};
 use crate::groups::Find;
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::quality::Reason;
-use colibri_core::{Flag, sidecar};
 use gtk::{gdk, glib};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use violetear_core::quality::Reason;
+use violetear_core::{Flag, sidecar};
 
 /// The photo the drills make their copies of, a sharp one of the generated library that its EXIF
 /// does not turn, as the copies the `image` crate writes keep no orientation.

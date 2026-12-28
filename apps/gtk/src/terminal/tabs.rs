@@ -66,7 +66,8 @@ fn wire(
     claim: Option<File>,
 ) -> Rc<Term> {
     if holder::cli().is_none() && !window.terminals.told_unheld.replace(true) {
-        window.toast("Shells end with their tab, as colibri-cli is not installed beside colibri");
+        window
+            .toast("Shells end with their tab, as violetear-cli is not installed beside violetear");
     }
     let term = open(window, id, library, cwd, title, claim);
     let weak = Rc::downgrade(window);
@@ -305,9 +306,9 @@ pub fn let_go(window: &Window, root: Option<&Path>) {
 /// Attach again, each in a tab behind the one in front, the shells of the library at `root` that
 /// no tab shows yet: those the holder keeps, oldest first, then those written down that it lost,
 /// which start again in the folder they were last in. Each attaches once it is first shown, so
-/// its screen is replayed at the size it keeps. One that another terminal shows or another colibri
-/// process lists ([`holder::claim`]) stays there, and is looked at a second time in case that was
-/// a window closed just now.
+/// its screen is replayed at the size it keeps. One that another terminal shows or another
+/// violetear process lists ([`holder::claim`]) stays there, and is looked at a second time in case
+/// that was a window closed just now.
 pub fn reattach(window: &Rc<Window>, root: &Path) {
     let (weak, nth, root) = (
         Rc::downgrade(window),
@@ -360,7 +361,7 @@ pub fn sweep(shell: &Rc<crate::shell::Shell>) {
     let weak = Rc::downgrade(shell);
     glib::spawn_future_local(async move {
         // The holder is asked only where a shell is written down, so a start without any runs
-        // no colibri-cli.
+        // no violetear-cli.
         let found = off_thread("held shells", || {
             let recorded = holder::recorded();
             (!recorded.is_empty()).then(|| (holder::listing(), recorded))

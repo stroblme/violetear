@@ -31,14 +31,14 @@ use crate::viewer::{View, Viewer};
 use crate::window::Window;
 use crate::{cull, fade, menu};
 use adw::prelude::*;
-use colibri_core::Kind;
-use colibri_core::decode::Rgba32F;
 use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Instant;
+use violetear_core::Kind;
+use violetear_core::decode::Rgba32F;
 
 /// How many photos are decoded ahead in the direction the loupe last stepped, and behind it, so
 /// it holds four previews at most, each about 87 MB at 2560 pixels with the linear copy the
@@ -89,7 +89,7 @@ impl Loupe {
             .margin_top(12)
             .visible(false)
             .can_target(false)
-            .css_classes(["osd", "colibri-badge", "heading"])
+            .css_classes(["osd", "violetear-badge", "heading"])
             .build();
         let overlay = overlay::Overlay::new();
         viewer.add_overlay(&overlay.area);
@@ -355,37 +355,37 @@ impl Loupe {
         true
     }
 
-    /// Press `key` alone in the loupe, as `COLIBRI_BENCH_CULL` does.
+    /// Press `key` alone in the loupe, as `VIOLETEAR_BENCH_CULL` does.
     #[cfg(feature = "bench")]
     pub fn press(self: &Rc<Self>, key: gdk::Key) -> bool {
         self.key(key, gdk::ModifierType::empty())
     }
 
-    /// The photo view, for `COLIBRI_BENCH_ZOOM` and `COLIBRI_BENCH_LOADING`.
+    /// The photo view, for `VIOLETEAR_BENCH_ZOOM` and `VIOLETEAR_BENCH_LOADING`.
     #[cfg(feature = "bench")]
     pub fn viewer(&self) -> &Rc<Viewer> {
         &self.viewer
     }
 
-    /// What is decoded, for `COLIBRI_BENCH_LOADING`.
+    /// What is decoded, for `VIOLETEAR_BENCH_LOADING`.
     #[cfg(feature = "bench")]
     pub fn decodes(&self) -> &Rc<Decodes> {
         &self.decodes
     }
 
-    /// The video's stream as `video::Video::state` gives it, for `COLIBRI_BENCH_VIDEO`.
+    /// The video's stream as `video::Video::state` gives it, for `VIOLETEAR_BENCH_VIDEO`.
     #[cfg(feature = "bench")]
     pub fn video_state(&self) -> Option<(bool, i64, i64, bool)> {
         self.video.state()
     }
 
-    /// The video's stream, for `COLIBRI_BENCH_VIDEO`.
+    /// The video's stream, for `VIOLETEAR_BENCH_VIDEO`.
     #[cfg(feature = "bench")]
     pub fn video_stream(&self) -> Option<gtk::MediaStream> {
         self.video.stream()
     }
 
-    /// Why the video's stream failed, for `COLIBRI_BENCH_VIDEO`.
+    /// Why the video's stream failed, for `VIOLETEAR_BENCH_VIDEO`.
     #[cfg(feature = "bench")]
     pub fn video_error(&self) -> Option<String> {
         self.video.error()

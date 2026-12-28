@@ -11,10 +11,10 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use colibri_api::{Error, Result};
-use colibri_core::fs::Etag;
-use colibri_core::import::{Item, There};
-use colibri_core::{Photo, Query};
+use violetear_api::{Error, Result};
+use violetear_core::fs::Etag;
+use violetear_core::import::{Item, There};
+use violetear_core::{Photo, Query};
 
 use crate::http::Left;
 use crate::walk::{parallel, rel};
@@ -22,7 +22,7 @@ use crate::{DavLibrary, lock};
 
 /// What the hidden name of a photo on its way starts with, before the second its upload began, as
 /// its mtime on the server is the photo's.
-const HIDDEN: &str = ".colibri-import-";
+const HIDDEN: &str = ".violetear-import-";
 
 /// How long an upload may take before a walk removes what is left of it, as the core's walk of a
 /// disk gives its own temp files.
@@ -60,7 +60,7 @@ struct Counted<'a> {
     left: u64,
     copied: &'a mut dyn FnMut(u64) -> bool,
     /// Why the reading ended before the photo did, which the request says as a broken link.
-    ended: Option<colibri_core::Error>,
+    ended: Option<violetear_core::Error>,
 }
 
 impl Read for Counted<'_> {
@@ -79,9 +79,9 @@ impl Read for Counted<'_> {
                 if (self.copied)(n as u64) {
                     return Ok(n);
                 }
-                colibri_core::Error::Cancelled
+                violetear_core::Error::Cancelled
             }
-            Err(e) => colibri_core::Error::Io(e.to_string()),
+            Err(e) => violetear_core::Error::Io(e.to_string()),
         };
         self.ended = Some(ended);
         Err(std::io::Error::other("the photo was not read to its end"))
@@ -95,7 +95,7 @@ impl DavLibrary {
         // A sidecar of an upload that broke off would hold its photo's name.
         self.server.take_back();
         let lists = parallel(folders, |dir| match self.server.list(dir, 1) {
-            Err(Error::Core(colibri_core::Error::NotFound(_))) => Ok(None),
+            Err(Error::Core(violetear_core::Error::NotFound(_))) => Ok(None),
             listed => listed.map(Some),
         });
         let mut there = Vec::new();
@@ -118,7 +118,7 @@ impl DavLibrary {
     /// where nothing holds them, telling `copied` the photo's bytes as they go, which stops it by
     /// answering `false`. The library finds it at its next walk ([`walk_soon`](Self::walk_soon)).
     pub fn import(&self, item: &Item, copied: &mut dyn FnMut(u64) -> bool) -> Result<()> {
-        let failed = |e| Error::from(colibri_core::Error::io(item.source.display(), e));
+        let failed = |e| Error::from(violetear_core::Error::io(item.source.display(), e));
         let photo = std::fs::File::open(&item.source).map_err(failed)?;
         let etag = Etag::from_meta(&photo.metadata().map_err(failed)?);
         let sidecars = (item.sidecars().into_iter())
@@ -152,8 +152,8 @@ impl DavLibrary {
                         left.sidecars.pop();
                     }
                     match e {
-                        Error::Core(colibri_core::Error::ChangedOnDisk { .. }) => {
-                            colibri_core::Error::Exists(to.clone()).into()
+                        Error::Core(violetear_core::Error::ChangedOnDisk { .. }) => {
+                            violetear_core::Error::Exists(to.clone()).into()
                         }
                         e => e,
                     }
@@ -164,8 +164,8 @@ impl DavLibrary {
         // The hidden name means nothing to whoever reads why.
         let shown = |said: String| said.replace(&left.hidden, &to);
         let landed = landed.map_err(|e| match e {
-            Error::Core(colibri_core::Error::Io(said)) => {
-                colibri_core::Error::Io(shown(said)).into()
+            Error::Core(violetear_core::Error::Io(said)) => {
+                violetear_core::Error::Io(shown(said)).into()
             }
             Error::Remote(said) => Error::Remote(shown(said)),
             e => e,

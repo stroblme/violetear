@@ -8,10 +8,10 @@
 use super::histogram::{self, Channel};
 use super::pane::plain_row;
 use adw::prelude::*;
-use colibri_core::develop::{Curve, Curves, Histogram};
 use gtk::{cairo, gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use violetear_core::develop::{Curve, Curves, Histogram};
 
 /// The space around the curve, so a point at an end can still be taken.
 const INSET: f64 = 8.0;
@@ -44,7 +44,7 @@ impl CurveEditor {
     pub fn new() -> Rc<CurveEditor> {
         // Each toggle as wide as its word, so the words fit the sidebar's default width.
         let switch = adw::ToggleGroup::builder()
-            .css_classes(["flat", "colibri-compact"])
+            .css_classes(["flat", "violetear-compact"])
             .build();
         for (name, label) in [
             ("rgb", "RGB"),

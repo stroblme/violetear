@@ -11,11 +11,11 @@ use super::thumbs::Thumbs;
 use crate::badges::Badges;
 use crate::item::Item;
 use crate::tile::{Square, set_class};
-use colibri_core::{Flag, Kind};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+use violetear_core::{Flag, Kind};
 
 /// The thumbnail's square at the grid's default size, in logical pixels.
 pub const THUMB: i32 = 168;
@@ -164,7 +164,7 @@ impl Cell {
             .margin_start(6)
             .margin_top(6)
             .visible(false)
-            .css_classes(["osd", "colibri-badge", "caption-heading"])
+            .css_classes(["osd", "violetear-badge", "caption-heading"])
             .build();
         let edited = gtk::Image::builder()
             .icon_name("document-edit-symbolic")
@@ -174,7 +174,7 @@ impl Cell {
             .margin_end(6)
             .margin_top(6)
             .visible(false)
-            .css_classes(["osd", "colibri-edited"])
+            .css_classes(["osd", "violetear-edited"])
             .build();
         let count = gtk::Label::new(None);
         let content = gtk::Box::builder().spacing(4).build();
@@ -189,7 +189,7 @@ impl Cell {
             .margin_bottom(6)
             .focusable(false)
             .visible(false)
-            .css_classes(["osd", "colibri-stack", "caption-heading"])
+            .css_classes(["osd", "violetear-stack", "caption-heading"])
             .build();
         let square = Square::new(size);
         square.frame.add_overlay(&badge);
@@ -212,7 +212,7 @@ impl Cell {
         // body, whose dimming and tint are the photo's.
         let card = gtk::Box::builder()
             .halign(gtk::Align::Center)
-            .css_classes(["colibri-card"])
+            .css_classes(["violetear-card"])
             .build();
         card.append(&body);
         // The whole cell, so a right click anywhere on it is the cell's. It has no padding, as the
@@ -258,11 +258,11 @@ impl Cell {
             true => "Close Stack (Shift+S)",
             false => "Open Stack (Shift+S)",
         }));
-        set_class(&self.stack, "colibri-open", open);
-        set_class(&self.body, "colibri-open-stack", open);
+        set_class(&self.stack, "violetear-open", open);
+        set_class(&self.body, "violetear-open-stack", open);
         set_class(
             &self.body,
-            "colibri-rejected",
+            "violetear-rejected",
             photo.meta.flag == Flag::Reject,
         );
         let name = photo.rel.rsplit('/').next().unwrap_or(&photo.rel);
@@ -287,35 +287,35 @@ impl Cell {
 /// one, so selected neighbours stand apart, the badges, an open stack's tint and the dimmed
 /// reject, which the tiles and survey dim their rejects with too.
 pub fn css() -> &'static str {
-    ".colibri-grid > child { padding: 0; margin: 3px; background: none; box-shadow: none; \
+    ".violetear-grid > child { padding: 0; margin: 3px; background: none; box-shadow: none; \
        outline: none; } \
-     .colibri-card { padding: 3px; border-radius: 9px; outline: 0 solid transparent; \
+     .violetear-card { padding: 3px; border-radius: 9px; outline: 0 solid transparent; \
        outline-offset: 4px; transition: outline-color 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), \
        outline-width 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94), \
        outline-offset 200ms cubic-bezier(0.25, 0.46, 0.45, 0.94); } \
-     .colibri-grid > child:focus:focus-visible .colibri-card { outline-width: 2px; \
+     .violetear-grid > child:focus:focus-visible .violetear-card { outline-width: 2px; \
        outline-offset: -2px; outline-color: alpha(var(--accent-color), 0.5); } \
-     .colibri-grid > child:hover .colibri-card { background-color: alpha(currentColor, 0.04); } \
-     .colibri-grid > child:active .colibri-card { background-color: alpha(currentColor, 0.08); } \
-     .colibri-grid > child:selected .colibri-card { \
+     .violetear-grid > child:hover .violetear-card { background-color: alpha(currentColor, 0.04); } \
+     .violetear-grid > child:active .violetear-card { background-color: alpha(currentColor, 0.08); } \
+     .violetear-grid > child:selected .violetear-card { \
        background-color: alpha(var(--accent-bg-color), 0.25); } \
-     .colibri-grid > child:selected:hover .colibri-card { \
+     .violetear-grid > child:selected:hover .violetear-card { \
        background-color: alpha(var(--accent-bg-color), 0.32); } \
-     .colibri-grid > child:selected:active .colibri-card { \
+     .violetear-grid > child:selected:active .violetear-card { \
        background-color: alpha(var(--accent-bg-color), 0.39); } \
      @media (prefers-contrast: more) { \
-       .colibri-grid > child:focus:focus-visible .colibri-card { \
+       .violetear-grid > child:focus:focus-visible .violetear-card { \
          outline-color: alpha(var(--accent-color), 0.8); } \
-       .colibri-grid > child:selected .colibri-card, .colibri-grid > child:hover .colibri-card { \
+       .violetear-grid > child:selected .violetear-card, .violetear-grid > child:hover .violetear-card { \
          box-shadow: inset 0 0 0 1px alpha(currentColor, var(--border-opacity)); } } \
-     .colibri-badge { padding: 0 6px; border-radius: 9px; } \
-     .colibri-edited { padding: 4px; border-radius: 99px; } \
-     .colibri-stack { min-height: 0; padding: 2px 8px; border-radius: 99px; } \
-     .colibri-stack.colibri-open { background-color: var(--accent-bg-color); \
+     .violetear-badge { padding: 0 6px; border-radius: 9px; } \
+     .violetear-edited { padding: 4px; border-radius: 99px; } \
+     .violetear-stack { min-height: 0; padding: 2px 8px; border-radius: 99px; } \
+     .violetear-stack.violetear-open { background-color: var(--accent-bg-color); \
        color: var(--accent-fg-color); } \
-     .colibri-open-stack { background-color: alpha(currentColor, 0.08); \
+     .violetear-open-stack { background-color: alpha(currentColor, 0.08); \
        border-radius: 8px; box-shadow: 0 0 0 4px alpha(currentColor, 0.08); } \
-     .colibri-rejected { opacity: 0.4; }"
+     .violetear-rejected { opacity: 0.4; }"
 }
 
 /// What a square `size` logical pixels across reads its thumbnail at: its size at the display's

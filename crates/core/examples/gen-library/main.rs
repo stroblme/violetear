@@ -1,7 +1,7 @@
 //! `gen-library`: a small photo library for tests, benches and drills.
 //!
 //! ```text
-//! cargo run -p colibri-core --example gen-library -- [/tmp/<name> | testlibrary]
+//! cargo run -p violetear-core --example gen-library -- [/tmp/<name> | testlibrary]
 //! ```
 //!
 //! Invoked by `make library`. It writes 60 JPEGs over five nested folders, with EXIF from three
@@ -152,7 +152,7 @@ fn main() -> Result<()> {
         if !photo.exists() {
             bail!("a sidecar names {rel}, which the library does not hold");
         }
-        fs::write(colibri_core::sidecar::path_for(&photo), xmp)?;
+        fs::write(violetear_core::sidecar::path_for(&photo), xmp)?;
     }
     let (rel, xmp) = sidecar::LIGHTROOM;
     fs::write(out.join(rel), xmp)?;
@@ -330,7 +330,7 @@ mod tests {
 
     #[test]
     fn only_a_folder_in_tmp_or_the_repos_testlibrary_is_written() {
-        assert!(allowed(Path::new("/tmp/colibri-library")).is_ok());
+        assert!(allowed(Path::new("/tmp/violetear-library")).is_ok());
         let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
         assert!(allowed(&repo.join("testlibrary")).is_ok());
         for refused in ["/tmp", "/tmp/..", "/tmp/../home", ".", "/", "crates"] {

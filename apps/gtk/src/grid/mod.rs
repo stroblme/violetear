@@ -36,10 +36,6 @@ use crate::window::Window;
 use crate::work::off_thread;
 use crate::{cull, menu};
 use adw::prelude::*;
-use colibri_api::Error;
-use colibri_core::query::by_content;
-use colibri_core::stack::Stack;
-use colibri_core::{Coming, Exif, Kind, Meta, Photo, Query};
 use futures_channel::oneshot;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
@@ -48,6 +44,10 @@ use std::hash::Hash;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 use thumbs::Thumbs;
+use violetear_api::Error;
+use violetear_core::query::by_content;
+use violetear_core::stack::Stack;
+use violetear_core::{Coming, Exif, Kind, Meta, Photo, Query};
 
 pub use cell::{css, edge as thumb_edge};
 use offer::Offer;
@@ -184,7 +184,7 @@ impl Grid {
             .model(&selection)
             .factory(&factory)
             .enable_rubberband(true)
-            .css_classes(["colibri-grid"])
+            .css_classes(["violetear-grid"])
             .build();
         let scroller = gtk::ScrolledWindow::builder()
             .child(&view)
@@ -240,7 +240,7 @@ impl Grid {
         let bar = gtk::SearchBar::builder()
             .child(&clamp)
             .show_close_button(true)
-            .css_classes(["colibri-flat"])
+            .css_classes(["violetear-flat"])
             .build();
         // Its close button stays beside the entry as the offer comes under it.
         let within = bar
@@ -617,7 +617,7 @@ impl Grid {
                         grid.land(&window, ticket, asked, stacks, &coming);
                     }
                     // It went off since it was asked.
-                    Some(Err(Error::Core(colibri_core::Error::ContentOff)))
+                    Some(Err(Error::Core(violetear_core::Error::ContentOff)))
                         if content::state(&window) != State::On =>
                     {
                         again = true;
@@ -1016,7 +1016,7 @@ impl Grid {
         }
     }
 
-    /// Select the first `n` photos alone, as `COLIBRI_BENCH_RENAME` does.
+    /// Select the first `n` photos alone, as `VIOLETEAR_BENCH_RENAME` does.
     #[cfg(feature = "bench")]
     pub fn select_first(&self, n: u32) {
         self.selection.select_range(0, n, true);
@@ -1027,7 +1027,7 @@ impl Grid {
     #[cfg(feature = "bench")]
     pub fn select_images(&self, n: usize) {
         let images = self.items().enumerate();
-        let images = images.filter(|(_, item)| item.photo().kind == colibri_core::Kind::Image);
+        let images = images.filter(|(_, item)| item.photo().kind == violetear_core::Kind::Image);
         self.selection.unselect_all();
         for (at, _) in images.take(n) {
             self.selection.select_item(at as u32, false);
@@ -1040,7 +1040,7 @@ impl Grid {
         self.bar.is_search_mode()
     }
 
-    /// The search bar's offer, for `COLIBRI_BENCH_SHOWS`.
+    /// The search bar's offer, for `VIOLETEAR_BENCH_SHOWS`.
     #[cfg(feature = "bench")]
     pub fn offered(&self) -> &gtk::Button {
         &self.offer.button
@@ -1066,7 +1066,7 @@ impl Grid {
     }
 
     /// How many places are held for photos still coming, and whether the page says the grid is
-    /// empty, for `COLIBRI_BENCH_DAV_LOADING`.
+    /// empty, for `VIOLETEAR_BENCH_DAV_LOADING`.
     #[cfg(feature = "bench")]
     pub fn places(&self) -> (u32, bool) {
         let empty = self.stack.visible_child_name().as_deref() == Some("empty");
@@ -1474,7 +1474,7 @@ fn zoom_key(key: gdk::Key, state: gdk::ModifierType) -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use colibri_core::Kind;
+    use violetear_core::Kind;
 
     #[test]
     fn a_zoom_steps_through_the_sizes_and_stops_at_their_ends() {

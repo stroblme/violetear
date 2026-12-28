@@ -4,8 +4,8 @@
 use super::Pane;
 use crate::edit::sliders::LENS;
 use adw::prelude::*;
-use colibri_core::develop::Params;
 use std::rc::Rc;
+use violetear_core::develop::Params;
 
 /// A switch of the group: the step it makes, its title, and the field it reads and writes.
 type Switch = (

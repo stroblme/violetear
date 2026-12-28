@@ -1,9 +1,9 @@
-//! `~/.config/colibri/config.toml`, after accent's config.
+//! `~/.config/violetear/config.toml`, after accent's config.
 //!
-//! The file is read at startup, watched while colibri runs and written back through `toml_edit`,
-//! so a write changes only the keys colibri changed and the user's comments, order and formatting
+//! The file is read at startup, watched while violetear runs and written back through `toml_edit`,
+//! so a write changes only the keys violetear changed and the user's comments, order and formatting
 //! stay as they wrote them. [`ConfigFile`] remembers the text it last read or wrote, which is how
-//! a hand edit is told from colibri's own write coming back, and it never writes over a change it
+//! a hand edit is told from violetear's own write coming back, and it never writes over a change it
 //! has not taken in.
 //!
 //! ```toml
@@ -152,13 +152,13 @@ pub struct Config {
     /// The cameras remembered for Wi-Fi, whose passwords the keyring keeps.
     #[serde(rename = "camera", skip_serializing_if = "Vec::is_empty")]
     pub cameras: Vec<WifiCamera>,
-    /// What colibri keeps for each library, by its path or address as the recent libraries name
+    /// What violetear keeps for each library, by its path or address as the recent libraries name
     /// it, after accent's per-vault tables.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub libraries: BTreeMap<String, LibraryConfig>,
 }
 
-/// What colibri keeps for one library, a `[libraries."<path or address>"]` table.
+/// What violetear keeps for one library, a `[libraries."<path or address>"]` table.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct LibraryConfig {
@@ -185,7 +185,7 @@ pub struct NextcloudAccount {
 }
 
 /// A camera reached over Wi-Fi, a `[[camera]]` table, whose password lives in the keyring and
-/// never here, and whose key colibri's own known_hosts keeps beside this fingerprint of it.
+/// never here, and whose key violetear's own known_hosts keeps beside this fingerprint of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WifiCamera {
     /// Its address on the network, as typed.
@@ -326,7 +326,7 @@ impl Config {
     }
 }
 
-/// `config.toml` on disk, and the text colibri last read from it or wrote to it.
+/// `config.toml` on disk, and the text violetear last read from it or wrote to it.
 pub struct ConfigFile {
     path: PathBuf,
     known: Option<String>,
@@ -336,12 +336,12 @@ pub struct ConfigFile {
 #[derive(Debug)]
 pub struct Reread {
     pub config: Config,
-    /// Whether it holds a change of colibri's the file does not, and so still wants a save.
+    /// Whether it holds a change of violetear's the file does not, and so still wants a save.
     pub unwritten: bool,
 }
 
 impl Default for ConfigFile {
-    /// `config.toml` in colibri's config directory.
+    /// `config.toml` in violetear's config directory.
     fn default() -> Self {
         ConfigFile::at(crate::paths::config_dir().join("config.toml"))
     }
@@ -358,7 +358,7 @@ impl ConfigFile {
     }
 
     /// The config, or the defaults for a file that is missing or does not parse, so a mistake in
-    /// a hand edit never stops colibri starting. A file that does not parse is moved aside to
+    /// a hand edit never stops violetear starting. A file that does not parse is moved aside to
     /// `config.toml.broken` first, so the next save cannot write the defaults over it, and the
     /// error says what was wrong with it.
     pub fn load(&mut self) -> (Config, Option<Error>) {
@@ -385,7 +385,7 @@ impl ConfigFile {
         (Config::default(), Some(e))
     }
 
-    /// Write `config`, unless the file holds a change colibri has not taken in yet
+    /// Write `config`, unless the file holds a change violetear has not taken in yet
     /// ([`reread`](Self::reread)): then nothing is written and the answer is `false`. That is
     /// what keeps a hand edit, or a file that no longer parses, from being written over.
     pub fn save(&mut self, config: &Config) -> Result<bool> {
@@ -408,7 +408,7 @@ impl ConfigFile {
         Ok(true)
     }
 
-    /// Take in a change someone else made to the file: its config, with whatever colibri changed
+    /// Take in a change someone else made to the file: its config, with whatever violetear changed
     /// in `ours` since it last read or wrote the file kept on top, key by key. Where both changed
     /// one key the file wins, since that is what someone just typed, and the log names the key.
     /// `None` when the file holds nothing new, and an error when it does not parse, when nothing
@@ -418,7 +418,7 @@ impl ConfigFile {
         let Some(file) = theirs(text.as_deref(), self.known.as_deref(), &self.path)? else {
             return Ok(None);
         };
-        // What colibri last had on disk, which is what both sides moved on from.
+        // What violetear last had on disk, which is what both sides moved on from.
         let base = (self.known.as_deref())
             .and_then(|known| parse(known, &self.path).ok())
             .unwrap_or_default();
@@ -439,9 +439,9 @@ impl ConfigFile {
         }))
     }
 
-    /// The keys of the file as last read that this colibri does not keep, as a newer one may
+    /// The keys of the file as last read that this violetear does not keep, as a newer one may
     /// have written, which a write drops: those missing from its config read and written back,
-    /// as colibri-cli finds a preset's. A preset is written back whole, since `lean` leaves out
+    /// as violetear-cli finds a preset's. A preset is written back whole, since `lean` leaves out
     /// the defaults it reads back all the same.
     pub fn unknown(&self) -> Vec<String> {
         let text = self.known.as_deref().unwrap_or_default();
@@ -505,7 +505,7 @@ fn on_disk(path: &Path) -> Result<Option<String>> {
     }
 }
 
-/// The file's config when its `text` is not the `known` one colibri last read or wrote.
+/// The file's config when its `text` is not the `known` one violetear last read or wrote.
 fn theirs(text: Option<&str>, known: Option<&str>, path: &Path) -> Result<Option<Config>> {
     match text {
         Some(text) if Some(text) != known => parse(text, path).map(Some),
@@ -677,7 +677,7 @@ fn placed(mut item: toml_edit::Item) -> toml_edit::Item {
 
 /// Three-way merge of two configs that both moved on from `base`, as TOML values, key by key down
 /// through the tables: a key the file (`theirs`) changed takes the file's value, every other key
-/// keeps colibri's. A key both changed differently is pushed to `lost` by its dotted path, `at`
+/// keeps violetear's. A key both changed differently is pushed to `lost` by its dotted path, `at`
 /// being where this value sits. `None` stands for a key that is absent.
 fn merge(
     base: Option<&toml::Value>,
@@ -737,7 +737,7 @@ mod tests {
     use super::*;
 
     fn file_in(dir: &tempfile::TempDir) -> ConfigFile {
-        ConfigFile::at(dir.path().join("colibri/config.toml"))
+        ConfigFile::at(dir.path().join("violetear/config.toml"))
     }
 
     #[test]
@@ -766,11 +766,11 @@ mod tests {
         assert!(matches!(broken, Some(Error::Config(_))), "{broken:?}");
         assert_eq!(config, Config::default());
         assert!(file.save(&config).unwrap());
-        let aside = dir.path().join("colibri/config.toml.broken");
+        let aside = dir.path().join("violetear/config.toml.broken");
         assert_eq!(std::fs::read_to_string(aside).unwrap(), "theme = [ oops");
     }
 
-    /// colibri's own write changes the keys it changed and nothing else.
+    /// violetear's own write changes the keys it changed and nothing else.
     #[test]
     fn a_save_keeps_the_files_comments_order_and_spacing() {
         let text = "# Mine, by hand.\nfocus_mode   = true # for culling\ntheme = \"dark\"\n";
@@ -793,10 +793,10 @@ mod tests {
         assert_eq!(toml::from_str::<Config>(&written).unwrap(), config);
     }
 
-    /// A hand edit made while colibri runs is never written over, and is taken in under
-    /// colibri's own change.
+    /// A hand edit made while violetear runs is never written over, and is taken in under
+    /// violetear's own change.
     #[test]
-    fn a_hand_edit_is_taken_in_under_colibris_change() {
+    fn a_hand_edit_is_taken_in_under_violetears_change() {
         let dir = tempfile::tempdir().unwrap();
         let mut file = file_in(&dir);
         std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();
@@ -829,7 +829,7 @@ mod tests {
         );
     }
 
-    /// A preset is nested tables and arrays of tables, which colibri's own write adds and takes
+    /// A preset is nested tables and arrays of tables, which violetear's own write adds and takes
     /// out key by key around the user's comments, and a hand edit of one is taken in.
     #[test]
     fn presets_save_and_go_around_the_files_comments() {
@@ -1078,10 +1078,10 @@ mod tests {
         assert_eq!(config.last_library, None);
     }
 
-    /// A key this colibri does not read, as a newer one writes, is named at the top, in a table
+    /// A key this violetear does not read, as a newer one writes, is named at the top, in a table
     /// and in a preset, a preset's default not among them, until a write drops it.
     #[test]
-    fn a_newer_colibris_keys_are_named_until_a_write_drops_them() {
+    fn a_newer_violetears_keys_are_named_until_a_write_drops_them() {
         let dir = tempfile::tempdir().unwrap();
         let mut file = file_in(&dir);
         std::fs::create_dir_all(file.path().parent().unwrap()).unwrap();

@@ -1,4 +1,4 @@
-//! The holder, `colibri-cli`: the command line a tab runs, the shells it holds and their ends,
+//! The holder, `violetear-cli`: the command line a tab runs, the shells it holds and their ends,
 //! and the record of each library's shells, which brings back a shell the holder lost.
 
 use gtk::glib;
@@ -8,16 +8,18 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// What `colibri-cli attach` exits with when it fails on its own account.
+/// What `violetear-cli attach` exits with when it fails on its own account.
 pub(super) const FAILED: i32 = 254;
 
 /// What it exits with where another terminal shows the shell or takes it over.
 pub(super) const TAKEN: i32 = 253;
 
-/// `colibri-cli` beside the app's executable, where an installation puts it and where a build
+/// `violetear-cli` beside the app's executable, where an installation puts it and where a build
 /// writes it, so a development build reaches its own. `None` where it is missing.
 pub fn cli() -> Option<PathBuf> {
-    let cli = std::env::current_exe().ok()?.with_file_name("colibri-cli");
+    let cli = std::env::current_exe()
+        .ok()?
+        .with_file_name("violetear-cli");
     cli.is_file().then_some(cli)
 }
 
@@ -27,13 +29,13 @@ pub fn new_id() -> String {
 }
 
 /// What a tab runs for shell `id` of `library`, started in `cwd`: the command line, the variables
-/// it adds to the environment and the folder VTE starts it in. With `colibri-cli` ([`cli`]) that
+/// it adds to the environment and the folder VTE starts it in. With `violetear-cli` ([`cli`]) that
 /// is its `attach`, which tells the holder the folder itself and leaves a shell that another
 /// terminal shows where it is, and without it the user's shell, unheld.
 ///
-/// The shell gets `COLIBRI_LIBRARY`, empty without a library, the app's folder first on its `PATH`,
-/// so the `colibri-cli` there is the one an agent in it runs, and that `colibri-cli`'s path in
-/// `COLIBRI_CLI`, which still names it where an rc file builds `PATH` anew.
+/// The shell gets `VIOLETEAR_LIBRARY`, empty without a library, the app's folder first on its
+/// `PATH`, so the `violetear-cli` there is the one an agent in it runs, and that `violetear-cli`'s
+/// path in `VIOLETEAR_CLI`, which still names it where an rc file builds `PATH` anew.
 pub(super) fn command(
     cli: Option<&Path>,
     id: &str,
@@ -41,12 +43,12 @@ pub(super) fn command(
     cwd: &Path,
 ) -> (Vec<String>, Vec<String>, Option<PathBuf>) {
     let root = library.map_or_else(String::new, |root| root.to_string_lossy().into_owned());
-    let mut env = vec![format!("COLIBRI_LIBRARY={root}")];
+    let mut env = vec![format!("VIOLETEAR_LIBRARY={root}")];
     let Some(cli) = cli else {
         let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/sh".to_string());
         return (vec![shell], env, Some(cwd.to_path_buf()));
     };
-    env.push(format!("COLIBRI_CLI={}", cli.display()));
+    env.push(format!("VIOLETEAR_CLI={}", cli.display()));
     if let Some(folder) = cli.parent() {
         let path = std::env::var("PATH").unwrap_or_default();
         env.push(format!("PATH={}:{path}", folder.display()));
@@ -65,7 +67,7 @@ pub(super) fn command(
     (argv.map(str::to_string).to_vec(), env, None)
 }
 
-/// A held shell of a library, as `colibri-cli held` lists it.
+/// A held shell of a library, as `violetear-cli held` lists it.
 #[derive(Debug, PartialEq)]
 pub(super) struct Held {
     pub id: String,
@@ -75,7 +77,7 @@ pub(super) struct Held {
     pub attached: bool,
 }
 
-/// What `colibri-cli held` prints, empty where no holder runs or `colibri-cli` is missing.
+/// What `violetear-cli held` prints, empty where no holder runs or `violetear-cli` is missing.
 pub(super) fn listing() -> String {
     let Some(cli) = cli() else {
         return String::new();
@@ -158,7 +160,7 @@ pub(super) struct Recorded {
 /// Where the shells of libraries are written down, a file a shell named by its id that holds its
 /// library's root and its folder, so nothing is written into a library.
 fn records() -> PathBuf {
-    colibri_core::paths::state_dir().join("terminals")
+    violetear_core::paths::state_dir().join("terminals")
 }
 
 /// Write down shell `id` of the library at `root`, last in `dir`. A record that cannot be written
@@ -176,7 +178,7 @@ pub(super) fn record(id: &str, root: &Path, dir: &Path) {
 
 /// Claim shell `id` of a library for the window that lists it, for as long as the answer is kept,
 /// by a lock on its record, which goes with a process that died. It fails as
-/// [`TryLockError::WouldBlock`] where another colibri process lists it.
+/// [`TryLockError::WouldBlock`] where another violetear process lists it.
 // ponytail: known to processes on one state directory alone, as a second app of the user is. One
 // on another directory would have to tell the holder what it lists.
 pub(super) fn claim(id: &str) -> Result<File, TryLockError> {
@@ -259,7 +261,7 @@ pub(super) fn kill(id: &str, wait: bool) {
         true => end(),
         false => {
             let _ = std::thread::Builder::new()
-                .name("colibri-kill".into())
+                .name("violetear-kill".into())
                 .spawn(end);
         }
     }
@@ -269,16 +271,19 @@ pub(super) fn kill(id: &str, wait: bool) {
 mod tests {
     use super::*;
 
-    /// A held shell is told where `colibri-cli` is twice, first on its `PATH` and again in
-    /// `COLIBRI_CLI` for an rc file that builds `PATH` anew.
+    /// A held shell is told where `violetear-cli` is twice, first on its `PATH` and again in
+    /// `VIOLETEAR_CLI` for an rc file that builds `PATH` anew.
     #[test]
-    fn a_shell_finds_colibri_cli_whatever_its_rc_file_does_to_path() {
-        let cli = Path::new("/opt/colibri/colibri-cli");
+    fn a_shell_finds_violetear_cli_whatever_its_rc_file_does_to_path() {
+        let cli = Path::new("/opt/violetear/violetear-cli");
         let lib = Path::new("/p/lib");
         let (argv, env, _) = command(Some(cli), "00000000000000b1", Some(lib), lib);
-        assert_eq!(argv[..2], ["/opt/colibri/colibri-cli", "attach"]);
-        assert!(env.contains(&"COLIBRI_CLI=/opt/colibri/colibri-cli".to_string()));
-        assert!(env.iter().any(|var| var.starts_with("PATH=/opt/colibri:")));
+        assert_eq!(argv[..2], ["/opt/violetear/violetear-cli", "attach"]);
+        assert!(env.contains(&"VIOLETEAR_CLI=/opt/violetear/violetear-cli".to_string()));
+        assert!(
+            env.iter()
+                .any(|var| var.starts_with("PATH=/opt/violetear:"))
+        );
     }
 
     /// The sweep ends the shells of a library no longer recent that no terminal shows, forgets

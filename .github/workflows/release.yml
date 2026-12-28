@@ -61,19 +61,19 @@ jobs:
           [ -n "$KEYSTORE" ] || echo "::warning::the APKs are unsigned, so no phone installs them, as the ANDROID_KEYSTORE secret is not set"
           for apk in android/app/build/outputs/apk/release/app-*-release-unsigned.apk; do
             abi=$(basename "$apk" -release-unsigned.apk)
-            out=colibri-$TAG-${abi#app-}
+            out=violetear-$TAG-${abi#app-}
             [ -n "$KEYSTORE" ] || { cp "$apk" "$out-unsigned.apk"; continue; }
             "$ANDROID_HOME/build-tools/36.0.0/apksigner" sign --ks "$RUNNER_TEMP/release.jks" \
               --ks-pass env:KEYSTORE_PASSWORD --out "$out.apk" "$apk"
           done
       - uses: actions/upload-artifact@v7
         with:
-          name: colibri-apk
-          path: colibri-*.apk
+          name: violetear-apk
+          path: violetear-*.apk
           if-no-files-found: error
 
   # The static servers a library on a host uploads, as the XZ archives the packages carry. Not named
-  # colibri-*, so the release below leaves them out.
+  # violetear-*, so the release below leaves them out.
   server:
     name: remote servers
     needs: tests
@@ -87,7 +87,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: servers
-          path: target/*-unknown-linux-musl/server/colibri-cli.xz*
+          path: target/*-unknown-linux-musl/server/violetear-cli.xz*
           if-no-files-found: error
 
   # A .deb or .rpm per distribution, each built and tried in containers of that distribution
@@ -110,7 +110,7 @@ jobs:
           - { arch: aarch64, runner: ubuntu-24.04-arm }
     runs-on: ${{ matrix.runner }}
     env:
-      PACKAGE: colibri-${{ needs.version.outputs.tag }}-${{ matrix.distro }}-${{ matrix.arch }}.${{ matrix.format }}
+      PACKAGE: violetear-${{ needs.version.outputs.tag }}-${{ matrix.distro }}-${{ matrix.arch }}.${{ matrix.format }}
       # The profile of the library the package is tried on, while the package itself is built as
       # it ships.
       PROFILE: debug
@@ -125,15 +125,15 @@ jobs:
       - run: build-aux/native-package.sh ${{ matrix.image }} "$PACKAGE"
       - uses: actions/upload-artifact@v7
         with:
-          name: colibri-${{ matrix.distro }}-${{ matrix.arch }}
-          path: colibri-*.${{ matrix.format }}
+          name: violetear-${{ matrix.distro }}-${{ matrix.arch }}
+          path: violetear-*.${{ matrix.format }}
           if-no-files-found: error
       # The grid and the map as the installed package drew them, also where it failed after.
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() }}
         with:
           name: pictures-${{ matrix.distro }}-${{ matrix.arch }}
-          path: colibri-*.png
+          path: violetear-*.png
 
   release:
     if: github.event_name == 'push'
@@ -144,9 +144,9 @@ jobs:
     steps:
       - uses: actions/download-artifact@v8
         with:
-          pattern: colibri-*
+          pattern: violetear-*
           merge-multiple: true
-      - run: gh release create "$GITHUB_REF_NAME" colibri-* --generate-notes
+      - run: gh release create "$GITHUB_REF_NAME" violetear-* --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}

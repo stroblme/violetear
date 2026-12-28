@@ -11,16 +11,16 @@
 use super::{Loupe, split};
 use crate::decodes::{Shown, srgb_texture};
 use crate::work::off_thread;
-use colibri_core::develop::{
-    LensProfile, Params, Pipeline, Rgba32F, geometry, is_grey, scaled_size,
-};
-use colibri_core::{Kind, color, decode};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
 use std::time::Instant;
+use violetear_core::develop::{
+    LensProfile, Params, Pipeline, Rgba32F, geometry, is_grey, scaled_size,
+};
+use violetear_core::{Kind, color, decode};
 
 /// A part asked for.
 pub(super) struct Job {

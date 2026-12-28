@@ -1,5 +1,5 @@
-//! `COLIBRI_BENCH_SHOWS`, which searches by content from the search bar's offer to its results and
-//! switches it off again, on the stand-in for the model, and times one over many photos.
+//! `VIOLETEAR_BENCH_SHOWS`, which searches by content from the search bar's offer to its results
+//! and switches it off again, on the stand-in for the model, and times one over many photos.
 
 use super::loupe::xtest;
 use super::{fail, ms, only_in_tmp, quit, ready, shot, soon};
@@ -9,16 +9,16 @@ use crate::source::{Detached, Source};
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_core::config::Theme;
-use colibri_core::index::{Index, content_path_in, path_in};
-use colibri_core::{Library, Query, content, paths, testing};
-use colibri_dav::DavLibrary;
-use colibri_dav::test_server::Dav;
 use gtk::glib;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use violetear_core::config::Theme;
+use violetear_core::index::{Index, content_path_in, path_in};
+use violetear_core::{Library, Query, content, paths, testing};
+use violetear_dav::DavLibrary;
+use violetear_dav::test_server::Dav;
 
 const SEARCH: &str = r#"shows:"red""#;
 /// A photo at a camera's size, which the pass takes longer to look at than a search to find none.
@@ -283,7 +283,7 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
     expect("the photos moved", stands() == stood);
 
     // As a smart album, picked after another folder, and off its search again.
-    let album = colibri_core::config::SmartAlbum {
+    let album = violetear_core::config::SmartAlbum {
         name: "Red".to_string(),
         query: SEARCH.to_string(),
     };

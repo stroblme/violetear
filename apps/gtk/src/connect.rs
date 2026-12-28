@@ -12,12 +12,12 @@ use crate::source::{Detached, Source};
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_api::RemoteLibrary;
-use colibri_api::ssh::{self, Url};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::Duration;
+use violetear_api::RemoteLibrary;
+use violetear_api::ssh::{self, Url};
 
 /// How often an indeterminate step moves the bar, as accent pulses its own.
 const PULSE: Duration = Duration::from_millis(80);

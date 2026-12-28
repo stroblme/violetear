@@ -5,7 +5,7 @@
 //
 // libgphoto2 is licensed "under the terms of the GNU Lesser General Public License as published by
 // the Free Software Foundation; either version 2 of the License, or (at your option) any later
-// version", and LGPL-2.1 §3 lets this copy be under the GPL-3.0-or-later colibri is under.
+// version", and LGPL-2.1 §3 lets this copy be under the GPL-3.0-or-later violetear is under.
 
 //! PTP over TCP (PTP/IP, CIPA DC-005), which a Sony body speaks over the network for its PC Remote
 //! (user decisions 2026-12-17 and 2026-12-19): a command connection carrying operations and their
@@ -489,9 +489,9 @@ mod tests {
 
     #[test]
     fn the_init_request_is_laid_out_as_libgphoto2_lays_it_out() {
-        let request = init_request(&[0xab; 16], "colibri");
+        let request = init_request(&[0xab; 16], "violetear");
         let mut expected = vec![0xab; 16];
-        expected.extend(b"c\0o\0l\0i\0b\0r\0i\0\0\0");
+        expected.extend(b"v\0i\0o\0l\0e\0t\0e\0a\0r\0\0\0");
         expected.extend([0, 0, 1, 0]);
         assert_eq!(request, expected);
     }

@@ -16,11 +16,11 @@ use super::{Edit, histogram, presets, save};
 use crate::loupe::Tool;
 use crate::start::named_row;
 use adw::prelude::*;
-use colibri_core::Kind;
-use colibri_core::develop::{self, Detail, Histogram, Params};
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::{Rc, Weak};
+use violetear_core::Kind;
+use violetear_core::develop::{self, Detail, Histogram, Params};
 
 /// What a slider reads from the adjustments and writes to them.
 type Get = Rc<dyn Fn(&Params) -> f32>;
@@ -132,7 +132,7 @@ impl Pane {
         let autos = gtk::Box::builder()
             .spacing(6)
             .homogeneous(true)
-            .css_classes(["colibri-compact"])
+            .css_classes(["violetear-compact"])
             .build();
         for (short, name, white_balance) in [
             ("Auto Exp.", "Auto Exposure", false),
@@ -206,7 +206,7 @@ impl Pane {
             .max_children_per_line(6)
             .column_spacing(6)
             .row_spacing(6)
-            .css_classes(["colibri-compact"])
+            .css_classes(["violetear-compact"])
             .build();
         for (index, look) in develop::looks().iter().enumerate() {
             // Ellipsized, so the strip never holds the sidebar wider than it is dragged.
@@ -418,7 +418,7 @@ impl Pane {
         // toggle as wide as its word, so the words fit the sidebar's default width.
         let switch = adw::ToggleGroup::builder()
             .margin_top(12)
-            .css_classes(["flat", "colibri-compact"])
+            .css_classes(["flat", "violetear-compact"])
             .build();
         for name in ["Hue", "Saturation", "Luminance"] {
             let toggle = adw::Toggle::builder().name(name).label(name).tooltip(name);

@@ -1,5 +1,5 @@
-//! `COLIBRI_BENCH_CONTENT`, which works Search by Content's switch in Preferences with the
-//! keyboard while its model comes from colibri-dav's test server, as three small files.
+//! `VIOLETEAR_BENCH_CONTENT`, which works Search by Content's switch in Preferences with the
+//! keyboard while its model comes from violetear-dav's test server, as three small files.
 
 use super::loupe::xtest;
 use super::sidebar::descendants;
@@ -7,13 +7,13 @@ use super::{fail, only_in_tmp, quit, shot, soon};
 use crate::content::STAND_IN;
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::config::Theme;
-use colibri_core::content;
-use colibri_dav::test_server::Dav;
 use gtk::glib;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
+use violetear_core::config::Theme;
+use violetear_core::content;
+use violetear_dav::test_server::Dav;
 
 /// How much of the first file comes before the server falls silent, a quarter of all three.
 const SENT: usize = 300_000;

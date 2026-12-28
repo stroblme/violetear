@@ -12,7 +12,6 @@
 
 use crate::window::Window;
 use crate::work::off_thread;
-use colibri_core::{paths, thumb};
 use futures_channel::mpsc::{UnboundedSender, unbounded};
 use futures_channel::oneshot;
 use gtk::prelude::*;
@@ -21,6 +20,7 @@ use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::time::Duration;
+use violetear_core::{paths, thumb};
 
 /// How long a video may take to show a frame.
 const PATIENCE: Duration = Duration::from_secs(10);

@@ -3,10 +3,10 @@
 //! the dialog offers and their offsets at a photo's time, which GLib reads from the system's tzdata.
 
 use chrono::{DateTime, Duration, FixedOffset, NaiveDateTime, Offset, Utc};
-use colibri_core::geotag::{self, Point};
-use colibri_core::{Gps, Photo};
 use gtk::glib;
 use std::path::PathBuf;
+use violetear_core::geotag::{self, Point};
+use violetear_core::{Gps, Photo};
 
 /// Why a photo is not placed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -107,7 +107,7 @@ pub fn offset_then(zone: &glib::TimeZone, at: DateTime<Utc>) -> FixedOffset {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use colibri_core::{Exif, Kind, Meta};
+    use violetear_core::{Exif, Kind, Meta};
 
     fn photo(rel: &str, minute: Option<u32>, placed: bool) -> Photo {
         Photo {

@@ -1,16 +1,16 @@
-# Colibri
+# Violetear
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/stroblme/colibri/refs/heads/main/data/icons/logo.svg" width="160" alt="Colibri logo">
+  <img src="https://raw.githubusercontent.com/stroblme/violetear/refs/heads/main/data/icons/logo.svg" width="160" alt="Violetear logo">
 </p>
 
 <p align="center">
-  <a href="https://github.com/stroblme/colibri/actions/workflows/tests.yml?query=branch%3Amain"><img src="https://github.com/stroblme/colibri/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests Status"></a>
+  <a href="https://github.com/stroblme/violetear/actions/workflows/tests.yml?query=branch%3Amain"><img src="https://github.com/stroblme/violetear/actions/workflows/tests.yml/badge.svg?branch=main" alt="Tests Status"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-GPL--3.0--or--later-blue" alt="License: GPL-3.0-or-later"></a>
-  <a href="https://github.com/stroblme/colibri/releases/latest"><img src="https://img.shields.io/github/v/release/stroblme/colibri" alt="Latest Release"></a>
+  <a href="https://github.com/stroblme/violetear/releases/latest"><img src="https://img.shields.io/github/v/release/stroblme/violetear" alt="Latest Release"></a>
 </p>
 
-Colibri is a photo manager and light editor for GNOME, in the spirit of digiKam and Lightroom.
+Violetear is a photo manager and light editor for GNOME, in the spirit of digiKam and Lightroom.
 It is the little sister of my editor [Accent](https://github.com/stroblme/accent) and follows the same design philosophy.
 I wanted one fast, native app to sort, cull and edit my photos, on plain folders that any other tool can still read.
 Enjoy...
@@ -32,15 +32,15 @@ Some other cool features include
 - Export presets with format, size, metadata, a watermark and a name template.
 - Libraries on a remote host over SSH or on Nextcloud open beside your local folders.
 - Persistent terminal sessions a la `tmux` right beside your photos, for your scripts and agents.
-- `colibri-cli` searches, rates, tags and edits a library without the window, so an agent can work on your photos too.
+- `violetear-cli` searches, rates, tags and edits a library without the window, so an agent can work on your photos too.
 - A command palette, split panes and Undo for every rating, flag, label, tag and rename.
 - Automatic light and dark theme with a Solarized option for both.
 - A slideshow, printing and video playback.
 
 Person detection will follow later.
-Colibri is young and growing fast, so keep a backup of your photos and let me know if you find a bug or have a new idea.
+Violetear is young and growing fast, so keep a backup of your photos and let me know if you find a bug or have a new idea.
 
-Colibri is open source under GPL-3.0-or-later.
+Violetear is open source under GPL-3.0-or-later.
 See the [format support](#format-support) for what it can open, edit and save.
 
 ## Screenshots
@@ -66,44 +66,44 @@ Just try it out!
 
 ### Desktop
 
-Colibri runs on Linux and needs the libraries of GNOME 49 or newer.
-Each [release](https://github.com/stroblme/colibri/releases/latest) carries packages for Ubuntu 26.04 or newer, Debian testing, Fedora 44 or newer and openSUSE Tumbleweed, on `x86_64` and `aarch64`.
+Violetear runs on Linux and needs the libraries of GNOME 49 or newer.
+Each [release](https://github.com/stroblme/violetear/releases/latest) carries packages for Ubuntu 26.04 or newer, Debian testing, Fedora 44 or newer and openSUSE Tumbleweed, on `x86_64` and `aarch64`.
 Download the one for your system and install it.
 
 ```sh
-sudo apt install ./colibri-<version>-ubuntu-26.04-<arch>.deb
-sudo apt install ./colibri-<version>-debian-testing-<arch>.deb
-sudo dnf install ./colibri-<version>-fedora-44-<arch>.rpm
-sudo zypper install --allow-unsigned-rpm ./colibri-<version>-opensuse-tumbleweed-<arch>.rpm
+sudo apt install ./violetear-<version>-ubuntu-26.04-<arch>.deb
+sudo apt install ./violetear-<version>-debian-testing-<arch>.deb
+sudo dnf install ./violetear-<version>-fedora-44-<arch>.rpm
+sudo zypper install --allow-unsigned-rpm ./violetear-<version>-opensuse-tumbleweed-<arch>.rpm
 ```
 
 The debug symbols come in a second package ending in `-dbgsym.deb` or `-debuginfo.rpm`, which you only need to report a crash.
 On Fedora and openSUSE, HEVC videos need the codecs of RPM Fusion or Packman, as the distributions leave them out.
 
-If you would rather build Colibri yourself, this line builds the newest release and installs it into `~/.local`, on Arch too.
+If you would rather build Violetear yourself, this line builds the newest release and installs it into `~/.local`, on Arch too.
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/stroblme/colibri/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/stroblme/violetear/main/install.sh | bash
 ```
 
-To remove Colibri again, run `sudo apt remove colibri`, `sudo dnf remove colibri` or `sudo zypper remove colibri`, or add `-s -- --uninstall` after the `bash` of that line.
+To remove Violetear again, run `sudo apt remove violetear`, `sudo dnf remove violetear` or `sudo zypper remove violetear`, or add `-s -- --uninstall` after the `bash` of that line.
 Your photos, their sidecars and your settings stay where they are.
 
-`colibri <folder>` opens a library, and without a folder Colibri reopens the last one.
+`violetear <folder>` opens a library, and without a folder Violetear reopens the last one.
 
 The command line works on the same library, for example to list your best shots of a year.
 
 ```sh
-colibri-cli query ~/Pictures "rating:>=4 taken:2025"
+violetear-cli query ~/Pictures "rating:>=4 taken:2025"
 ```
 
-`colibri-cli --help` shows the other commands, and `--json` makes their output easy to read for scripts and agents.
+`violetear-cli --help` shows the other commands, and `--json` makes their output easy to read for scripts and agents.
 
-`colibri-cli mcp` hands a library to an AI agent over the [Model Context Protocol](https://modelcontextprotocol.io/), with tools to search it, look at photos, rate and tag them and save edited copies, while your originals stay as they are.
+`violetear-cli mcp` hands a library to an AI agent over the [Model Context Protocol](https://modelcontextprotocol.io/), with tools to search it, look at photos, rate and tag them and save edited copies, while your originals stay as they are.
 For Claude Code you add it like this, and `--read-only` leaves out everything that writes.
 
 ```sh
-claude mcp add colibri -- colibri-cli mcp ~/Pictures
+claude mcp add violetear -- violetear-cli mcp ~/Pictures
 ```
 
 ### Android
@@ -113,8 +113,8 @@ It edits a photo lightly too, with automatic fixes, six looks, a crop and a stra
 Over Wi-Fi it is a remote control for a Sony camera, with its live view and settings, and fetches the JPEGs from its card.
 On Android 16 and newer it also sends the phone's place to the camera over Bluetooth, which writes it into every photo you take.
 
-To install it and keep it up to date, add `https://github.com/stroblme/colibri` to [Obtainium](https://obtainium.imranr.dev/) and pick the APK for `arm64-v8a`.
-You can also download that APK from the [latest release](https://github.com/stroblme/colibri/releases/latest) and open it on your phone.
+To install it and keep it up to date, add `https://github.com/stroblme/violetear` to [Obtainium](https://obtainium.imranr.dev/) and pick the APK for `arm64-v8a`.
+You can also download that APK from the [latest release](https://github.com/stroblme/violetear/releases/latest) and open it on your phone.
 
 ## Format support
 
@@ -131,7 +131,7 @@ Tethering is tested with a Sony a7C II, and other Alphas with a PC Remote mode m
 
 ## Development
 
-To build Colibri from a clone, install [Rust](https://rustup.rs/) 1.95 or newer, and `make` fetches and checks the rest.
+To build Violetear from a clone, install [Rust](https://rustup.rs/) 1.95 or newer, and `make` fetches and checks the rest.
 
 ```sh
 make install-requirements  # install the build requirements (openSUSE, Fedora, Debian, Ubuntu, Arch)
@@ -139,23 +139,23 @@ make requirements  # check that nothing is missing
 
 make library    # generate a small library to try things on
 make run        # start the app
-make install    # install the app and colibri-cli into ~/.local
+make install    # install the app and violetear-cli into ~/.local
 make uninstall  # remove them again
 ```
 
-Libraries on a remote host need the small server Colibri uploads there, which `make server-tools server` builds with [uv](https://docs.astral.sh/uv/) before `make install`.
+Libraries on a remote host need the small server Violetear uploads there, which `make server-tools server` builds with [uv](https://docs.astral.sh/uv/) before `make install`.
 For the Android app, install a JDK 21 and the Android SDK and NDK, and run `make android-tools apk`.
 
 `make check` runs formatting, clippy, the tests and the headless UI checks, and `make help` lists every target.
 The design rules and architecture decisions are written down in [docs/DESIGN.md](docs/DESIGN.md), and [docs/MOBILE_DESIGN.md](docs/MOBILE_DESIGN.md) covers what differs on the phone.
 
-Contributions are welcome, and for anything larger please open an [issue](https://github.com/stroblme/colibri/issues) first.
-That is also the place for bugs, best with your version of Colibri, your distribution and the steps that lead there.
+Contributions are welcome, and for anything larger please open an [issue](https://github.com/stroblme/violetear/issues) first.
+That is also the place for bugs, best with your version of Violetear, your distribution and the steps that lead there.
 A photo that shows the bug helps a lot, but it is public once you attach it, along with the place in its metadata.
 
 ## Credits
 
-Colibri is inspired by awesome software projects like [digiKam](https://www.digikam.org/), [darktable](https://www.darktable.org/), [LightCraft](https://github.com/storytold/lightcraft) and Lightroom.
+Violetear is inspired by awesome software projects like [digiKam](https://www.digikam.org/), [darktable](https://www.darktable.org/), [LightCraft](https://github.com/storytold/lightcraft) and Lightroom.
 Its engine follows darktable's scene-referred model, and the demosaicing of most RAWs is ported from darktable's version of [RCD](https://github.com/LuisSR/RCD-Demosaicing) by Luis Sanz Rodríguez.
 RAWs are read with rawler from [dnglab](https://github.com/dnglab/dnglab) (LGPL-2.1).
 Tethering is ported from [libgphoto2](https://github.com/gphoto/libgphoto2) (LGPL-2.1-or-later), and focusing at a point follows [alpha2go](https://github.com/Knallli/alpha2go) (Apache-2.0).

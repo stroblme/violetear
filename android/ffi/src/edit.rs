@@ -4,12 +4,12 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use colibri_core::develop::crop::{self, Edges};
-use colibri_core::develop::geometry::Crop;
-use colibri_core::develop::{self, Geometry, History, Params, Pipeline, Rgba32F};
-use colibri_core::export::{self, ExportOptions, Format};
-use colibri_core::fs::{self, Etag};
-use colibri_core::{Error, Kind, color, decode};
+use violetear_core::develop::crop::{self, Edges};
+use violetear_core::develop::geometry::Crop;
+use violetear_core::develop::{self, Geometry, History, Params, Pipeline, Rgba32F};
+use violetear_core::export::{self, ExportOptions, Format};
+use violetear_core::fs::{self, Etag};
+use violetear_core::{Error, Kind, color, decode};
 
 use crate::Answer;
 
@@ -389,7 +389,7 @@ impl PhotoEditor {
         Some(pictures)
     }
 
-    /// Whether colibri writes the photo's format, so [`overwrite`](Self::overwrite) can.
+    /// Whether violetear writes the photo's format, so [`overwrite`](Self::overwrite) can.
     pub fn overwritable(&self) -> bool {
         Format::over(&self.path).is_some()
     }
@@ -436,7 +436,7 @@ impl PhotoEditor {
     /// opened. The editor has nothing more to say of the photo then, so it is closed after.
     pub fn overwrite(&self) -> Answer<()> {
         let format = Format::over(&self.path)
-            .ok_or_else(|| Error::Encode("colibri cannot write its format yet".into()))?;
+            .ok_or_else(|| Error::Encode("violetear cannot write its format yet".into()))?;
         export::fits_memory(&self.path)?;
         let opts = ExportOptions {
             format,
@@ -531,8 +531,8 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ColibriError;
-    use colibri_core::develop::geometry::frame_size;
+    use crate::VioletearError;
+    use violetear_core::develop::geometry::frame_size;
 
     /// The core's fixture, a real camera JPEG turned by its Orientation, in a folder of its own.
     fn photo() -> (tempfile::TempDir, PathBuf) {
@@ -552,14 +552,14 @@ mod tests {
     }
 
     fn reason<T>(answer: Answer<T>) -> String {
-        let Err(ColibriError::Failed { reason }) = answer else {
+        let Err(VioletearError::Failed { reason }) = answer else {
             panic!("not refused");
         };
         reason
     }
 
-    /// Every tool's edit saved from the phone is byte for byte what `colibri-cli edit` makes of the
-    /// same values, and the second copy leaves the first and a file of the next name alone.
+    /// Every tool's edit saved from the phone is byte for byte what `violetear-cli edit` makes of
+    /// the same values, and the second copy leaves the first and a file of the next name alone.
     #[test]
     fn a_copy_is_what_the_command_line_saves_and_never_lands_on_a_file() {
         let (dir, photo) = photo();
@@ -598,7 +598,7 @@ mod tests {
 
         let out = dir.path().join("cli");
         let cli = std::process::Command::new(env!("CARGO"))
-            .args(["run", "--quiet", "--package", "colibri-cli", "--", "edit"])
+            .args(["run", "--quiet", "--package", "violetear-cli", "--", "edit"])
             .arg(&photo)
             .arg("--params")
             .arg(&toml)
@@ -613,7 +613,7 @@ mod tests {
         );
         assert!(
             std::fs::read(out.join("IMG_0104.jpg")).unwrap() == ours,
-            "colibri-cli saved something else"
+            "violetear-cli saved something else"
         );
     }
 
@@ -773,7 +773,7 @@ mod tests {
     fn a_raw_and_a_video_are_refused() {
         let (dir, photo) = photo();
         let dng =
-            colibri_core::testing::dng(&std::fs::read(photo).unwrap(), 1, "2026:12:24 10:00:00");
+            violetear_core::testing::dng(&std::fs::read(photo).unwrap(), 1, "2026:12:24 10:00:00");
         for (name, bytes) in [("raw.DNG", &dng[..]), ("clip.mp4", b"video")] {
             let path = dir.path().join(name);
             std::fs::write(&path, bytes).unwrap();

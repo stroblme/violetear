@@ -5,11 +5,11 @@
 //! wherever it is fitted, and only their lines follow the size it shows at.
 
 use super::Camera;
-use colibri_camera::AfFrame;
-use colibri_tether::{Command, Point, Slot, lock};
 use gtk::prelude::*;
 use gtk::{gdk, glib, graphene, gsk};
 use std::rc::Rc;
+use violetear_camera::AfFrame;
+use violetear_tether::{Command, Point, Slot, lock};
 
 /// How thick an AF frame's line is on screen, and its dark edge on either side, so it reads on any
 /// scene.
@@ -29,7 +29,7 @@ pub(super) struct Live {
 impl Live {
     /// The frame that waits in `slot`, decoded, which the session's thread does.
     pub fn decode(slot: &Slot) -> Option<Live> {
-        let colibri_tether::Live { frame, focused } = lock(&slot.frame).take()?;
+        let violetear_tether::Live { frame, focused } = lock(&slot.frame).take()?;
         let texture = gdk::Texture::from_bytes(&glib::Bytes::from_owned(frame.jpeg))
             .inspect_err(|e| tracing::debug!("a live-view frame does not decode: {e}"))
             .ok()?;

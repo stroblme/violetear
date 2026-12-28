@@ -13,16 +13,16 @@ use crate::start::{abbreviate, named_row};
 use crate::window::Window;
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
-use colibri_core::Error;
-use colibri_core::export::{
-    self, Corner, ExportOptions, ExportPreset, Format, Metadata, NameFields, Size, Watermark,
-};
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::time::Duration;
+use violetear_core::Error;
+use violetear_core::export::{
+    self, Corner, ExportOptions, ExportPreset, Format, Metadata, NameFields, Size, Watermark,
+};
 
 /// The formats a save offers, as the format row lists them.
 const FORMATS: [&str; 3] = ["JPEG", "PNG, 16-bit", "TIFF, 16-bit"];

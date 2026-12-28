@@ -1,5 +1,5 @@
 [package]
-name = "colibri-android"
+name = "violetear-android"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,7 +11,7 @@ publish = false
 # The shared library the APK loads, the core behind UniFFI. A cdylib alone, since cargo silently
 # skips LTO for a crate that is an rlib too, and a crate of its own, since only Android needs it.
 [lib]
-name = "colibri_android"
+name = "violetear_android"
 crate-type = ["cdylib"]
 
 # The binding generator, run on the host. `cli` is off by default, so the Android build never
@@ -23,16 +23,16 @@ required-features = ["cli"]
 
 [features]
 default = ["hevc"]
-# HEVC, for a HEIF (colibri-core's feature of the name).
-hevc = ["colibri-core/hevc"]
+# HEVC, for a HEIF (violetear-core's feature of the name).
+hevc = ["violetear-core/hevc"]
 cli = ["uniffi/cli"]
 
 [dependencies]
 # With content search's model, 3.8 MB of the arm64 library.
-colibri-core = { workspace = true, features = ["content"] }
+violetear-core = { workspace = true, features = ["content"] }
 # The camera over Wi-Fi, logged in to through russh, as a phone has no `ssh`.
-colibri-camera = { workspace = true, features = ["login"] }
-colibri-tether.workspace = true
+violetear-camera = { workspace = true, features = ["login"] }
+violetear-tether.workspace = true
 thiserror.workspace = true
 uniffi = "0.32"
 
@@ -41,9 +41,9 @@ uniffi = "0.32"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
 
 [dev-dependencies]
-colibri-core = { workspace = true, features = ["test-support"] }
+violetear-core = { workspace = true, features = ["test-support"] }
 # The stand-in camera.
-colibri-camera = { workspace = true, features = ["fake"] }
+violetear-camera = { workspace = true, features = ["fake"] }
 # Decodes the photos the tests lend, as Android does on the phone.
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
 tempfile.workspace = true

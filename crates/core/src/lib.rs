@@ -1,4 +1,4 @@
-//! colibri's core: the library, its photos and their metadata, with no UI types.
+//! violetear's core: the library, its photos and their metadata, with no UI types.
 
 pub mod cluster;
 pub mod color;

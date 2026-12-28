@@ -15,14 +15,14 @@ use crate::grid::changed_span;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_core::Query;
-use colibri_core::index::Timeline as Counts;
 use gtk::subclass::prelude::*;
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
+use violetear_core::Query;
+use violetear_core::index::Timeline as Counts;
 
 /// The key of the undated photos' row.
 const UNDATED: &str = "none";
@@ -43,7 +43,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Span {
-        const NAME: &'static str = "ColibriSpan";
+        const NAME: &'static str = "VioletearSpan";
         type Type = super::Span;
     }
 
@@ -294,7 +294,7 @@ impl Timeline {
     }
 
     /// Where the row of span `key` shows in `window`, the middle of its name, and whether it is
-    /// open, for `COLIBRI_BENCH_SEARCH`.
+    /// open, for `VIOLETEAR_BENCH_SEARCH`.
     #[cfg(feature = "bench")]
     pub fn row(&self, key: &str, window: &gtk::Widget) -> Option<((f64, f64), bool)> {
         let scroller = self.root.child_by_name("tree")?;

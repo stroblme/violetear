@@ -1,19 +1,19 @@
 //! Try a real camera without the app: connect to the first Sony on USB, say who it is and the
 //! protocol it speaks, take one shot and write what arrives into a folder under the camera's names.
 //!
-//! `cargo run -p colibri-camera --example shoot -- <folder> [-v]`, where `-v` dumps each container
-//! on stderr.
+//! `cargo run -p violetear-camera --example shoot -- <folder> [-v]`, where `-v` dumps each
+//! container on stderr.
 
-use colibri_camera::{Camera, Error, FOCUS_FOUND, find};
 use std::path::Path;
 use std::time::{Duration, Instant};
+use violetear_camera::{Camera, Error, FOCUS_FOUND, find};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let folder = args.next().ok_or("usage: shoot <folder> [-v]")?;
     if args.next().as_deref() == Some("-v") {
         tracing_subscriber::fmt()
-            .with_env_filter("colibri_camera=trace")
+            .with_env_filter("violetear_camera=trace")
             .with_writer(std::io::stderr)
             .init();
     }

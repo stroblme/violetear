@@ -115,7 +115,8 @@ pub(crate) fn fraction(file: impl Read + Seek) -> Option<String> {
     text(&exif, Tag::SubSecTimeOriginal).filter(|digits| !digits.trim_matches('0').is_empty())
 }
 
-/// Whether a photo's EXIF holds a thumbnail, as a camera writes one and a save of colibri's drops.
+/// Whether a photo's EXIF holds a thumbnail, as a camera writes one and a save of violetear's
+/// drops.
 pub(crate) fn thumbnail(file: impl Read + Seek) -> bool {
     let exif = parse(&mut BufReader::new(file));
     exif.is_ok_and(|exif| exif.fields().any(|f| f.ifd_num == In::THUMBNAIL))
@@ -260,7 +261,7 @@ fn in_part(read: Result<::exif::Exif, ::exif::Error>) -> Result<::exif::Exif, ::
     })
 }
 
-/// colibri's fields of `exif`.
+/// violetear's fields of `exif`.
 fn fill(exif: &::exif::Exif) -> Exif {
     let real = |tag| reals(exif, tag)?.first().map(|&v| v as f32);
     let uint = |tag| value(exif, tag)?.get_uint(0);

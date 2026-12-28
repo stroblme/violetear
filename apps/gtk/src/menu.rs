@@ -1,7 +1,7 @@
 //! A photo's menu, after accent's file menus: what a right click on a photo, or the Menu key or
 //! Shift+F10 on it, offers for that photo, or for the whole selection where the photo is part of
 //! it. Its items are the action table's commands on [`Window::current`], each hidden while it
-//! does not apply (`Window::sync_front`), and the popover every menu of colibri's opens in.
+//! does not apply (`Window::sync_front`), and the popover every menu of violetear's opens in.
 
 use crate::actions::label_of;
 use gtk::prelude::*;

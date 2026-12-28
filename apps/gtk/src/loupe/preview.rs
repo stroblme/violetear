@@ -17,10 +17,6 @@
 use super::{Loupe, part, split};
 use crate::decodes::{Shown, srgb_texture};
 use crate::item::Item;
-use colibri_core::develop::{
-    Geometry, Histogram, LensInfo, LensProfile, Params, Pipeline, Rgba32F, geometry,
-};
-use colibri_core::{Kind, color};
 use futures_channel::mpsc::{UnboundedReceiver, UnboundedSender};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
@@ -29,6 +25,10 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+use violetear_core::develop::{
+    Geometry, Histogram, LensInfo, LensProfile, Params, Pipeline, Rgba32F, geometry,
+};
+use violetear_core::{Kind, color};
 
 /// A render asked for.
 struct Job {
@@ -145,7 +145,7 @@ impl Renderer {
         let (tx, rx) = futures_channel::mpsc::unbounded();
         let theirs = slot.clone();
         let spawned = std::thread::Builder::new()
-            .name("colibri-render".to_string())
+            .name("violetear-render".to_string())
             .spawn(move || run(&theirs, &tx));
         if let Err(e) = spawned {
             tracing::warn!("Cannot start the render thread: {e}");
@@ -601,7 +601,7 @@ impl Loupe {
     }
 
     /// Whether the view shows the render of the RAW at `rel` developed, for
-    /// `COLIBRI_BENCH_RAW_STEP`.
+    /// `VIOLETEAR_BENCH_RAW_STEP`.
     #[cfg(feature = "bench")]
     pub fn shows_development(&self, rel: &str) -> bool {
         let rendered = self.preview.rendered.borrow();

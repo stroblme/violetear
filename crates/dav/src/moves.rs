@@ -1,4 +1,4 @@
-//! A batch rename on the server, the core's (`colibri_core::rename`) over `MOVE`s that never
+//! A batch rename on the server, the core's (`violetear_core::rename`) over `MOVE`s that never
 //! overwrite.
 //!
 //! The run's journal lies in the library's root on the server, so whichever machine opens or walks
@@ -14,11 +14,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use chrono::NaiveDateTime;
-use colibri_api::{Error, to_core};
-use colibri_core::fs::Etag;
-use colibri_core::index::Index;
-use colibri_core::rename::{self, Files};
-use colibri_core::{Result, sidecar};
+use violetear_api::{Error, to_core};
+use violetear_core::fs::Etag;
+use violetear_core::index::Index;
+use violetear_core::rename::{self, Files};
+use violetear_core::{Result, sidecar};
 
 use crate::http::{Entry, Server};
 use crate::lock;
@@ -62,7 +62,7 @@ impl<'a> Moves<'a> {
         if !folders.contains_key(dir) {
             self.linked()?;
             let listed = match self.server.list(&rel(dir), 1) {
-                Err(Error::Core(colibri_core::Error::NotFound(_))) => Vec::new(),
+                Err(Error::Core(violetear_core::Error::NotFound(_))) => Vec::new(),
                 listed => listed.map_err(|e| self.lose(e))?,
             };
             let inside = listed.into_iter().filter(|e| e.rel != rel(dir));
@@ -80,13 +80,13 @@ impl<'a> Moves<'a> {
 
     fn linked(&self) -> Result<()> {
         match self.lost.load(Ordering::Relaxed) {
-            true => Err(colibri_core::Error::Io("the link broke off".to_string())),
+            true => Err(violetear_core::Error::Io("the link broke off".to_string())),
             false => Ok(()),
         }
     }
 
     /// `e` as the core's, after which nothing more is asked.
-    fn lose(&self, e: Error) -> colibri_core::Error {
+    fn lose(&self, e: Error) -> violetear_core::Error {
         self.lost.store(true, Ordering::Relaxed);
         to_core(e)
     }
@@ -94,7 +94,7 @@ impl<'a> Moves<'a> {
     /// The core's error where `e` is an answer that refused what was asked, which leaves the files
     /// as they were, and else as [`lose`](Self::lose) has it, as whether it was done the server did
     /// not say.
-    fn refuse(&self, e: Error) -> colibri_core::Error {
+    fn refuse(&self, e: Error) -> violetear_core::Error {
         match e {
             Error::Core(e) => {
                 self.refused.store(true, Ordering::Relaxed);
@@ -106,7 +106,7 @@ impl<'a> Moves<'a> {
 
     /// Have the renames go by the journal at `path` as it was written, at `etag` where the server
     /// said it.
-    fn go_by(&self, path: String, etag: Option<String>) -> colibri_api::Result<()> {
+    fn go_by(&self, path: String, etag: Option<String>) -> violetear_api::Result<()> {
         let etag = match etag {
             Some(etag) => etag,
             None => self.server.load(&path)?.unwrap_or_default().1,
@@ -144,7 +144,7 @@ impl Files for Moves<'_> {
 
     fn mtime(&self, photo: &Path) -> Result<SystemTime> {
         let entry = self.entry(photo)?;
-        let entry = entry.ok_or_else(|| colibri_core::Error::NotFound(rel(photo)))?;
+        let entry = entry.ok_or_else(|| violetear_core::Error::NotFound(rel(photo)))?;
         Ok(SystemTime::UNIX_EPOCH + Duration::from_nanos(entry.mtime_ns.max(0) as u64))
     }
 
@@ -159,7 +159,7 @@ impl Files for Moves<'_> {
     /// and mtime, which a rename leaves as they are.
     fn etag(&self, path: &Path) -> Result<Etag> {
         let entry = self.entry(path)?;
-        let entry = entry.ok_or_else(|| colibri_core::Error::NotFound(rel(path)))?;
+        let entry = entry.ok_or_else(|| violetear_core::Error::NotFound(rel(path)))?;
         Ok(match entry.fileid {
             Some(id) => Etag {
                 mtime_ns: 0,
@@ -181,7 +181,7 @@ impl Files for Moves<'_> {
     fn rename(&self, from: &Path, to: &Path) -> Result<()> {
         // Refused from the listing first, as a server looks and moves in two steps too.
         if self.entry(to)?.is_some() {
-            return Err(colibri_core::Error::Exists(rel(to)));
+            return Err(violetear_core::Error::Exists(rel(to)));
         }
         self.linked()?;
         let gate = lock(&self.gate).clone();
@@ -194,7 +194,7 @@ impl Files for Moves<'_> {
                 Ok(())
             }
             Err(Error::Core(
-                e @ (colibri_core::Error::Exists(_) | colibri_core::Error::NotFound(_)),
+                e @ (violetear_core::Error::Exists(_) | violetear_core::Error::NotFound(_)),
             )) => {
                 lock(&self.folders).clear();
                 Err(e)
@@ -241,9 +241,9 @@ impl Files for Moves<'_> {
 
     fn load(&self, journal: &Path) -> Result<String> {
         let loaded = self.server.load(&rel(journal)).map_err(|e| self.lose(e))?;
-        let (bytes, etag) = loaded.ok_or_else(|| colibri_core::Error::NotFound(rel(journal)))?;
+        let (bytes, etag) = loaded.ok_or_else(|| violetear_core::Error::NotFound(rel(journal)))?;
         *lock(&self.gate) = (rel(journal), etag);
-        String::from_utf8(bytes).map_err(|e| colibri_core::Error::Io(e.to_string()))
+        String::from_utf8(bytes).map_err(|e| violetear_core::Error::Io(e.to_string()))
     }
 
     fn take_over(&self, journal: &Path, text: &str) -> Result<()> {
@@ -254,7 +254,7 @@ impl Files for Moves<'_> {
         taken.map_err(|e| self.lose(e))?;
         // One that the server cannot tell from the one before gates nothing yet.
         if lock(&self.gate).1 == held {
-            return Err(colibri_core::Error::Io(format!(
+            return Err(violetear_core::Error::Io(format!(
                 "{} is at the etag it was",
                 rel(journal)
             )));

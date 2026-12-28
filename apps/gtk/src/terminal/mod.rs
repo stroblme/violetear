@@ -1,7 +1,7 @@
 //! Shells in tabs, after accent's terminal, so a user or an agent can work on the library's files
-//! with `colibri-cli` beside the photos.
+//! with `violetear-cli` beside the photos.
 //!
-//! `colibri-cli hold` holds every shell and the tab runs `colibri-cli attach <id>` in its pty
+//! `violetear-cli hold` holds every shell and the tab runs `violetear-cli attach <id>` in its pty
 //! (`holder.rs`), so Close Tab ends the shell, while closing the window or opening another library
 //! only lets go of it and the library opened again attaches it with its screen replayed
 //! (`tabs.rs`). Paths and URLs in the output are links (`links.rs`).
@@ -52,7 +52,7 @@ pub struct Term {
     pid: Cell<Option<glib::Pid>>,
     links: links::Links,
     window: Weak<Window>,
-    /// What keeps another colibri process from listing the shell too ([`holder::claim`]).
+    /// What keeps another violetear process from listing the shell too ([`holder::claim`]).
     _claim: Option<File>,
 }
 
@@ -221,7 +221,7 @@ fn install_keys(term: &Rc<Term>) {
     term.view.add_controller(wheel);
 }
 
-/// Run the tab's `colibri-cli attach` once its view has settled on a size, so the replay is drawn
+/// Run the tab's `violetear-cli attach` once its view has settled on a size, so the replay is drawn
 /// at the size it keeps, and tell `ended` the wait status the process ends with.
 fn start(term: &Rc<Term>, ended: impl Fn(&Rc<Term>, i32) + 'static) {
     let weak = Rc::downgrade(term);
@@ -308,7 +308,7 @@ fn paint(view: &vte4::Terminal) {
     view.set_font(Some(&pango::FontDescription::from_string(&font)));
 }
 
-/// What `colibri-cli held` prints, for `COLIBRI_BENCH_SHELL`.
+/// What `violetear-cli held` prints, for `VIOLETEAR_BENCH_SHELL`.
 #[cfg(feature = "bench")]
 pub fn held_listing() -> String {
     holder::listing()

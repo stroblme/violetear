@@ -526,7 +526,7 @@ mod tests {
             ]),
             conflicts: Vec::new(),
         };
-        let (parked, cased) = ("/l/.colibri-rename-7-0-0", "/l/.colibri-rename-7-0-3");
+        let (parked, cased) = ("/l/.violetear-rename-7-0-0", "/l/.violetear-rename-7-0-3");
         let steps: Vec<(String, String)> = (steps(&plan, "7-0").iter())
             .map(|(from, to)| (from.display().to_string(), to.display().to_string()))
             .collect();
@@ -558,7 +558,7 @@ mod tests {
         let steps = steps(&plan, tag);
         for kill in 0..=steps.len() {
             journal::write(&plan, tag, &Disk).unwrap();
-            let journal = dir.join(format!(".colibri-rename-{tag}.journal"));
+            let journal = dir.join(format!(".violetear-rename-{tag}.journal"));
             for (from, to) in &steps[..kill] {
                 crate::fs::rename_new(from, to).unwrap();
             }
@@ -648,7 +648,7 @@ mod tests {
                 for (from, to) in steps.iter().take(kill) {
                     crate::fs::rename_new(from, to).unwrap();
                 }
-                let journal = dir.join(".colibri-rename-7-0.journal");
+                let journal = dir.join(".violetear-rename-7-0.journal");
                 let text = std::fs::read_to_string(&journal).unwrap();
                 let rest = text.split_once('\0').unwrap().1;
                 std::fs::write(&journal, format!("4194304\0{rest}")).unwrap();
@@ -752,7 +752,7 @@ mod tests {
                     for (from, to) in &steps[..kill] {
                         crate::fs::rename_new(from, to).unwrap();
                     }
-                    let journal = dir.join(".colibri-rename-7-0.journal");
+                    let journal = dir.join(".violetear-rename-7-0.journal");
                     let text = std::fs::read_to_string(&journal).unwrap();
                     let rest = text.split_once('\0').unwrap().1;
                     std::fs::write(&journal, format!("4194304\0{rest}")).unwrap();

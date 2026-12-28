@@ -6,13 +6,13 @@ use crate::events;
 use crate::source::Source;
 use crate::window::{Window, name_of};
 use adw::prelude::*;
-use colibri_core::Library;
 use gtk::{gio, glib};
 use std::cell::RefCell;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::rc::Rc;
 use std::sync::Arc;
+use violetear_core::Library;
 
 /// A library elsewhere on its way to a window for as long as this is held, so a second pick of it
 /// raises that window and connects no second time.
@@ -50,7 +50,7 @@ impl Window {
     /// Open the library at `address`, a folder's path, an `ssh://` address or a Nextcloud
     /// folder's WebDAV address, as the recent libraries and the command line name them.
     pub(crate) fn open_address(self: &Rc<Self>, address: &str) {
-        if colibri_api::ssh::is_remote(address) {
+        if violetear_api::ssh::is_remote(address) {
             crate::connect::ask(self, Some(address), true);
         } else if crate::shell::elsewhere(address) {
             crate::nextcloud::open(self, address);
@@ -202,7 +202,7 @@ impl Window {
     pub(crate) fn reconnected(
         self: &Rc<Self>,
         source: Source,
-        events: std::sync::mpsc::Receiver<colibri_core::Event>,
+        events: std::sync::mpsc::Receiver<violetear_core::Event>,
     ) {
         self.put_library(source, events);
         self.refresh_soon();
@@ -213,7 +213,7 @@ impl Window {
     fn put_library(
         self: &Rc<Self>,
         source: Source,
-        events: std::sync::mpsc::Receiver<colibri_core::Event>,
+        events: std::sync::mpsc::Receiver<violetear_core::Event>,
     ) {
         self.opened.set(self.opened.get() + 1);
         // The pass and the walk of the library before never say they ended, as its events no
@@ -266,7 +266,7 @@ impl Window {
         else {
             return self.toast(&format!("Cannot open {name}"));
         };
-        if colibri_core::Kind::of(path).is_none() || !path.is_file() {
+        if violetear_core::Kind::of(path).is_none() || !path.is_file() {
             return self.toast(&format!("Cannot open {name}: it is not a photo or a video"));
         }
         let ino = |path: &Path| std::fs::metadata(path).map(|m| m.ino()).ok();
@@ -297,7 +297,7 @@ impl Window {
     pub(crate) fn show_source(
         self: &Rc<Self>,
         source: Source,
-        events: std::sync::mpsc::Receiver<colibri_core::Event>,
+        events: std::sync::mpsc::Receiver<violetear_core::Event>,
     ) {
         let address = source.address();
         let same = self.is_open(&address);
@@ -327,7 +327,7 @@ impl Window {
     fn land(
         self: &Rc<Self>,
         source: Source,
-        events: std::sync::mpsc::Receiver<colibri_core::Event>,
+        events: std::sync::mpsc::Receiver<violetear_core::Event>,
     ) {
         let (name, address) = (source.name(), source.address());
         if let Some(open) = self

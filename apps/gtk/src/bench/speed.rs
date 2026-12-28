@@ -1,5 +1,5 @@
-//! `COLIBRI_BENCH_SPEED`: how long the loupe takes to show a photo of a camera's size, from the key
-//! that steps to it to the first frame that shows the photo at all, to the first that shows it
+//! `VIOLETEAR_BENCH_SPEED`: how long the loupe takes to show a photo of a camera's size, from the
+//! key that steps to it to the first frame that shows the photo at all, to the first that shows it
 //! without a blur and to the first that shows it sharp.
 
 use super::{fail, ms, quit, ready, soon, until};
@@ -56,7 +56,7 @@ impl Seen {
             && viewer.page.visible_child_name().as_deref() == Some("photo");
         let picture = viewer.picture();
         let any = on && picture.paintable().is_some();
-        let clear = any && !picture.has_css_class("colibri-blurred");
+        let clear = any && !picture.has_css_class("violetear-blurred");
         let sharp = on && viewer.zoom_now().is_some();
         for (seen, now) in [
             (&self.first, any),
@@ -76,7 +76,7 @@ impl Seen {
     }
 }
 
-/// `COLIBRI_BENCH_SPEED=1`, with a folder inside `/tmp`: writes `Big/` with a 33 MP JPEG and its
+/// `VIOLETEAR_BENCH_SPEED=1`, with a folder inside `/tmp`: writes `Big/` with a 33 MP JPEG and its
 /// hard links, shows it in the grid until each has its thumbnail, opens the first in the loupe
 /// and prints `bench speed open first=<ms> clear=<ms> sharp=<ms>`, then steps on every 400 ms and
 /// prints `bench speed step <n> …` likewise for each step, `-` for a photo stepped past before it
@@ -245,7 +245,7 @@ fn write(dir: &Path, (w, h): (u32, u32), preview: bool, copies: usize) -> std::i
     let mut jpeg = encoded(&rgb)?;
     if preview {
         let small = image::imageops::resize(&rgb, PREVIEW.0, PREVIEW.1, FilterType::Triangle);
-        jpeg = colibri_core::testing::mpf(&jpeg, &[(0x1_0002, &encoded(&small)?)]);
+        jpeg = violetear_core::testing::mpf(&jpeg, &[(0x1_0002, &encoded(&small)?)]);
     }
     let first = hidden.join("DSC00001.JPG");
     std::fs::write(&first, jpeg)?;

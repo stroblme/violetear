@@ -1,17 +1,17 @@
-//! The map's and the geotag dialog's drills, `COLIBRI_BENCH_MAP` and `COLIBRI_BENCH_GEOTAG`, on a
-//! copy of the generated library, whose maps draw the bundled world and never reach the network.
+//! The map's and the geotag dialog's drills, `VIOLETEAR_BENCH_MAP` and `VIOLETEAR_BENCH_GEOTAG`, on
+//! a copy of the generated library, whose maps draw the bundled world and never reach the network.
 
 use super::dialogs::poll;
 use super::{WALKED, only_in_tmp};
 use crate::item::Item;
 use crate::window::Window;
-use colibri_core::{Gps, Meta};
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::rc::Rc;
 use std::time::Duration;
+use violetear_core::{Gps, Meta};
 
 /// The generated library's folder without places, which the drills place.
 pub(super) const FAMILY: &str = "2026/2026-01 Family";
@@ -53,7 +53,7 @@ pub(super) fn shown_in(window: &Window, folder: &str) -> Option<Vec<Item>> {
     (!items.is_empty() && items.iter().all(|i| i.rel().starts_with(&prefix))).then_some(items)
 }
 
-/// `COLIBRI_BENCH_MAP`: place the Family folder's first four photos in Zürich through the core,
+/// `VIOLETEAR_BENCH_MAP`: place the Family folder's first four photos in Zürich through the core,
 /// open the map on the whole library and print its markers fitted to every place once its tiles
 /// are asked for, then zoomed into the Alps, where no two markers overlap, then close up over
 /// Zürich, where their marker steps off the city's name. Then it moves the four photos across the
@@ -361,7 +361,7 @@ pub fn map(window: &Rc<Window>) {
     });
 }
 
-/// `COLIBRI_BENCH_GEOTAG`: write a GPX that covers the first half of the Family folder's photos,
+/// `VIOLETEAR_BENCH_GEOTAG`: write a GPX that covers the first half of the Family folder's photos,
 /// open the Geotag dialog on that folder with it, scroll over two of its spin buttons, delete the
 /// last photo it places and apply its plan, read one photo's place back from its sidecar, then
 /// undo and read it again.
@@ -470,7 +470,7 @@ pub fn geotag(window: &Rc<Window>) {
                     );
                     std::process::exit(1);
                 }
-                let place = colibri_core::sidecar::read(&root.join(rel))
+                let place = violetear_core::sidecar::read(&root.join(rel))
                     .ok()
                     .and_then(|m| m.gps);
                 let Some(place) = place else {
@@ -492,7 +492,7 @@ pub fn geotag(window: &Rc<Window>) {
                     return false;
                 };
                 let rel = &written[0];
-                let meta = colibri_core::sidecar::read(&root.join(rel)).unwrap_or_default();
+                let meta = violetear_core::sidecar::read(&root.join(rel)).unwrap_or_default();
                 if meta.gps.is_some() {
                     return false;
                 }
@@ -579,7 +579,7 @@ pub(super) fn track(items: &[Item], sparse: bool) -> String {
     let start = first.and_utc() - chrono::Duration::minutes(i64::from(zone) + every);
     let end = middle.and_utc() - chrono::Duration::minutes(i64::from(zone) - every);
     let mut gpx = String::from(
-        "<?xml version=\"1.0\"?>\n<gpx version=\"1.1\" creator=\"colibri-bench\" xmlns=\"http://www.topografix.com/GPX/1/1\"><trk><trkseg>\n",
+        "<?xml version=\"1.0\"?>\n<gpx version=\"1.1\" creator=\"violetear-bench\" xmlns=\"http://www.topografix.com/GPX/1/1\"><trk><trkseg>\n",
     );
     let mut at = start;
     let mut i = 0;
@@ -598,7 +598,7 @@ pub(super) fn track(items: &[Item], sparse: bool) -> String {
     gpx
 }
 
-/// `COLIBRI_BENCH_OPEN=<map|seam|info|geotag|geotag-seam|export>`: once the walk has landed, open
+/// `VIOLETEAR_BENCH_OPEN=<map|seam|info|geotag|geotag-seam|export>`: once the walk has landed, open
 /// the Map tab, the Map tab on the Family folder with four photos placed across the antimeridian,
 /// the Info pane on a photo placed in Zürich, the Geotag dialog on the Family folder with the
 /// drill's track or a sparse one across the antimeridian, or the batch dialog on two photos with
@@ -663,7 +663,7 @@ pub fn open(window: &Rc<Window>, what: String) {
                 let Some(mut items) = shown(FAMILY) else {
                     return glib::ControlFlow::Continue;
                 };
-                items.retain(|i| i.photo().kind == colibri_core::Kind::Image);
+                items.retain(|i| i.photo().kind == violetear_core::Kind::Image);
                 let gps = Gps {
                     lat: ZURICH.0,
                     lon: ZURICH.1,

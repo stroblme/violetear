@@ -20,11 +20,11 @@ use crate::views::Front;
 use crate::window::Window;
 use crate::{cull, fade, menu};
 use adw::prelude::*;
-use colibri_core::Kind;
 use gtk::{gdk, gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
+use violetear_core::Kind;
 
 const SELECT: usize = 0;
 const CANDIDATE: usize = 1;
@@ -360,7 +360,7 @@ impl Compare {
     fn set_active(&self, side: usize) {
         self.active.set(side);
         for (i, s) in self.sides.iter().enumerate() {
-            set_class(&s.root, "colibri-active", i == side);
+            set_class(&s.root, "violetear-active", i == side);
         }
         if let Some(window) = self.window.upgrade() {
             window.sync_info();
@@ -640,7 +640,7 @@ impl Compare {
         self.from.set(Front::Grid);
     }
 
-    /// Press `key` with `state` in compare, as `COLIBRI_BENCH_COMPARE` does.
+    /// Press `key` with `state` in compare, as `VIOLETEAR_BENCH_COMPARE` does.
     #[cfg(feature = "bench")]
     pub fn press(self: &Rc<Self>, key: gdk::Key, state: gdk::ModifierType) -> bool {
         self.key(key, state)
@@ -655,7 +655,7 @@ impl Compare {
         })
     }
 
-    /// The views of the select and the candidate, for `COLIBRI_BENCH_LOADING`.
+    /// The views of the select and the candidate, for `VIOLETEAR_BENCH_LOADING`.
     #[cfg(feature = "bench")]
     pub fn viewers(&self) -> [&Viewer; 2] {
         [SELECT, CANDIDATE].map(|i| &*self.sides[i].viewer)
@@ -673,7 +673,7 @@ impl Compare {
         self.pool.borrow().iter().map(Item::rel).collect()
     }
 
-    /// The select's side and its photo, which `COLIBRI_BENCH_MENU` right-clicks.
+    /// The select's side and its photo, which `VIOLETEAR_BENCH_MENU` right-clicks.
     #[cfg(feature = "bench")]
     pub fn select_side(&self) -> (gtk::Box, Option<Item>) {
         (self.sides[SELECT].root.clone(), self.item(SELECT))
@@ -701,7 +701,7 @@ impl Side {
         let root = gtk::Box::builder()
             .orientation(gtk::Orientation::Vertical)
             .spacing(6)
-            .css_classes(["colibri-side"])
+            .css_classes(["violetear-side"])
             .build();
         root.append(&viewer.page);
         root.append(&badges.strip);
@@ -804,9 +804,9 @@ pub fn pool_len(window: &Window) -> usize {
 
 /// The outline of the active side, drawn inside it, so picking a side moves nothing.
 pub fn css() -> &'static str {
-    ".colibri-side { padding: 4px; border-radius: 10px; \
+    ".violetear-side { padding: 4px; border-radius: 10px; \
        outline: 2px solid transparent; outline-offset: -2px; } \
-     .colibri-side.colibri-active { outline-color: var(--accent-color); }"
+     .violetear-side.violetear-active { outline-color: var(--accent-color); }"
 }
 
 #[cfg(test)]

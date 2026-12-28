@@ -1,7 +1,7 @@
 //! A Sony camera reached over Wi-Fi, through the SSH server it runs with Access Authen. on: the key
 //! that server shows, which the reader compares and the app keeps, and the session with its live
 //! view, its settings, the shots it hands over and the photos on its card, the desktop's own
-//! (`colibri_tether`).
+//! (`violetear_tether`).
 //!
 //! The app keeps the keys as a known-hosts text, each under the name of its camera, which holds no
 //! space and no comma. That is the address it was first reached at, and it stays the name where a
@@ -13,14 +13,14 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use colibri_camera::card::{JPEG, Shot};
-use colibri_camera::ssh::{self, Trust};
-use colibri_camera::{AfFrame, Form, Prop, SETTINGS, Transport, Value, login, mac};
-use colibri_core::config::Config;
-use colibri_tether::card::{CardCommand, CardNews, shown};
-use colibri_tether::{Command, Landing, News, Point, Slot, lock};
+use violetear_camera::card::{JPEG, Shot};
+use violetear_camera::ssh::{self, Trust};
+use violetear_camera::{AfFrame, Form, Prop, SETTINGS, Transport, Value, login, mac};
+use violetear_core::config::Config;
+use violetear_tether::card::{CardCommand, CardNews, shown};
+use violetear_tether::{Command, Landing, News, Point, Slot, lock};
 
-use crate::{Answer, ColibriError, PhotoLibrary};
+use crate::{Answer, PhotoLibrary, VioletearError};
 
 /// How long an address has to show its key in a search, where the a7C II took 1.3 s for a whole
 /// login on a home network.
@@ -93,7 +93,7 @@ pub fn is_mac_address(text: String) -> bool {
     mac::parse(&text).is_some()
 }
 
-/// What the session tells, as `colibri_tether::News` says it.
+/// What the session tells, as `violetear_tether::News` says it.
 #[derive(Debug, PartialEq, uniffi::Enum)]
 pub enum CameraEvent {
     Connected {
@@ -203,7 +203,7 @@ impl Setting {
         let choice = |value: &Value| match value {
             Value::Int(number) => Some(Choice {
                 value: i64::try_from(*number).ok()?,
-                label: colibri_camera::label(code, value),
+                label: violetear_camera::label(code, value),
             }),
             _ => None,
         };
@@ -326,7 +326,7 @@ impl CameraSession {
         let key = key.ok_or_else(|| failed("the camera’s key was not trusted yet"))?;
         let addr = login::address(&address)?;
         let link = move || {
-            let link = login::connect(addr, &user, &key, &password, "colibri")?;
+            let link = login::connect(addr, &user, &key, &password, "violetear")?;
             Ok(Box::new(link) as Box<dyn Transport>)
         };
         let (ask, asked) = mpsc::channel();
@@ -341,7 +341,7 @@ impl CameraSession {
                 let _ = before.join();
             }
             let say = |news| _ = tell.send(news);
-            let work = || colibri_tether::session(link, &landing, &asked, &say, &shared);
+            let work = || violetear_tether::session(link, &landing, &asked, &say, &shared);
             if let Err(panic) = catch_unwind(AssertUnwindSafe(work)) {
                 let why = (panic.downcast_ref::<&str>().copied())
                     .or_else(|| panic.downcast_ref::<String>().map(String::as_str))
@@ -602,19 +602,19 @@ impl CameraSession {
     }
 }
 
-fn failed(why: &str) -> ColibriError {
-    ColibriError::Failed { reason: why.into() }
+fn failed(why: &str) -> VioletearError {
+    VioletearError::Failed { reason: why.into() }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::PhotoLibrary;
-    use colibri_camera::stand_in::{PASSWORD, StandIn, USER};
-    use colibri_camera::{Fake, ISO};
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::time::Instant;
+    use violetear_camera::stand_in::{PASSWORD, StandIn, USER};
+    use violetear_camera::{Fake, ISO};
 
     /// Its EXIF says 2025-08-03 06:43:56.
     const PHOTO: &[u8] = include_bytes!("../../../crates/core/tests/fixtures/IMG_0104.JPG");
@@ -709,7 +709,7 @@ mod tests {
     fn a_session_shows_the_live_view_changes_a_setting_and_lands_a_pairs_jpeg_in_the_library() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("library");
-        if !colibri_core::testing::generate(&root) {
+        if !violetear_core::testing::generate(&root) {
             return;
         }
         let fake = Fake::new(PHOTO.to_vec());
@@ -766,7 +766,7 @@ mod tests {
     /// The card as a screen shows it, over the login the phone uses.
     #[test]
     fn the_cards_photos_are_listed_previewed_and_fetched_with_a_shot_in_between() {
-        use colibri_camera::card::{self, ARW, File, Kind};
+        use violetear_camera::card::{self, ARW, File, Kind};
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("library");
         std::fs::create_dir(&root).unwrap();
@@ -889,7 +889,7 @@ mod tests {
 
     #[test]
     fn a_fetch_goes_on_over_a_new_login_under_other_numbers_and_one_stopped_meanwhile_does_not() {
-        use colibri_camera::card::{self, File, Kind};
+        use violetear_camera::card::{self, File, Kind};
         let dir = tempfile::tempdir().unwrap();
         // The photo DSC0000<n>.JPG as the shot of any number, in three pieces.
         const SIZE: usize = 600_000;

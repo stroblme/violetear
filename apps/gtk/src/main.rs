@@ -1,4 +1,4 @@
-//! colibri's desktop application: GTK4 and libadwaita.
+//! violetear's desktop application: GTK4 and libadwaita.
 //!
 //! [`shell::Shell`] holds the config and answers the command line, [`window::Window`] lays out
 //! the shell of a window and holds its library, [`actions`] holds what its menus, its [`palette`]
@@ -12,7 +12,7 @@
 //! photo through a [`viewer`], and the three photo views decode through [`decodes`].
 //! [`import`] and [`rename`] are the dialogs that bring photos in and name them, previewing their
 //! files in a [`moves`] list, and [`slideshow`] and [`print`] show and print the photos.
-//! [`terminal`] puts shells beside them, which `colibri-cli` holds across windows.
+//! [`terminal`] puts shells beside them, which `violetear-cli` holds across windows.
 
 mod actions;
 mod albums;
@@ -84,9 +84,9 @@ use std::rc::Rc;
 use std::sync::OnceLock;
 use std::time::Instant;
 
-const APP_ID: &str = "io.github.stroblme.Colibri";
+const APP_ID: &str = "io.github.stroblme.Violetear";
 
-/// Log startup milestones with `RUST_LOG=colibri=debug colibri` to track window latency
+/// Log startup milestones with `RUST_LOG=violetear=debug violetear` to track window latency
 /// without a profiler.
 static START: OnceLock<Instant> = OnceLock::new();
 
@@ -102,9 +102,9 @@ fn main() -> glib::ExitCode {
     // Here, as `tracing` leaves a disabled event's fields unevaluated.
     START.get_or_init(Instant::now);
     if let Ok(exe) = std::env::current_exe() {
-        colibri_api::ssh::set_askpass(exe);
+        violetear_api::ssh::set_askpass(exe);
     }
-    // Without rawler's, as colibri-cli logs.
+    // Without rawler's, as violetear-cli logs.
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()

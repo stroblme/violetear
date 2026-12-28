@@ -5,11 +5,11 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
-use colibri_api::{Error, to_core};
-use colibri_core::import;
-use colibri_core::rename::Files as _;
-use colibri_core::testing::{generate, wait};
-use colibri_core::{Coming, Event, Flag, Label, Library, Meta, Query, sidecar};
+use violetear_api::{Error, to_core};
+use violetear_core::import;
+use violetear_core::rename::Files as _;
+use violetear_core::testing::{generate, wait};
+use violetear_core::{Coming, Event, Flag, Label, Library, Meta, Query, sidecar};
 
 use crate::DavLibrary;
 use crate::http::Server;
@@ -18,7 +18,7 @@ use crate::test_server::{Dav, Etags};
 
 /// What two libraries should agree on of each photo, the mtime aside, which WebDAV counts in
 /// whole seconds.
-fn seen(photos: Vec<colibri_core::Photo>) -> Vec<(String, u64, colibri_core::Exif, Meta)> {
+fn seen(photos: Vec<violetear_core::Photo>) -> Vec<(String, u64, violetear_core::Exif, Meta)> {
     (photos.into_iter())
         .map(|p| (p.rel, p.size, p.exif, p.meta))
         .collect()
@@ -114,7 +114,7 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
     assert!(
         matches!(
             refused,
-            Err(Error::Core(colibri_core::Error::ChangedOnDisk { .. }))
+            Err(Error::Core(violetear_core::Error::ChangedOnDisk { .. }))
         ),
         "{refused:?}"
     );
@@ -166,7 +166,7 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
     );
     // A copy's name and its etag's inode stay as existing caches know them.
     let (server_etag, _) = library.known(scan).unwrap();
-    let key = colibri_api::ssh::hash_of(format!("{scan}\0{server_etag}").as_bytes());
+    let key = violetear_api::ssh::hash_of(format!("{scan}\0{server_etag}").as_bytes());
     assert_eq!(copy.file_name().unwrap(), &*format!("{key}.png"));
     let hash = blake3::hash(server_etag.as_bytes());
     assert_eq!(
@@ -184,7 +184,7 @@ fn a_library_is_walked_rated_and_fetched_over_webdav() {
     assert_eq!(dav.requests().len(), 0);
     assert!(library.read("../outside.jpg").is_err());
 
-    // A preview of a kind colibri does not decode counts as none, asked for once.
+    // A preview of a kind violetear does not decode counts as none, asked for once.
     dav.preview_as("image/avif");
     let rel = "2025/2025-08 Alps/IMG_0104.JPG";
     let made = library.thumbnail(rel, 256).unwrap();
@@ -447,7 +447,7 @@ fn a_dropped_library_ends_its_walk() {
     drop(library);
     let photos = files(&root)
         .iter()
-        .filter(|f| colibri_core::Kind::of(f).is_some())
+        .filter(|f| violetear_core::Kind::of(f).is_some())
         .count();
     let asked = dav.requests().len();
     assert!(asked < photos / 2, "{asked} requests for {photos} photos");
@@ -474,9 +474,9 @@ fn files(dir: &Path) -> Vec<std::path::PathBuf> {
     found
 }
 
-/// An index from before colibri read when a video was filmed is built anew with the etags it holds,
-/// so its files are read again though none of them moved, each in a few parts, a video whose movie
-/// box lies behind a megabyte of media among them, while one of this build costs a reopen one
+/// An index from before violetear read when a video was filmed is built anew with the etags it
+/// holds, so its files are read again though none of them moved, each in a few parts, a video whose
+/// movie box lies behind a megabyte of media among them, while one of this build costs a reopen one
 /// request.
 #[test]
 fn an_older_index_reads_each_file_again_in_a_few_parts() {
@@ -485,10 +485,10 @@ fn an_older_index_reads_each_file_again_in_a_few_parts() {
     std::fs::create_dir_all(root.join("a")).unwrap();
     let write = |name: &str, bytes: &[u8]| std::fs::write(root.join("a").join(name), bytes);
     write("DSC00001.HIF", b"heif").unwrap();
-    let cr3 = colibri_core::testing::cr3("2025:08:03 06:43:56");
+    let cr3 = violetear_core::testing::cr3("2025:08:03 06:43:56");
     write("IMG_1.CR3", &cr3).unwrap();
     // 2025-08-03 06:43:56 UTC, and as much of it behind boxes too many to step over.
-    let clip = colibri_core::testing::mp4(3_837_048_236, &[]);
+    let clip = violetear_core::testing::mp4(3_837_048_236, &[]);
     write("MVI_1.MP4", &clip).unwrap();
     let media = [
         &(70u32 << 10).to_be_bytes()[..],
@@ -498,8 +498,8 @@ fn an_older_index_reads_each_file_again_in_a_few_parts() {
     .concat();
     write("MVI_2.MP4", &[media.repeat(40), clip].concat()).unwrap();
     // 2025-08-03 06:43:56 UTC again, and a camera's own clock.
-    let mkv = colibri_core::testing::mkv(775_896_236_000_000_000);
-    let avi = colibri_core::testing::avi("Sun Aug  3 08:43:56 2025");
+    let mkv = violetear_core::testing::mkv(775_896_236_000_000_000);
+    let avi = violetear_core::testing::avi("Sun Aug  3 08:43:56 2025");
     write("MVI_3.MKV", &[mkv, vec![0; 100 << 10]].concat()).unwrap();
     write("MVI_4.AVI", &[avi, vec![0; 100 << 10]].concat()).unwrap();
     // A TIFF as libtiff writes one, its directory behind its image, and a PNG without EXIF.
@@ -614,11 +614,11 @@ fn a_long_clip_states_the_time_it_states_on_the_disk() {
     let root = scratch.path().join("library");
     std::fs::create_dir_all(&root).unwrap();
     for (name, tracks) in [("C0001.MP4", 9), ("C0003.MP4", crate::walk::PARTS)] {
-        let clip = colibri_core::testing::mp4(3_837_048_236, &said(tracks));
+        let clip = violetear_core::testing::mp4(3_837_048_236, &said(tracks));
         std::fs::write(root.join(name), clip).unwrap();
     }
     let fragment = [boxed(b"moof", &[0; 90]), boxed(b"mdat", &[0; 70 << 10])].concat();
-    let clip = colibri_core::testing::mp4(3_837_048_236, &[]);
+    let clip = violetear_core::testing::mp4(3_837_048_236, &[]);
     std::fs::write(root.join("C0002.MP4"), [clip, fragment.repeat(20)].concat()).unwrap();
     let dav = Dav::start(&root, true);
     let cache = scratch.path().join("cache");
@@ -626,7 +626,7 @@ fn a_long_clip_states_the_time_it_states_on_the_disk() {
         DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
     wait(&events, |e| *e == Event::Walked);
     let photos = library.photos_under("", &Query::default()).unwrap();
-    let here = |name: &str| colibri_core::exif::read(&root.join(name)).unwrap();
+    let here = |name: &str| violetear_core::exif::read(&root.join(name)).unwrap();
     // Nepal's, which no machine that tests this stands in.
     for name in ["C0001.MP4", "C0003.MP4"] {
         assert_eq!(here(name).zone.unwrap().to_string(), "+05:45");
@@ -658,7 +658,8 @@ fn a_walk_tells_what_it_will_read_before_it_reads_it() {
     }
     let dav = Dav::start(&root, true);
     let server = crate::http::Server::new(&dav.url, "test", "secret").unwrap();
-    let mut index = colibri_core::index::Index::open_at(&scratch.path().join("index.db")).unwrap();
+    let mut index =
+        violetear_core::index::Index::open_at(&scratch.path().join("index.db")).unwrap();
     index
         .connection()
         .execute_batch(crate::walk::TABLES)
@@ -722,11 +723,11 @@ fn swapped(root: &Path) -> impl Fn() -> BTreeMap<String, String> {
 }
 
 /// The plan that makes `moves`.
-fn planned(moves: &[(&str, &str)]) -> colibri_core::rename::Plan {
-    colibri_core::rename::Plan {
+fn planned(moves: &[(&str, &str)]) -> violetear_core::rename::Plan {
+    violetear_core::rename::Plan {
         root: "".into(),
         moves: (moves.iter())
-            .map(|(from, to)| colibri_core::rename::Move {
+            .map(|(from, to)| violetear_core::rename::Move {
                 from: from.to_string(),
                 to: to.to_string(),
             })
@@ -781,9 +782,9 @@ fn a_rename_cut_short_at_any_write_is_put_back_by_the_next_walk() {
             );
             let back = library.rename_plan(&["p1.jpg", "p2.jpg"].map(String::from), "p{seq}");
             assert_eq!(back.unwrap().moves, [], "they are in order now");
-            let undo = colibri_core::rename::Plan {
+            let undo = violetear_core::rename::Plan {
                 moves: (plan.moves.iter())
-                    .map(|m| colibri_core::rename::Move {
+                    .map(|m| violetear_core::rename::Move {
                         from: m.to.clone(),
                         to: m.from.clone(),
                     })
@@ -808,8 +809,8 @@ fn a_rename_cut_short_at_any_write_is_put_back_by_the_next_walk() {
 
 /// A file whose old name was taken since its run stopped, on a link that broke off or on another
 /// name taken on the way, waits in sight under its new one. The next walk plays the journal back
-/// once, no later one of this process writes anything, and colibri's next start puts the file back
-/// once its name is free.
+/// once, no later one of this process writes anything, and violetear's next start puts the file
+/// back once its name is free.
 #[test]
 fn a_rename_that_waits_for_a_taken_name_comes_to_rest_until_the_next_start() {
     for (nextcloud, cut) in [(true, true), (true, false), (false, true), (false, false)] {
@@ -943,7 +944,7 @@ fn a_locked_file_waits_in_sight_and_is_tried_ever_more_rarely() {
     dav.sever(None);
     library.walk().unwrap();
     let mut now = files();
-    now.retain(|name, _| !colibri_core::rename::is_journal::<Moves>(name));
+    now.retain(|name, _| !violetear_core::rename::is_journal::<Moves>(name));
     let mut waiting = before.clone();
     let c = waiting.remove("c.jpg").unwrap();
     waiting.insert("p3.jpg".to_string(), c);
@@ -1013,7 +1014,7 @@ fn a_rename_shows_at_once_and_is_refused_whole() {
     dav.heed_if(true);
     std::fs::write(root.join("p3.jpg"), "made since").unwrap();
     let taken = library.rename(&plan).unwrap_err();
-    assert_eq!(taken, colibri_core::Error::Exists("p3.jpg".into()).into());
+    assert_eq!(taken, violetear_core::Error::Exists("p3.jpg".into()).into());
     std::fs::remove_file(root.join("p3.jpg")).unwrap();
     assert_eq!(files(), before, "every file is back and no journal left");
 
@@ -1043,14 +1044,14 @@ fn a_move_that_comes_in_after_its_journal_is_taken_over_is_refused() {
     let files = swapped(&root);
     let dav = Dav::start(&root, true);
     let server = Server::new(&dav.url, "test", "secret").unwrap();
-    let journal = Path::new(".colibri-rename-7-0.dav-journal");
+    let journal = Path::new(".violetear-rename-7-0.dav-journal");
     let (run, next) = (Moves::new(&server, None), Moves::new(&server, None));
     run.keep(journal, "the run's").unwrap();
     assert_eq!(next.load(journal).unwrap(), "the run's");
     next.take_over(journal, "the next one's").unwrap();
     let (from, to) = (Path::new("c.jpg"), Path::new("d.jpg"));
     let late = run.rename(from, to).unwrap_err();
-    assert_eq!(late, colibri_core::Error::Exists("d.jpg".into()));
+    assert_eq!(late, violetear_core::Error::Exists("d.jpg".into()));
     assert!(run.stayed() && files().contains_key("c.jpg"));
     next.rename(from, to).unwrap();
     assert!(files().contains_key("d.jpg"));
@@ -1210,18 +1211,18 @@ fn an_import_never_replaces_and_takes_back_what_it_sent() {
         std::fs::write(day.join(taken), "another's").unwrap();
         let refused = library.import(photo, &mut |_| true).unwrap_err();
         let name = format!("2025/2025-08/{taken}");
-        assert_eq!(refused, colibri_core::Error::Exists(name).into());
+        assert_eq!(refused, violetear_core::Error::Exists(name).into());
         assert_eq!(names(&day), [taken]);
         assert_eq!(std::fs::read(day.join(taken)).unwrap(), b"another's");
         std::fs::remove_file(day.join(taken)).unwrap();
     }
     let stopped = library.import(photo, &mut |_| false).unwrap_err();
-    assert_eq!(stopped, colibri_core::Error::Cancelled.into());
+    assert_eq!(stopped, violetear_core::Error::Cancelled.into());
     assert_eq!(names(&day), [""; 0]);
 
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
     let now = now.unwrap().as_secs();
-    let [old, new] = [now - 90_000, now - 60].map(|s| format!(".colibri-import-{s}-0.jpg"));
+    let [old, new] = [now - 90_000, now - 60].map(|s| format!(".violetear-import-{s}-0.jpg"));
     std::fs::write(day.join(&old), "half").unwrap();
     std::fs::write(day.join(&new), "half").unwrap();
     library.walk().unwrap();

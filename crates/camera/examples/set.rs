@@ -2,13 +2,13 @@
 //! the setting named to a value among its choices, wait for the camera to report it and print how
 //! long that took, then put the old value back the same way.
 //!
-//! `cargo run -p colibri-camera --example set -- <ISO|Shutter|Aperture|Exposure|Focus> [value]
+//! `cargo run -p violetear-camera --example set -- <ISO|Shutter|Aperture|Exposure|Focus> [value]
 //! [-v]`, as `set ISO 400`, where the value is written as the live example prints it or as its
 //! raw number, and none takes the choice after the current one. `-v` dumps each container on
 //! stderr.
 
-use colibri_camera::{Camera, Error, Form, SETTINGS, Value, find, label};
 use std::time::{Duration, Instant};
+use violetear_camera::{Camera, Error, Form, SETTINGS, Value, find, label};
 
 /// How long the camera is given to report a value, where the tab gives up after five seconds.
 const WAIT: Duration = Duration::from_secs(10);
@@ -20,7 +20,7 @@ fn main() -> Result<(), Failure> {
     let args: Vec<String> = std::env::args().skip(1).filter(|a| a != "-v").collect();
     if std::env::args().any(|a| a == "-v") {
         tracing_subscriber::fmt()
-            .with_env_filter("colibri_camera=trace")
+            .with_env_filter("violetear_camera=trace")
             .with_writer(std::io::stderr)
             .init();
     }

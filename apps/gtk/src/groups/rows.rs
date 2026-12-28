@@ -5,7 +5,6 @@
 use super::Groups;
 use crate::item::Item;
 use crate::tile::Tile;
-use colibri_core::Photo;
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::{Cell, RefCell};
@@ -13,6 +12,7 @@ use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::{Rc, Weak};
+use violetear_core::Photo;
 
 /// A row of the list: the group's heading, its Reject All but the Best button, its tiles and its
 /// Show More button under them.
@@ -147,7 +147,7 @@ pub(super) fn all_but_best(items: &[Item]) -> Vec<Item> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use colibri_core::{Kind, Meta};
+    use violetear_core::{Kind, Meta};
 
     fn item(rel: &str, rating: Option<u8>) -> Item {
         sized(rel, rating, 1, 1)

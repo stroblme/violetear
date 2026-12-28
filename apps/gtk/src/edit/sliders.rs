@@ -2,9 +2,9 @@
 //! it reads and writes, with how a value reads and the double-click that resets a slider.
 
 use adw::prelude::*;
-use colibri_core::develop::Params;
 use gtk::{gdk, glib};
 use std::cell::Cell;
+use violetear_core::develop::Params;
 
 /// How a slider's value reads.
 #[derive(Clone, Copy)]

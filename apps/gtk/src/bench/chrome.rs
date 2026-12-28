@@ -1,4 +1,4 @@
-//! The chrome drill, `COLIBRI_BENCH_CHROME`: the sidebar's divider and those between split panes
+//! The chrome drill, `VIOLETEAR_BENCH_CHROME`: the sidebar's divider and those between split panes
 //! dragged and double-clicked, the sidebar gone from a narrow window and back in a wide one, and
 //! the tabs beside the sidebar's first row.
 
@@ -8,11 +8,11 @@ use super::{fail, quit, ready, shot, soon, until};
 use crate::views::Front;
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::config::Theme;
 use gtk::{glib, graphene};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
+use violetear_core::config::Theme;
 
 /// The sidebar's width as it opens, and the widths of a window it hides and shows at (DESIGN.md,
 /// Sidebar).
@@ -22,7 +22,7 @@ const WIDE: i32 = 761;
 
 type Win = glib::WeakRef<adw::ApplicationWindow>;
 
-/// `COLIBRI_BENCH_CHROME`, on a library inside `/tmp`, with a folder for `shots` pictures of the
+/// `VIOLETEAR_BENCH_CHROME`, on a library inside `/tmp`, with a folder for `shots` pictures of the
 /// divider as it is dragged and of each layout's tabs, light and dark.
 pub fn chrome(window: &Rc<Window>, shots: Option<PathBuf>) {
     let (weak, win) = (Rc::downgrade(window), window.window.downgrade());

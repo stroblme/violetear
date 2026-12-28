@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.stroblme.Violetear</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
+
+  <name>Violetear</name>
+  <summary>Cull, sort and edit your photos</summary>
+
+  <developer id="io.github.stroblme">
+    <name>Melvin Strobl</name>
+  </developer>
+
+  <description>
+    <p>
+      Violetear keeps a photo library in plain folders, where you rate, flag, label and tag photos from the keyboard in a loupe, side by side or across a survey of several.
+    </p>
+    <p>
+      Ratings, tags and captions go into XMP sidecars beside each photo, which digiKam and darktable read too, and a RAW's are kept in step with Lightroom's own sidecar.
+      The photos themselves are never written for metadata.
+    </p>
+    <p>
+      Its editor adjusts colour, tone, curves and crop, keeping every edit in memory until it is saved as a new file or over the original.
+      It opens JPEG, PNG, TIFF, WebP, GIF, HEIF, AVIF, JPEG XL and the RAW files of most cameras.
+    </p>
+  </description>
+
+  <launchable type="desktop-id">io.github.stroblme.Violetear.desktop</launchable>
+
+  <url type="homepage">https://github.com/stroblme/violetear</url>
+  <url type="bugtracker">https://github.com/stroblme/violetear/issues</url>
+  <url type="vcs-browser">https://github.com/stroblme/violetear</url>
+
+  <screenshots>
+    <screenshot type="default">
+      <image>https://raw.githubusercontent.com/stroblme/violetear/refs/heads/main/docs/screenshot-grid.webp</image>
+      <caption>The grid of a library beside its folders and tags</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/stroblme/violetear/refs/heads/main/docs/screenshot-loupe.webp</image>
+      <caption>A photo in the loupe with its stars, flag and details</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/stroblme/violetear/refs/heads/main/docs/screenshot-edit.webp</image>
+      <caption>A photo in the Edit pane with its histogram and sliders</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/stroblme/violetear/refs/heads/main/docs/screenshot-map.webp</image>
+      <caption>The photos of a library on the map</caption>
+    </screenshot>
+    <screenshot>
+      <image>https://raw.githubusercontent.com/stroblme/violetear/refs/heads/main/docs/screenshot-compare.webp</image>
+      <caption>Two photos compared with linked zoom</caption>
+    </screenshot>
+  </screenshots>
+
+  <content_rating type="oars-1.1"/>
+
+  <supports>
+    <control>keyboard</control>
+    <control>pointing</control>
+  </supports>
+
+  <requires>
+    <display_length compare="ge">768</display_length>
+  </requires>
+
+  <releases>
+  </releases>
+</component>

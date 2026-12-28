@@ -1,4 +1,4 @@
-# colibri on Android, design rules
+# violetear on Android, design rules
 
 The [desktop principles](DESIGN.md) apply on the phone too, and this document covers what differs there.
 It follows the design of [accent](https://github.com/stroblme/accent)'s phone app, a flat layout with a typographic hierarchy wherever Material 3 would differ.
@@ -68,7 +68,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 
 ### Licences
 
-- The page lists all the APK carries, each with its licence, first colibri with the code and the data ported or taken into it, then the Android libraries and then the Rust crates.
+- The page lists all the APK carries, each with its licence, first violetear with the code and the data ported or taken into it, then the Android libraries and then the Rust crates.
   A tap opens the credit, the address of the source and the texts of the licence.
 - The list is generated as the app is built (`build-aux/licences.py`), from `cargo tree`, the libraries Gradle resolves for the release and the credits of the desktop's About (`LEGAL` in `apps/gtk/src/actions.rs`), so the two apps share one list of those.
   Each text comes from the crate, the library or the Rust toolchain itself, and nothing is fetched for it.
@@ -159,7 +159,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
   The edits live in memory alone, so where Android ends the app in the background the photo opens again unedited.
 - Save a copy writes a JPEG under the photo's name into the folder `edited` beside it, as the desktop's Save As proposes, and never over a file that is there.
   A name that is taken gets `-1` or the next free number, since the phone offers no name to change, and a copy edited again is saved beside itself.
-- Overwrite the original… is offered only for a format colibri writes, asks first and refuses a photo that changed on disk since the editor opened it.
+- Overwrite the original… is offered only for a format violetear writes, asks first and refuses a photo that changed on disk since the editor opened it.
   A save holds the still of a motion photo alone and says nothing of a clip, so the question for one ends with the loss of it.
 - One save runs at a time under a bar, goes on where its screen closes or the app leaves the front, and keeps the edits and says why where it fails.
   The grid then lists the result, a new `edited` folder too where the desktop would hide it, and Photo shows it.
@@ -212,7 +212,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - A field takes the IP address, which stands under Display Wi-Fi Info on the camera, or the MAC address from its Access Authen. Info, and stays usable while the phone looks.
   Android lets no app look up a MAC address, so typing one starts the search, which goes on to the fingerprint of the one camera it finds and otherwise lists several or asks for the IP address.
   No page says that the MAC address was compared, since only the fingerprint tells which camera it is.
-- Where Android refuses Colibri the network, the screen says so with what to allow, and its button opens Colibri's page in the phone's settings.
+- Where Android refuses Violetear the network, the screen says so with what to allow, and its button opens Violetear's page in the phone's settings.
   In no Wi-Fi and with the hotspot off it says what to turn on instead.
 - A key that changed stops there before anything is sent, and says so with both fingerprints and a button that forgets the camera.
 - One camera is remembered, with its password unless Remember is off, and is looked for as the screen opens and on each return until it is found, so one tap connects it wherever its address went.
@@ -274,7 +274,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 ## Messages
 
 - A `Snackbar` says what could not be done and why, never an empty answer in its place.
-- A rescan nobody asked for, as the one on each return to the app, keeps what was listed where it fails, and the core's reason goes to logcat under the tag `colibri`.
+- A rescan nobody asked for, as the one on each return to the app, keeps what was listed where it fails, and the core's reason goes to logcat under the tag `violetear`.
 - A panic in the core is said as any failure is, with its message, so none ends the app unseen.
 
 ## Spacing and type
@@ -344,7 +344,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - **Videos** are played by Android's own `MediaPlayer`, which adds nothing to the app, on a view that stays clear until its first frame, so the picture below it shows until then.
   The file and its decoder are held only while the video is in front, and the phone's sound is asked for only while one is heard, so music goes on after it and a call pauses it.
   A motion photo's clip is played out of the photo's own file, whose place in it the core reads as the photo opens (`motion`), so neither the index nor the grid knows of it.
-- **An edit** is one `PhotoEditor` over the core's `develop::Pipeline`, whose undo (`develop::history`), crop rules (`develop::crop`) and save (`export`) are the desktop's own, so a save has the pixels `colibri-cli edit` gives the same values on the same machine.
+- **An edit** is one `PhotoEditor` over the core's `develop::Pipeline`, whose undo (`develop::history`), crop rules (`develop::crop`) and save (`export`) are the desktop's own, so a save has the pixels `violetear-cli edit` gives the same values on the same machine.
   Every tool's change answers at once, since the adjustments lie behind a lock that no render holds, and one render at a time takes up whatever stands by then, so what a finger passed over is never rendered.
   The preview's long edge is one and a half times the screen's short side, at which an upright 3:2 photo fills the width pixel for pixel, because every pixel more costs in the render and in the drawing alike.
   The core writes it into one buffer the app lends it for the call, since UniFFI's own byte arrays took 36 ms to cross with it and the buffer takes 3.
@@ -375,7 +375,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - **The camera's password** is encrypted with a key of the Android Keystore (`remote/Kept.kt`), and one whose key is gone is asked for again.
 - **The live view** is taken from the core as fast as the screen draws and only while it is in front, each picture into the memory of the one before the last, so a late picture is replaced and never queued.
   On the emulator each of the 17 pictures a second that came was drawn, and the app stayed at 45 MB over five minutes.
-- **Errors** cross as `ColibriException.Failed` with the core's sentence, which reads as the end of "Cannot <what>: <why>".
+- **Errors** cross as `VioletearException.Failed` with the core's sentence, which reads as the end of "Cannot <what>: <why>".
   UniFFI catches a panic in a call, which Kotlin throws as an `InternalException` with the panic's message, while a panic on the library's worker ends it with `Event.WorkerGone` and its reason.
 - **No watcher** runs, and no analysis pass with a library open, since inotify loses events on shared storage and the pass decodes four whole photos at once (`Library::open_unwatched_at`).
   The phone walks the library again whenever the app comes back to the front, and once more after a walk running then, since a walk lists its folders before it reads them and a photo landing meanwhile could be missed.

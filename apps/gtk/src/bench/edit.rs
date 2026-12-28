@@ -7,15 +7,15 @@ use crate::edit::save;
 use crate::loupe::{Loupe, Tool};
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::develop::{Curve, Params, crop, geometry};
-use colibri_core::export::{Corner, ExportPreset, Format, Metadata, Size, Watermark};
-use colibri_core::{Gps, Meta};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::Instant;
+use violetear_core::develop::{Curve, Params, crop, geometry};
+use violetear_core::export::{Corner, ExportPreset, Format, Metadata, Size, Watermark};
+use violetear_core::{Gps, Meta};
 
 thread_local! {
     /// What the last batch saved, each file or why not.
@@ -23,7 +23,7 @@ thread_local! {
 }
 
 /// What a batch just saved, as the batch dialog reports it.
-pub fn exported(results: &[colibri_core::Result<PathBuf>]) {
+pub fn exported(results: &[violetear_core::Result<PathBuf>]) {
     let results = results.iter().map(|r| r.clone().map_err(|e| e.to_string()));
     EXPORTED.replace(Some(results.collect()));
 }
@@ -120,7 +120,7 @@ fn slide(window: &Window, which: usize, n: usize) {
     }
 }
 
-/// `COLIBRI_BENCH_EDIT`: each move waits for the frame that shows it, which is the latency a
+/// `VIOLETEAR_BENCH_EDIT`: each move waits for the frame that shows it, which is the latency a
 /// drag feels, then a burst shows that only the newest of many moves is rendered, and the loupe's
 /// tools are dragged, with a picture of the turned crop at `shot` unless it is `1`. Then the
 /// photo is renamed while a render of it is on its way, which prints `bench edit renamed
@@ -319,7 +319,7 @@ fn rename(window: &Rc<Window>, loupe: &Loupe) -> Phase {
     only_in_tmp("edit", &root);
     let rel = loupe.item().map(|item| item.rel()).unwrap_or_default();
     let template = format!("{{name}}{RENAMED}");
-    let plan = colibri_core::rename::plan(&root, &[rel], &template)
+    let plan = violetear_core::rename::plan(&root, &[rel], &template)
         .unwrap_or_else(|e| fail("edit", &e.to_string()));
     window.edit.slide("luma-nr", 0.9);
     crate::rename::undo(window, plan);
@@ -447,7 +447,7 @@ fn report(name: &str, times: &[(f64, f64)]) {
     );
 }
 
-/// `COLIBRI_BENCH_EXPORT`, with a library inside `/tmp`: edit the large photo, save it beside
+/// `VIOLETEAR_BENCH_EXPORT`, with a library inside `/tmp`: edit the large photo, save it beside
 /// the library through Save As's own save and then over the original through Overwrite's, and
 /// check each file's size is the crop's, the edits went with the overwrite and the index's news of
 /// it reloaded nothing.
@@ -492,12 +492,12 @@ pub fn export(window: &Rc<Window>) {
         glib::spawn_future_local(async move {
             let at = Instant::now();
             let _ = std::fs::create_dir_all(&folder);
-            let opts = colibri_core::export::ExportOptions::default();
+            let opts = violetear_core::export::ExportOptions::default();
             let saved = save::save_to(&window, &item, params.clone(), dest.clone(), opts).await;
             let ms = ms(at);
             let check = saved.and_then(|()| {
-                let src = colibri_core::decode::decode(&source).map_err(|e| e.to_string())?;
-                let out = colibri_core::decode::decode(&dest).map_err(|e| e.to_string())?;
+                let src = violetear_core::decode::decode(&source).map_err(|e| e.to_string())?;
+                let out = violetear_core::decode::decode(&dest).map_err(|e| e.to_string())?;
                 let (w, h) = (src.pixels.width, src.pixels.height);
                 let want = geometry::frame_size(w, h, &params.geometry);
                 let got = (out.pixels.width, out.pixels.height);
@@ -522,7 +522,7 @@ pub fn export(window: &Rc<Window>) {
             let over = super::ms(at);
             glib::timeout_future(std::time::Duration::from_millis(1500)).await;
             let reloaded = reloads() - before;
-            let read = colibri_core::decode::decode(&source).map_err(|e| e.to_string());
+            let read = violetear_core::decode::decode(&source).map_err(|e| e.to_string());
             let size = read
                 .map(|d| (d.pixels.width, d.pixels.height))
                 .unwrap_or_else(|why| fail("export", &why));
@@ -563,7 +563,7 @@ pub fn keep_web_preset(window: &Window) {
             template: "{name}-web".to_string(),
             metadata: Metadata::NoGps,
             watermark: Some(Watermark {
-                text: "colibri".to_string(),
+                text: "violetear".to_string(),
                 corner: Corner::BottomRight,
                 ..Watermark::default()
             }),
@@ -571,7 +571,7 @@ pub fn keep_web_preset(window: &Window) {
     });
 }
 
-/// `COLIBRI_BENCH_PRESET_EXPORT`, with a library inside `/tmp`: give the large photo and the one
+/// `VIOLETEAR_BENCH_PRESET_EXPORT`, with a library inside `/tmp`: give the large photo and the one
 /// after it a place in their sidecars, keep an export preset of a JPEG at a long edge of 800 with a
 /// watermark and no place, pick it in the batch dialog for the two and save them beside the
 /// library, then print each file's size and whether a place went along. With `again`, or a picture
@@ -579,7 +579,7 @@ pub fn keep_web_preset(window: &Window) {
 /// partly typed, then print the preset the batch dialog starts at and the one it starts at once
 /// that preset is deleted.
 pub fn preset_export(window: &Rc<Window>) {
-    match std::env::var_os("COLIBRI_BENCH_PRESET_EXPORT") {
+    match std::env::var_os("VIOLETEAR_BENCH_PRESET_EXPORT") {
         Some(v) if v == "again" => return preset_remembered(window, None),
         Some(v) if v != "1" => return preset_remembered(window, Some(PathBuf::from(v))),
         _ => {}
@@ -639,10 +639,10 @@ pub fn preset_export(window: &Rc<Window>) {
         let mut sizes = Vec::new();
         for result in results {
             let path = result.unwrap_or_else(|why| fail("export", &why));
-            let decoded = colibri_core::decode::decode(&path)
+            let decoded = violetear_core::decode::decode(&path)
                 .unwrap_or_else(|e| fail("export", &e.to_string()));
-            let exif = colibri_core::exif::read(&path).unwrap_or_default();
-            let sidecar = colibri_core::sidecar::read(&path).unwrap_or_default();
+            let exif = violetear_core::exif::read(&path).unwrap_or_default();
+            let sidecar = violetear_core::sidecar::read(&path).unwrap_or_default();
             let stripped = exif.gps.is_none() && sidecar.gps.is_none();
             let (w, h) = (decoded.pixels.width, decoded.pixels.height);
             println!(
@@ -815,7 +815,8 @@ async fn space_note(window: Rc<Window>, shot: Option<PathBuf>) {
     let rel = rel.to_string_lossy().into_owned();
     let pixels =
         image::RgbImage::from_fn(96, 64, |x, y| image::Rgb([x as u8 * 2, y as u8 * 3, 90]));
-    let p3 = colibri_core::testing::jpeg_in(&pixels, Some(&colibri_core::testing::display_p3()));
+    let p3 =
+        violetear_core::testing::jpeg_in(&pixels, Some(&violetear_core::testing::display_p3()));
     std::fs::write(root.join(&rel), p3).unwrap_or_else(|e| failed(&e.to_string()));
     let never = "the grid never listed the photo in Display P3";
     let item = soon(&win, 10, "preset-export", never, || {
@@ -835,7 +836,7 @@ async fn space_note(window: Rc<Window>, shot: Option<PathBuf>) {
             let path = shot.with_extension(format!("space-{name}.png"));
             until(&win, || super::shot(&window.window, &path).then_some(())).await;
         };
-        use colibri_core::config::Theme;
+        use violetear_core::config::Theme;
         for (theme, name) in [(Theme::Light, "light"), (Theme::Dark, "dark")] {
             crate::theme::apply(theme);
             picture(name).await;
@@ -860,7 +861,7 @@ thread_local! {
     static SPACE_NOTED: Cell<bool> = const { Cell::new(false) };
 }
 
-/// `COLIBRI_BENCH_BATCH_STOP`, on a library of thousands of photos: save them all through the
+/// `VIOLETEAR_BENCH_BATCH_STOP`, on a library of thousands of photos: save them all through the
 /// batch dialog and stop that by its Cancel, then again by Stop in the palette after Enter did
 /// nothing and Escape left the dialog, and print whether the operation bar and the palette still
 /// offered Stop right after.
@@ -930,7 +931,7 @@ pub fn batch_stop(window: &Rc<Window>) {
     });
 }
 
-/// `COLIBRI_BENCH_BUSY`: hold the window's operation bar as a work does once the window has
+/// `VIOLETEAR_BENCH_BUSY`: hold the window's operation bar as a work does once the window has
 /// settled, and print what it shows: nothing for a work that ends within
 /// [`OPENING`](crate::loading::OPENING), then for a longer one nothing before it, a pulse after
 /// it, the fraction it fills to and nothing once it has ended, with a picture of the window at
@@ -984,11 +985,11 @@ async fn busy_steps(window: Rc<Window>, done: Rc<Cell<bool>>, shot: Option<PathB
     done.set(true);
 }
 
-/// `COLIBRI_BENCH_STOP`: once the window has settled, have the analysis pass say it has photos left
-/// and hold the operation bar with a work that can be stopped, and print what the status bar shows
-/// at its start within [`OPENING`](crate::loading::OPENING) of the pass and after it, before the
-/// work's bar comes up and after, whether pressing Stop stopped the work, and what shows once it
-/// is pressed and once the pass has ended, with a picture of the window at `shot` while Stop
+/// `VIOLETEAR_BENCH_STOP`: once the window has settled, have the analysis pass say it has photos
+/// left and hold the operation bar with a work that can be stopped, and print what the status bar
+/// shows at its start within [`OPENING`](crate::loading::OPENING) of the pass and after it, before
+/// the work's bar comes up and after, whether pressing Stop stopped the work, and what shows once
+/// it is pressed and once the pass has ended, with a picture of the window at `shot` while Stop
 /// shows. The status bar has to keep its height.
 pub fn stop(window: &Rc<Window>, shot: Option<PathBuf>) {
     let done: Rc<Cell<bool>> = Rc::default();

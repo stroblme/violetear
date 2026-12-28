@@ -1,10 +1,10 @@
-//! `COLIBRI_BENCH_REMOTE`, `COLIBRI_BENCH_DAV` and their `_LOADING`: a library elsewhere, opened
-//! with no network.
+//! `VIOLETEAR_BENCH_REMOTE`, `VIOLETEAR_BENCH_DAV` and their `_LOADING`: a library elsewhere,
+//! opened with no network.
 //!
-//! The ssh drill serves the library through the `colibri-cli serve` beside the app on a local
+//! The ssh drill serves the library through the `violetear-cli serve` beside the app on a local
 //! pipe (`RemoteLibrary::on_pipe`), since neither development machine logs into itself over ssh
 //! without a prompt, so only ssh itself is left out. The WebDAV drill serves it through
-//! colibri-dav's test server on a local port. Each shows the grid, opens the loupe and rates a
+//! violetear-dav's test server on a local port. Each shows the grid, opens the loupe and rates a
 //! photo, reads the sidecar the server wrote back, then saves the photo edited into a folder here
 //! with the rating in a sidecar beside it, as Save As does.
 
@@ -16,11 +16,6 @@ use crate::source::{Detached, Source};
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_api::{RemoteLibrary, ssh};
-use colibri_core::export::ExportOptions;
-use colibri_core::{Event, paths, sidecar};
-use colibri_dav::DavLibrary;
-use colibri_dav::test_server::Dav;
 use gtk::{gdk, glib};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
@@ -28,19 +23,24 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
+use violetear_api::{RemoteLibrary, ssh};
+use violetear_core::export::ExportOptions;
+use violetear_core::{Event, paths, sidecar};
+use violetear_dav::DavLibrary;
+use violetear_dav::test_server::Dav;
 
 thread_local! {
     /// The WebDAV drill's server, which lives as long as the app.
     static SERVER: RefCell<Option<Dav>> = const { RefCell::new(None) };
 }
 
-/// Open the library at `root` over a pipe to `colibri-cli serve` and drive it.
+/// Open the library at `root` over a pipe to `violetear-cli serve` and drive it.
 pub fn ssh(window: &Rc<Window>, root: PathBuf) {
     only_in_tmp("remote", &root);
     let start = Instant::now();
-    let server = (std::env::current_exe().ok()).map(|exe| exe.with_file_name("colibri-cli"));
+    let server = (std::env::current_exe().ok()).map(|exe| exe.with_file_name("violetear-cli"));
     let Some(server) = server.filter(|s| s.is_file()) else {
-        eprintln!("bench remote needs the colibri-cli beside the app, so run `make cli`");
+        eprintln!("bench remote needs the violetear-cli beside the app, so run `make cli`");
         std::process::exit(1);
     };
     let Ok(url) = ssh::parse(&format!("ssh://localhost{}", root.display())) else {
@@ -61,7 +61,7 @@ pub fn ssh(window: &Rc<Window>, root: PathBuf) {
     });
 }
 
-/// Open the library at `root` through colibri-dav's test server and drive it.
+/// Open the library at `root` through violetear-dav's test server and drive it.
 pub fn dav(window: &Rc<Window>, root: PathBuf) {
     only_in_tmp("dav", &root);
     let start = Instant::now();
@@ -83,10 +83,10 @@ pub fn dav(window: &Rc<Window>, root: PathBuf) {
 /// on an idle machine, so it still walks them once the window shows the first.
 const MORE: usize = 40_000;
 
-/// Open the library at `root` through colibri-dav's test server, each answer held back 100 ms, or
+/// Open the library at `root` through violetear-dav's test server, each answer held back 100 ms, or
 /// on a host with [`MORE`] photos in it, hard links of one, and print what the window shows while
 /// its photos are on their way and once they have landed, pictured into the folder
-/// `COLIBRI_BENCH_LOADING_SHOTS` names, if it names one.
+/// `VIOLETEAR_BENCH_LOADING_SHOTS` names, if it names one.
 pub fn loading(window: &Rc<Window>, root: PathBuf, dav: bool) {
     let drill = if dav { "dav-loading" } else { "remote-loading" };
     only_in_tmp(drill, &root);
@@ -102,7 +102,7 @@ pub fn loading(window: &Rc<Window>, root: PathBuf, dav: bool) {
             fail(drill, &format!("cannot fill {}: {e}", more.display()));
         }
     }
-    let shots = std::env::var_os("COLIBRI_BENCH_LOADING_SHOTS").map(PathBuf::from);
+    let shots = std::env::var_os("VIOLETEAR_BENCH_LOADING_SHOTS").map(PathBuf::from);
     let window = window.clone();
     glib::spawn_future_local(async move {
         let (source, events) = open(drill, &root, dav, Duration::from_millis(100)).await;
@@ -158,8 +158,8 @@ pub fn loading(window: &Rc<Window>, root: PathBuf, dav: bool) {
     });
 }
 
-/// The library at `root` for the drill `drill`, served over WebDAV by colibri-dav's test server,
-/// each answer held back `slow`, or by `colibri-cli serve` on a pipe.
+/// The library at `root` for the drill `drill`, served over WebDAV by violetear-dav's test server,
+/// each answer held back `slow`, or by `violetear-cli serve` on a pipe.
 async fn open(drill: &str, root: &Path, dav: bool, slow: Duration) -> (Source, Receiver<Event>) {
     if dav {
         let served = Dav::start(root, true);
@@ -171,9 +171,9 @@ async fn open(drill: &str, root: &Path, dav: bool, slow: Duration) -> (Source, R
         return (Source::Dav(Detached::new(library)), events);
     }
     let exe = std::env::current_exe().ok();
-    let server = exe.map(|exe| exe.with_file_name("colibri-cli"));
+    let server = exe.map(|exe| exe.with_file_name("violetear-cli"));
     let Some(server) = server.filter(|s| s.is_file()) else {
-        fail(drill, "it needs the colibri-cli beside the app");
+        fail(drill, "it needs the violetear-cli beside the app");
     };
     let Ok(url) = ssh::parse(&format!("ssh://localhost{}", root.display())) else {
         fail(drill, "the library has no address");
@@ -190,7 +190,7 @@ async fn open(drill: &str, root: &Path, dav: bool, slow: Duration) -> (Source, R
 /// The library a drill opened, or exit 1 with why it did not open.
 fn landed<T>(
     drill: &str,
-    opened: Option<colibri_api::Result<(T, Receiver<Event>)>>,
+    opened: Option<violetear_api::Result<(T, Receiver<Event>)>>,
 ) -> (T, Receiver<Event>) {
     match opened {
         Some(Ok(opened)) => opened,
@@ -223,7 +223,7 @@ fn drive(window: &Rc<Window>, name: &'static str, start: Instant, root: PathBuf)
             let offered = import.is_some_and(|a| a.is_enabled());
             println!("bench {name} offered import={offered}");
             // Left to the pointer, for a picture.
-            if std::env::var_os("COLIBRI_BENCH_HOLD").is_some() {
+            if std::env::var_os("VIOLETEAR_BENCH_HOLD").is_some() {
                 step = 2;
                 return false;
             }
@@ -247,7 +247,7 @@ fn drive(window: &Rc<Window>, name: &'static str, start: Instant, root: PathBuf)
             let (window, root, rated) = (window.clone(), root.clone(), Instant::now());
             glib::spawn_future_local(async move {
                 window.writes.run(|| ()).await;
-                let meta = colibri_core::sidecar::read(&root.join(&rel)).unwrap_or_default();
+                let meta = violetear_core::sidecar::read(&root.join(&rel)).unwrap_or_default();
                 println!(
                     "bench {name} rated {rel} rating={} {} ms",
                     meta.rating.unwrap_or(0),
@@ -281,7 +281,7 @@ async fn save_as(window: &Rc<Window>, name: &str, item: &Item, root: &Path) {
         eprintln!("bench {name} failed: Save As: {why}");
         std::process::exit(1);
     }
-    let rating = colibri_core::sidecar::read(&dest).map(|m| m.rating.unwrap_or(0));
+    let rating = violetear_core::sidecar::read(&dest).map(|m| m.rating.unwrap_or(0));
     if !dest.is_file() || !matches!(rating, Ok(3)) {
         eprintln!(
             "bench {name} failed: Save As left {rating:?} beside {}",
@@ -296,7 +296,7 @@ async fn save_as(window: &Rc<Window>, name: &str, item: &Item, root: &Path) {
     );
 }
 
-/// `COLIBRI_BENCH_CONNECTING`, with a folder and an `ssh` in `PATH` that never answers: picks a
+/// `VIOLETEAR_BENCH_CONNECTING`, with a folder and an `ssh` in `PATH` that never answers: picks a
 /// library on a host from Open Recent, picks it again from a second window and in the first,
 /// and prints `bench connecting windows=1 dialogs=1` where the one connection stayed alone, the
 /// second window gone as it holds nothing, then `bench connecting again=1` once the connection
@@ -378,19 +378,19 @@ enum Leg {
 }
 
 /// The drills of writes on a library elsewhere, each the variable naming the library, whether it
-/// is served over WebDAV (else through `colibri-cli serve` on a pipe), and the write.
+/// is served over WebDAV (else through `violetear-cli serve` on a pipe), and the write.
 const LEGS: [(&str, bool, Leg); 11] = [
-    ("COLIBRI_BENCH_REMOTE_DELETE", false, Leg::Delete),
-    ("COLIBRI_BENCH_DAV_DELETE", true, Leg::Delete),
-    ("COLIBRI_BENCH_REMOTE_RENAME", false, Leg::Rename),
-    ("COLIBRI_BENCH_DAV_RENAME", true, Leg::Rename),
-    ("COLIBRI_BENCH_REMOTE_GEOTAG", false, Leg::Geotag),
-    ("COLIBRI_BENCH_DAV_GEOTAG", true, Leg::Geotag),
-    ("COLIBRI_BENCH_REMOTE_DUPLICATES", false, Leg::Duplicates),
-    ("COLIBRI_BENCH_REMOTE_BATCH", false, Leg::Batch),
-    ("COLIBRI_BENCH_DAV_BATCH", true, Leg::Batch),
-    ("COLIBRI_BENCH_REMOTE_IMPORT", false, Leg::Import),
-    ("COLIBRI_BENCH_DAV_IMPORT", true, Leg::Import),
+    ("VIOLETEAR_BENCH_REMOTE_DELETE", false, Leg::Delete),
+    ("VIOLETEAR_BENCH_DAV_DELETE", true, Leg::Delete),
+    ("VIOLETEAR_BENCH_REMOTE_RENAME", false, Leg::Rename),
+    ("VIOLETEAR_BENCH_DAV_RENAME", true, Leg::Rename),
+    ("VIOLETEAR_BENCH_REMOTE_GEOTAG", false, Leg::Geotag),
+    ("VIOLETEAR_BENCH_DAV_GEOTAG", true, Leg::Geotag),
+    ("VIOLETEAR_BENCH_REMOTE_DUPLICATES", false, Leg::Duplicates),
+    ("VIOLETEAR_BENCH_REMOTE_BATCH", false, Leg::Batch),
+    ("VIOLETEAR_BENCH_DAV_BATCH", true, Leg::Batch),
+    ("VIOLETEAR_BENCH_REMOTE_IMPORT", false, Leg::Import),
+    ("VIOLETEAR_BENCH_DAV_IMPORT", true, Leg::Import),
 ];
 
 /// The RAW+JPEG pair the delete legs delete as a closed stack.
@@ -403,7 +403,7 @@ pub fn legs(window: &Rc<Window>) {
         let Some(root) = std::env::var_os(var).map(PathBuf::from) else {
             continue;
         };
-        let drill = (var.trim_start_matches("COLIBRI_BENCH_"))
+        let drill = (var.trim_start_matches("VIOLETEAR_BENCH_"))
             .to_lowercase()
             .replace('_', "-");
         only_in_tmp(&drill, &root);
@@ -434,7 +434,7 @@ pub fn legs(window: &Rc<Window>) {
 /// Delete the closed stack of [`PAIR`] by Move to Trash…, answering its one question as a click
 /// would, since an `AdwAlertDialog` takes none under Xvfb, and print it as `bench <drill> asked
 /// "<heading>" "<body>"`, which over WebDAV is the test server's Nextcloud trash and else Delete
-/// Permanently?, pictured into `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file. It
+/// Permanently?, pictured into `VIOLETEAR_BENCH_ELSEWHERE_SHOT` where it names a file. It
 /// prints `bench <drill> deleted photos=<n> files=<m> next=<rel>` once the stack's photos and
 /// sidecars are gone from the library and the grid selects the photo after it. On a host, whose
 /// news come at once, it then opens that photo in the loupe and removes it as another tool there
@@ -518,10 +518,10 @@ async fn delete(window: &Rc<Window>, drill: &str, root: &Path, dav: bool) {
     println!("bench {drill} removed loupe={}", after.rel());
 }
 
-/// Picture the window with the dialog open on it into `COLIBRI_BENCH_ELSEWHERE_SHOT`, where it
+/// Picture the window with the dialog open on it into `VIOLETEAR_BENCH_ELSEWHERE_SHOT`, where it
 /// names a file, once the dialog has come up.
 async fn shot_elsewhere(window: &Rc<Window>) {
-    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_ELSEWHERE_SHOT") {
+    if let Some(shot) = std::env::var_os("VIOLETEAR_BENCH_ELSEWHERE_SHOT") {
         glib::timeout_future(Duration::from_millis(500)).await;
         super::tree::next_frame(window).await;
         super::shot(&window.window, Path::new(&shot));
@@ -537,7 +537,7 @@ const RENAMED: (&str, &str) = (
 /// Rename the first photo of [`RENAMED`] by `{name}-r` through the Rename dialog, planned and run
 /// on the host or the server, and print `bench <drill> renamed <rel>` once the library there holds
 /// it under the new name and the grid's item has taken it, the dialog with its plan pictured into
-/// `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file. Then walk the window's history back and
+/// `VIOLETEAR_BENCH_ELSEWHERE_SHOT` where it names a file. Then walk the window's history back and
 /// print `bench <drill> undone <rel>` once the library holds it under its name again.
 async fn rename(window: &Rc<Window>, drill: &str, root: &Path) {
     let win = window.window.downgrade();
@@ -666,7 +666,7 @@ async fn duplicates(window: &Rc<Window>, drill: &str, root: &Path) {
 /// batch dialog, the third removed on the host or the server once the dialog is up, and print
 /// `bench <drill> saved=2 failed=1 ratings=<r>,<r>` once the two are there with their ratings
 /// beside them and the third alone failed, the dialog pictured into
-/// `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file.
+/// `VIOLETEAR_BENCH_ELSEWHERE_SHOT` where it names a file.
 async fn batch(window: &Rc<Window>, drill: &str, root: &Path) {
     let win = window.window.downgrade();
     let Some(grid) = window.grid() else {
@@ -727,10 +727,10 @@ async fn batch(window: &Rc<Window>, drill: &str, root: &Path) {
     shot_after(window).await;
 }
 
-/// Picture the window as a leg left it into `COLIBRI_BENCH_ELSEWHERE_AFTER`, where it names a
+/// Picture the window as a leg left it into `VIOLETEAR_BENCH_ELSEWHERE_AFTER`, where it names a
 /// file.
 async fn shot_after(window: &Rc<Window>) {
-    if let Some(shot) = std::env::var_os("COLIBRI_BENCH_ELSEWHERE_AFTER") {
+    if let Some(shot) = std::env::var_os("VIOLETEAR_BENCH_ELSEWHERE_AFTER") {
         glib::timeout_future(Duration::from_millis(800)).await;
         super::tree::next_frame(window).await;
         super::shot(&window.window, Path::new(&shot));
@@ -739,12 +739,12 @@ async fn shot_after(window: &Rc<Window>) {
 
 /// Import a card beside the library, the photos of the Alps folder with their sidecars, through the
 /// Import dialog into a new folder there, the dialog with its plan pictured into
-/// `COLIBRI_BENCH_ELSEWHERE_SHOT` where it names a file, and print `bench <drill> copied=<n>
+/// `VIOLETEAR_BENCH_ELSEWHERE_SHOT` where it names a file, and print `bench <drill> copied=<n>
 /// again=0 skipped=<n>` once each file lies there byte for byte, the grid lists the photos and a
 /// second import skips them all, the card as it was. Over WebDAV it then imports the card into
 /// another folder with the link broken off on the way, pictured into
-/// `COLIBRI_BENCH_ELSEWHERE_AFTER`, and once more with the link back, and prints `bench dav-import
-/// cut arrived=<n> then=<m>` once every photo lies there once under its own name.
+/// `VIOLETEAR_BENCH_ELSEWHERE_AFTER`, and once more with the link back, and prints `bench
+/// dav-import cut arrived=<n> then=<m>` once every photo lies there once under its own name.
 async fn import(window: &Rc<Window>, drill: &str, root: &Path, dav: bool) {
     let card = root.with_file_name("card");
     if let Err(e) = copy_files(&root.join("2025/2025-08 Alps"), &card) {
@@ -765,7 +765,8 @@ async fn import(window: &Rc<Window>, drill: &str, root: &Path, dav: bool) {
     }
     let win = window.window.downgrade();
     let why = "the grid never listed the photos imported";
-    let photos = || (on_card.keys()).filter(|name| colibri_core::Kind::of(name.as_ref()).is_some());
+    let photos =
+        || (on_card.keys()).filter(|name| violetear_core::Kind::of(name.as_ref()).is_some());
     soon(&win, 40, drill, why, || {
         let heard = photos().all(|name| super::dialogs::heard_of(&format!("New/{name}")));
         let grid = window.grid()?;

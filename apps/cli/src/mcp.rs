@@ -14,9 +14,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use anyhow::Context;
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
-use colibri_core::develop::{Params, looks};
-use colibri_core::export::{self, ExportOptions, NameFields};
-use colibri_core::{Error, Kind, Library, Photo, Query, print, sidecar, thumb};
 use rmcp::handler::server::router::tool::ToolRouter;
 use rmcp::handler::server::wrapper::Parameters;
 use rmcp::model::{CallToolResult, ContentBlock, Implementation, ServerCapabilities, ServerConfig};
@@ -24,6 +21,9 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use violetear_core::develop::{Params, looks};
+use violetear_core::export::{self, ExportOptions, NameFields};
+use violetear_core::{Error, Kind, Library, Photo, Query, print, sidecar, thumb};
 
 use crate::edit::{self, FormatArg};
 use crate::{Change, Row};
@@ -40,7 +40,7 @@ const MOST_EDGE: u32 = 2048;
 const NAMED: usize = 200;
 
 /// What the agent is told of the server before its first call.
-const INSTRUCTIONS: &str = "One photo library of the colibri photo manager: folders of photos, RAWs \
+const INSTRUCTIONS: &str = "One photo library of the violetear photo manager: folders of photos, RAWs \
     and videos, with ratings, flags, labels, tags and captions. A photo is named by its path from \
     the library root, as search_photos lists it. Start with library_overview or search_photos, and \
     look at a photo with view_photo before judging it. Try adjustments in view_photo before \
@@ -449,8 +449,8 @@ impl Server {
 
     /// Look at a photo, as a JPEG of about 1024 pixels, or with `adjustments` as an edit would come
     /// out, to judge it before edit_photos saves it. Without `adjustments` a RAW shows the picture
-    /// the camera made of it, and with them, even an empty `{}`, colibri's own development, which an
-    /// edit starts from. A video has no picture.
+    /// the camera made of it, and with them, even an empty `{}`, violetear's own development, which
+    /// an edit starts from. A video has no picture.
     #[tool(annotations(read_only_hint = true, open_world_hint = false))]
     async fn view_photo(
         &self,
@@ -626,7 +626,7 @@ impl Server {
 impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
-            .with_server_info(Implementation::new("colibri", env!("CARGO_PKG_VERSION")))
+            .with_server_info(Implementation::new("violetear", env!("CARGO_PKG_VERSION")))
             .with_instructions(INSTRUCTIONS)
     }
 }

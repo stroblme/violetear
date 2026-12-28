@@ -12,11 +12,11 @@ use crate::suggest::Suggested;
 use crate::views::Front;
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::{Flag, Label, Meta, Photo};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
 use std::rc::{Rc, Weak};
+use violetear_core::{Flag, Label, Meta, Photo};
 
 /// The stars toggles' names, labels and tooltips, `0` showing the empty star.
 const STARS: [(&str, &str, &str); 6] = [
@@ -127,7 +127,7 @@ impl Info {
             let dot = gtk::Box::builder()
                 .halign(gtk::Align::Center)
                 .valign(gtk::Align::Center)
-                .css_classes(["colibri-dot", label_class(*l)])
+                .css_classes(["violetear-dot", label_class(*l)])
                 .build();
             let name = l.name();
             adw::Toggle::builder()
@@ -566,11 +566,11 @@ impl Info {
 }
 
 /// A group of homogeneous flat toggles filling the pane's width, with the narrow padding of
-/// `.colibri-compact` (`window.rs`), so six fit a sidebar dragged to its narrowest.
+/// `.violetear-compact` (`window.rs`), so six fit a sidebar dragged to its narrowest.
 fn toggles(toggles: impl Iterator<Item = adw::Toggle>) -> adw::ToggleGroup {
     let group = adw::ToggleGroup::builder().homogeneous(true).build();
     group.add_css_class("flat");
-    group.add_css_class("colibri-compact");
+    group.add_css_class("violetear-compact");
     for toggle in toggles {
         group.add(toggle);
     }

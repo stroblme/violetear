@@ -5,9 +5,9 @@ use super::{Pane, plain_row, slider_column};
 use crate::edit::sliders::{GEOMETRY, RETOUCH, Unit};
 use crate::loupe::Tool;
 use adw::prelude::*;
-use colibri_core::develop::Geometry;
-use colibri_core::develop::crop::ASPECTS;
 use std::rc::Rc;
+use violetear_core::develop::Geometry;
+use violetear_core::develop::crop::ASPECTS;
 
 /// A quarter turn or a mirror of the geometry.
 type Turn = fn(&Geometry) -> Geometry;

@@ -1,4 +1,4 @@
-//! The delete drill, `COLIBRI_BENCH_DELETE`, which deletes a closed stack in the grid and then a
+//! The delete drill, `VIOLETEAR_BENCH_DELETE`, which deletes a closed stack in the grid and then a
 //! photo in the loupe by Delete through `build-aux/xtest.py`, answering each question as a click
 //! would, since an `AdwAlertDialog` takes none under Xvfb.
 
@@ -9,11 +9,11 @@ use crate::item::Item;
 use crate::views::Front;
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::sidecar;
 use gtk::glib;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
+use violetear_core::sidecar;
 
 /// The RAW+JPEG pair deleted as a closed stack, its RAW given a Lightroom sidecar first.
 const TOP: &str = "2025/2025-08 Alps/IMG_0102.JPG";
@@ -25,7 +25,7 @@ const OTHER: &str = "2026/2026-05 Coast";
 
 const XMP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about=""/></rdf:RDF></x:xmpmeta>"#;
 
-/// `COLIBRI_BENCH_DELETE`: selects the closed stack of [`TOP`] alone, presses Delete, answers
+/// `VIOLETEAR_BENCH_DELETE`: selects the closed stack of [`TOP`] alone, presses Delete, answers
 /// Move to Trash and, where GIO refuses the scratch directory's trash, Delete Permanently, each
 /// question printed as `bench delete asked "<heading>" "<body>"`. It prints `bench delete stack
 /// photos=<n> files=<m> next=<rel> via=<trash|delete>` once the stack's photos and sidecars are

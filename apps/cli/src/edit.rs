@@ -9,14 +9,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use anyhow::{Context, Result, anyhow, bail};
 use clap::ValueEnum;
 use clap::builder::PossibleValuesParser;
-use colibri_core::Kind;
-use colibri_core::config::{Config, ConfigFile, missing};
-use colibri_core::develop::{Params, looks};
-use colibri_core::export::{self, ExportOptions, Format, NameFields};
 #[cfg(feature = "mcp")]
 use rmcp::schemars;
 use serde::Serialize;
 use toml::Value;
+use violetear_core::Kind;
+use violetear_core::config::{Config, ConfigFile, missing};
+use violetear_core::develop::{Params, looks};
+use violetear_core::export::{self, ExportOptions, Format, NameFields};
 
 #[derive(clap::Args)]
 pub struct Args {
@@ -37,11 +37,11 @@ pub struct Args {
     /// Confirm --overwrite.
     #[arg(long, requires = "overwrite")]
     pub yes: bool,
-    /// A preset from the config, as `colibri-cli presets` lists them, applied first. A key of it
-    /// that no adjustment has, as a newer colibri may write, is passed over with a warning.
+    /// A preset from the config, as `violetear-cli presets` lists them, applied first. A key of it
+    /// that no adjustment has, as a newer violetear may write, is passed over with a warning.
     #[arg(long, value_name = "NAME")]
     pub preset: Option<String>,
-    /// Adjustments as TOML in the form `colibri-cli params` prints, laid over the preset, so a
+    /// Adjustments as TOML in the form `violetear-cli params` prints, laid over the preset, so a
     /// key the file leaves out keeps the preset's value or else its default. A misspelt key is
     /// refused.
     #[arg(long, value_name = "FILE")]
@@ -50,7 +50,7 @@ pub struct Args {
     #[arg(long, ignore_case = true,
           value_parser = PossibleValuesParser::new(looks().iter().map(|look| look.name)))]
     pub look: Option<String>,
-    /// Set one adjustment last, by its dotted path in `colibri-cli params`, as in `exposure=0.5`,
+    /// Set one adjustment last, by its dotted path in `violetear-cli params`, as in `exposure=0.5`,
     /// `tone.contrast=0.2` or `color.mixer.0.hue=0.1`, within its slider's range, from -1 to 1
     /// for most and from -5 to 5 EV for exposure. An unset crop is set whole, as in
     /// `geometry.crop={x=0.1, y=0, width=0.8, height=1}`, and `geometry.crop=none` unsets it.
@@ -107,7 +107,7 @@ struct Saved {
 pub fn save(
     args: &Args,
     stop: impl Fn() -> bool + Sync,
-) -> Result<Vec<colibri_core::Result<PathBuf>>> {
+) -> Result<Vec<violetear_core::Result<PathBuf>>> {
     // A RAW's start at its baseline, as in the Edit pane.
     let (rendered, raw) = (params(args, Kind::Image)?, params(args, Kind::Raw)?);
     let params = |file: &Path| match Kind::of(file) {
@@ -137,8 +137,8 @@ pub fn save(
             .map(|file| {
                 let format = Format::of(file, args.quality).ok_or_else(|| {
                     let ext = (file.extension().and_then(|e| e.to_str())).unwrap_or("");
-                    colibri_core::Error::Encode(format!(
-                        "colibri saves JPEG, PNG and TIFF, not .{}",
+                    violetear_core::Error::Encode(format!(
+                        "violetear saves JPEG, PNG and TIFF, not .{}",
                         ext.to_ascii_lowercase()
                     ))
                 })?;
@@ -162,7 +162,7 @@ pub fn run(args: &Args, json: bool) -> Result<ExitCode> {
                 saved: path,
             }),
             Err(e) => {
-                eprintln!("colibri-cli: cannot save {}: {e}", source.display());
+                eprintln!("violetear-cli: cannot save {}: {e}", source.display());
                 failed = true;
             }
         }
@@ -187,7 +187,7 @@ fn refuse_clashes(files: &[PathBuf], out: &Path, opts: &ExportOptions) -> Result
     for (i, (file, dest)) in files.iter().zip(&dests).enumerate() {
         let dest = match dest {
             Ok(dest) => dest,
-            Err(colibri_core::Error::Itself(_)) => bail!(
+            Err(violetear_core::Error::Itself(_)) => bail!(
                 "cannot save {} over itself, which --overwrite --yes does",
                 file.display()
             ),
@@ -266,7 +266,7 @@ pub fn config(what: &str) -> Result<(Config, String)> {
 /// The presets in the config.
 pub fn presets() -> Result<BTreeMap<String, Params>> {
     let (config, text) = config("the presets")?;
-    // A key no adjustment has, as a newer colibri may write, is passed over as the app passes it
+    // A key no adjustment has, as a newer violetear may write, is passed over as the app passes it
     // over, and said so.
     let raw: toml::Table = toml::from_str(&text)?;
     for (name, preset) in &config.presets {
@@ -275,7 +275,7 @@ pub fn presets() -> Result<BTreeMap<String, Params>> {
                 let file = ConfigFile::default();
                 let path = file.path().display();
                 eprintln!(
-                    "colibri-cli: {path}: the preset {name}'s unknown key {key} is passed over"
+                    "violetear-cli: {path}: the preset {name}'s unknown key {key} is passed over"
                 );
             }
         }

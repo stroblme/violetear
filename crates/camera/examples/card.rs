@@ -6,7 +6,7 @@
 //! refused or unanswered ends the trial with what to do. A round takes about a minute at most
 //! besides the file it fetches.
 //!
-//! `cargo run --release -p colibri-camera --example card -- <camera address> <user> <folder>
+//! `cargo run --release -p violetear-camera --example card -- <camera address> <user> <folder>
 //! [--plain] [--round 2] [-- <ssh options>…]`, connected as the `wifi` example connects, `--russh`
 //! and `--direct <host:port>` in place of the address and user included. The file fetched goes into the folder,
 //! never over one that is there. `--plain` connects without writing property 0xD25A, the thing to
@@ -20,8 +20,6 @@
 //! paste.
 
 use chrono::DateTime;
-use colibri_camera::card::{self, File, Page, Preview, Shot, Size, Slot, Start};
-use colibri_camera::{Camera, Error, Value};
 use connect::{Failure, Way};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -30,6 +28,8 @@ use std::ops::ControlFlow;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
+use violetear_camera::card::{self, File, Page, Preview, Shot, Size, Slot, Start};
+use violetear_camera::{Camera, Error, Value};
 
 mod connect;
 
@@ -116,7 +116,7 @@ fn run() -> Result<bool, Failure> {
         if trial.plain {
             "with --plain"
         } else {
-            "as colibri does"
+            "as violetear does"
         }
     );
     for line in &trial.told {
@@ -161,7 +161,7 @@ impl Trial {
             Error::Refused { .. } | Error::NotNow(_) | Error::NoCard(_)
         );
         if refused && !self.plain && ["1", "2"].contains(&step) {
-            why += "\nIf it is refused again, run it with --plain, which connects without colibri's write of 0xD25A, the one thing colibri does that nobody else tried with the card.";
+            why += "\nIf it is refused again, run it with --plain, which connects without violetear's write of 0xD25A, the one thing violetear does that nobody else tried with the card.";
         }
         Stop {
             why,
@@ -204,7 +204,7 @@ impl Trial {
         self.ask(
             step,
             "connect and read the camera's properties (0x9209)",
-            "every session of colibri starts this way",
+            "every session of violetear starts this way",
         );
         let link = self.way.go();
         let link = link.map_err(|e| Stop::new(format!("stopped at step {step}: {e}")))?;

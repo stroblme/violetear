@@ -9,13 +9,13 @@
 
 use super::Loupe;
 use super::stage::stroke;
-use colibri_core::Kind;
-use colibri_core::develop::{Lens, Params};
 use gtk::prelude::*;
 use gtk::{cairo, graphene};
 use std::cell::Cell;
 use std::f64::consts::PI;
 use std::rc::Rc;
+use violetear_core::Kind;
+use violetear_core::develop::{Lens, Params};
 
 /// How near the divider a press takes it, in pixels either side.
 const GRIP: f64 = 16.0;
@@ -42,7 +42,7 @@ impl Split {
                 .margin_bottom(12)
                 .visible(false)
                 .can_target(false)
-                .css_classes(["osd", "colibri-badge", "heading"])
+                .css_classes(["osd", "violetear-badge", "heading"])
                 .build()
         };
         Split {
@@ -251,10 +251,10 @@ impl Loupe {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use colibri_core::develop::{Lens, LensInfo, Params, Rgba32F};
     use gtk::gdk;
     use gtk::prelude::*;
     use std::sync::Arc;
+    use violetear_core::develop::{Lens, LensInfo, Params, Rgba32F};
 
     /// A photo of diagonal stripes with the RF 24-105 at 24 mm, an edit that corrects no more than
     /// its distortion, and one that changes the light and the colours too. The original beside

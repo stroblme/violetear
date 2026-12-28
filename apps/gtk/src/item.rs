@@ -1,11 +1,11 @@
 //! One photo as the views share it: the grid's cells, the loupe and the Info pane all show the same
 //! [`Item`], so a change made through one shows in the others at once.
 
-use colibri_core::{Meta, Photo};
 use gtk::subclass::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Ref, RefCell};
 use std::rc::{Rc, Weak};
+use violetear_core::{Meta, Photo};
 
 /// What hears of each photo's change for as long as it is held ([`follow_all`]).
 pub type Follower = Rc<Follow>;
@@ -28,7 +28,7 @@ pub fn follow_all(follow: impl Fn(&Item) + 'static) -> Follower {
     follow
 }
 
-/// How many followers are held, for `COLIBRI_BENCH_LOUPES`.
+/// How many followers are held, for `VIOLETEAR_BENCH_LOUPES`.
 #[cfg(feature = "bench")]
 pub fn followers() -> usize {
     FOLLOWERS.with_borrow(|f| f.iter().filter(|f| f.strong_count() > 0).count())
@@ -78,7 +78,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for Item {
-        const NAME: &'static str = "ColibriItem";
+        const NAME: &'static str = "VioletearItem";
         type Type = super::Item;
     }
 
@@ -177,7 +177,7 @@ impl Item {
     /// for the next one.
     pub fn ask_at(&self, edge: u32) -> bool {
         let imp = self.imp();
-        let size = colibri_core::thumb::size_for;
+        let size = violetear_core::thumb::size_for;
         let held = imp.asked.replace(true) && size(imp.edge.get()) >= size(edge);
         if !held {
             imp.edge.set(edge);
@@ -222,7 +222,7 @@ mod tests {
     fn a_follower_hears_of_each_change_for_as_long_as_it_is_held() {
         let item = Item::new(Photo {
             rel: "a.jpg".to_string(),
-            kind: colibri_core::Kind::Image,
+            kind: violetear_core::Kind::Image,
             size: 1,
             mtime_ns: 1,
             exif: Default::default(),

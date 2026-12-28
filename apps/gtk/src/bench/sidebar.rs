@@ -7,13 +7,13 @@ use super::loupe::xtest;
 use super::{WALKED, fail, shot};
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::config::Theme;
-use colibri_core::develop;
 use gtk::glib;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Duration;
+use violetear_core::config::Theme;
+use violetear_core::develop;
 
 /// The photo the panes show, the generated one at a camera's size.
 const LARGE: &str = "DSCF0401.JPG";
@@ -32,7 +32,7 @@ const VIEWS: [(bool, bool, &str); 8] = [
     (true, true, "info"),
 ];
 
-/// `COLIBRI_BENCH_SIDEBAR`: lays Black & White by its toggle and Warm's values through their
+/// `VIOLETEAR_BENCH_SIDEBAR`: lays Black & White by its toggle and Warm's values through their
 /// sliders with every Edit section open, then prints `bench sidebar looks on=<names>`, `bench
 /// sidebar min=<w> <pane>=<w> …`, `bench sidebar autos=<w>x<h>,<w>x<h> look-height=<h>` at the
 /// narrowest, `bench sidebar narrowest cut=<labels>` and `bench sidebar width=<w> narrowest=<n>

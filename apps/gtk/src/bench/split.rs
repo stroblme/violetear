@@ -1,4 +1,4 @@
-//! The split view drill, `COLIBRI_BENCH_SPLIT`, which turns the split view on by `Y`, drags its
+//! The split view drill, `VIOLETEAR_BENCH_SPLIT`, which turns the split view on by `Y`, drags its
 //! divider and taps and holds `\` through `build-aux/xtest.py`, as real keys and a real drag.
 
 use super::edit::open_large;
@@ -15,7 +15,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::Duration;
 
-/// `COLIBRI_BENCH_SPLIT`: opens the large photo with the Edit pane in front, scrolls over its
+/// `VIOLETEAR_BENCH_SPLIT`: opens the large photo with the Edit pane in front, scrolls over its
 /// controls (`sidebar::scroll`) and presses `Y`, then prints `bench split unedited toggle=hidden
 /// y=off edited=true` once raising its exposure a stop has shown the header's Before and After,
 /// with a picture of the header without it at `<shot>.unedited.png` and with it at

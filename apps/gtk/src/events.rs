@@ -2,10 +2,10 @@
 
 use crate::toasts::Toast;
 use crate::window::Window;
-use colibri_core::Event;
 use gtk::glib;
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
+use violetear_core::Event;
 
 /// Bring the events of the window's `nth` library into the main loop, through a channel it
 /// awaits, as accent's `start_events` does. A thread waits on the worker's receiver and passes
@@ -15,7 +15,7 @@ pub fn start(window: &Rc<Window>, events: Receiver<Event>, nth: u64) {
     let window = Rc::downgrade(window);
     let (tx, mut rx) = futures_channel::mpsc::unbounded();
     let spawned = std::thread::Builder::new()
-        .name("colibri-events".to_string())
+        .name("violetear-events".to_string())
         .spawn(move || {
             for event in events {
                 if tx.unbounded_send(event).is_err() {

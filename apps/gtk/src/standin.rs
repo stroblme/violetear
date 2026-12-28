@@ -10,11 +10,11 @@ use crate::decodes::{self, Dropped, srgb_texture};
 use crate::item::Item;
 use crate::source::Source;
 use crate::work::off_thread;
-use colibri_core::{Kind, decode, thumb};
 use gtk::prelude::*;
 use gtk::{gdk, graphene};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use violetear_core::{Kind, decode, thumb};
 
 /// A stand-in as the view draws it.
 pub struct StandIn {
@@ -26,7 +26,7 @@ pub struct StandIn {
     pub full: (i32, i32),
     /// Whether it is a thumbnail, which is drawn blurred.
     pub blurred: bool,
-    /// The picture as it was given, which `COLIBRI_BENCH_LOADING` knows it by.
+    /// The picture as it was given, which `VIOLETEAR_BENCH_LOADING` knows it by.
     #[cfg(feature = "bench")]
     pub texture: gdk::Texture,
 }

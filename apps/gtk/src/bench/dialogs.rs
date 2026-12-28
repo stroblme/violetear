@@ -1,13 +1,13 @@
-//! The Import and Rename dialogs' drills, `COLIBRI_BENCH_IMPORT`, `COLIBRI_BENCH_IMPORT_CLOSE`,
-//! `COLIBRI_BENCH_IMPORT_STOP`, `COLIBRI_BENCH_OPEN_IMPORT` and `COLIBRI_BENCH_RENAME`, which drive
-//! each dialog through its own code and poll for what its work and the watcher make of the library.
+//! The Import and Rename dialogs' drills, `VIOLETEAR_BENCH_IMPORT`, `VIOLETEAR_BENCH_IMPORT_CLOSE`,
+//! `VIOLETEAR_BENCH_IMPORT_STOP`, `VIOLETEAR_BENCH_OPEN_IMPORT` and `VIOLETEAR_BENCH_RENAME`, which
+//! drive each dialog through its own code and poll for what its work and the watcher make of the
+//! library.
 
 use super::{WALKED, fail, only_in_tmp, quit};
 use crate::item::Item;
 use crate::views::Front;
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::{Event, Kind, import, rename};
 use gtk::glib;
 use std::cell::{Cell, RefCell};
 use std::collections::HashSet;
@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use violetear_core::{Event, Kind, import, rename};
 
 thread_local! {
     /// The photos the library has reported changed, by path.
@@ -205,7 +206,12 @@ fn temps(dir: &Path) -> usize {
     (std::fs::read_dir(dir).into_iter().flatten().flatten())
         .map(|entry| match entry.file_type() {
             Ok(kind) if kind.is_dir() => temps(&entry.path()),
-            _ => usize::from(entry.file_name().to_string_lossy().starts_with(".colibri-")),
+            _ => usize::from(
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with(".violetear-"),
+            ),
         })
         .sum()
 }
@@ -371,7 +377,7 @@ pub fn rename(window: &Rc<Window>) {
             4 => {
                 if selected == before && grid.renaming() == 0 && heard(&before) && rated.get() {
                     let rating = |rel: &String| {
-                        let read = colibri_core::sidecar::read(&root.join(rel));
+                        let read = violetear_core::sidecar::read(&root.join(rel));
                         read.unwrap_or_default().rating
                     };
                     let rated = before.iter().all(|rel| rating(rel) == Some(4));
@@ -525,22 +531,22 @@ pub fn rename(window: &Rc<Window>) {
                 // As a run killed after parking the photo leaves it, its journal naming a pid
                 // above the kernel's largest, which no process has.
                 let from = root.join(&old);
-                let parked = from.with_file_name(".colibri-rename-4194304-0-0");
+                let parked = from.with_file_name(".violetear-rename-4194304-0-0");
                 let etag = (std::fs::rename(&from, &parked).ok())
-                    .and_then(|()| colibri_core::fs::Etag::of(&parked).ok());
+                    .and_then(|()| violetear_core::fs::Etag::of(&parked).ok());
                 let Some(etag) = etag else {
                     eprintln!("bench rename: cannot park {old}");
                     std::process::exit(1);
                 };
                 let (m, s, i) = (etag.mtime_ns, etag.size, etag.ino);
                 let journal = format!("4194304\00\0{m}\0{s}\0{i}\0{old}\0{old}-x");
-                let _ = std::fs::write(root.join(".colibri-rename-4194304-0.journal"), journal);
+                let _ = std::fs::write(root.join(".violetear-rename-4194304-0.journal"), journal);
                 earlier = Some(grid.view.downgrade());
                 window.open(&root);
                 step = 22;
             }
             _ => {
-                let journal = root.join(".colibri-rename-4194304-0.journal");
+                let journal = root.join(".violetear-rename-4194304-0.journal");
                 if let Some(n) = PUT_BACK.get().filter(|_| !journal.exists()) {
                     let home = root.join(&old).exists();
                     let freed = earlier.as_ref().is_none_or(|v| v.upgrade().is_none());
@@ -556,7 +562,7 @@ pub fn rename(window: &Rc<Window>) {
 /// The hidden names a rename of `rels` would park them under.
 fn parked(rels: &[String]) -> Vec<String> {
     let hidden = |(i, rel): (usize, &String)| {
-        let name = format!(".colibri-rename-held-{i}");
+        let name = format!(".violetear-rename-held-{i}");
         Path::new(rel).with_file_name(name).display().to_string()
     };
     rels.iter().enumerate().map(hidden).collect()

@@ -150,7 +150,8 @@ const LABELS: [(Label, &str, i64, i64); 5] = [
     (Label::Blue, "Blue", 5, 3),
     (Label::Purple, "Purple", 6, 4),
 ];
-/// digiKam's `ColorLabel` for the colours colibri has no label for, orange, gray, black and white.
+/// digiKam's `ColorLabel` for the colours violetear has no label for, orange, gray, black and
+/// white.
 const OTHER_LABELS: [i64; 4] = [2, 7, 8, 9];
 /// `MicrosoftPhoto:Rating` for 0 to 5 stars, as digiKam writes it.
 const MICROSOFT_STARS: [&str; 6] = ["0", "1", "25", "50", "75", "99"];
@@ -314,7 +315,7 @@ pub fn read_from<S: Store>(photo: &Path, store: &S) -> Result<Meta> {
 /// everything Lightroom wrote, and a new Lightroom sidecar names the RAW's extension. Each file is
 /// left alone where it already reads as `meta`, and refused as [`Error::ChangedOnDisk`] where
 /// another tool wrote it since it was read here. Both edits are made before either file is
-/// written, and Lightroom's failing after colibri's own landed leaves that one written and says
+/// written, and Lightroom's failing after violetear's own landed leaves that one written and says
 /// which file failed.
 pub fn write(photo: &Path, meta: &Meta) -> Result<()> {
     write_to(photo, meta, &Disk)
@@ -530,7 +531,7 @@ fn edit(path: &Path, bytes: &[u8], meta: &Meta) -> Result<Option<String>> {
         xmp.set(TAGS_LIST, array("Seq", tags.clone()), false);
         xmp.set(LAST_KEYWORD, array("Bag", tags), false);
         xmp.set(CATALOG_SETS, array("Bag", bars), false);
-        // What else ACDSee's say stays, as nothing else of colibri reads them.
+        // What else ACDSee's say stays, as nothing else of violetear reads them.
         if let Some(mut categories) = xmp.find(CATEGORIES).and_then(|f| categories(&first(f))) {
             categories.retain(|tag| new.tags.contains(tag) || !old.tags.contains(tag));
             categories.extend(new.tags.iter().cloned());
@@ -586,7 +587,7 @@ fn edit(path: &Path, bytes: &[u8], meta: &Meta) -> Result<Option<String>> {
     Ok(Some(out))
 }
 
-/// colibri's fields as `xmp` holds them, each from the first property that sets it.
+/// violetear's fields as `xmp` holds them, each from the first property that sets it.
 fn fields(xmp: &Xmp) -> Meta {
     let text = |p| xmp.find(p).map(first);
     let int = |p| -> Option<i64> {
@@ -615,7 +616,7 @@ fn fields(xmp: &Xmp) -> Meta {
             _ => Flag::None,
         }
     };
-    // A label colibri has no name for, digiKam's `Orange` or a localised Lightroom one, reads as
+    // A label violetear has no name for, digiKam's `Orange` or a localised Lightroom one, reads as
     // none, and never as the one an alias still holds from before it.
     let digikam = int(COLOR_LABEL);
     let label = match text(LABEL) {
@@ -1229,7 +1230,7 @@ mod tests {
     }
 
     #[test]
-    fn a_label_change_updates_digikams_alias_and_keeps_a_name_colibri_does_not_know() {
+    fn a_label_change_updates_digikams_alias_and_keeps_a_name_violetear_does_not_know() {
         let (_dir, photo) = photo_with("digikam-labels.xmp");
         let mut meta = read(&photo).unwrap();
         meta.label = Some(Label::Blue);
@@ -1287,8 +1288,8 @@ mod tests {
         }
     }
 
-    /// A label colibri has no name for is shown as none, whatever an alias holds from before it, as
-    /// an older digiKam leaves `xmp:Label` and darktable's list knows none of digiKam's.
+    /// A label violetear has no name for is shown as none, whatever an alias holds from before it,
+    /// as an older digiKam leaves `xmp:Label` and darktable's list knows none of digiKam's.
     #[test]
     fn a_label_of_no_name_here_never_reads_as_another_and_stays() {
         for (named, number) in [("Red", "2"), ("Orange", "1"), ("Rot", "5")] {
@@ -1475,7 +1476,7 @@ mod tests {
         assert_eq!(read(&raw).unwrap(), meta, "Lightroom's reads the same");
     }
 
-    /// A new sidecar never lands on one another tool made after colibri found none.
+    /// A new sidecar never lands on one another tool made after violetear found none.
     #[test]
     fn a_new_sidecar_refuses_one_made_meanwhile() {
         let dir = tempfile::tempdir().unwrap();

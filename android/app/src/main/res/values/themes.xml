@@ -5,7 +5,7 @@
       draws comes from the system's palette at runtime (ui/Theme.kt), as the desktop takes GNOME's
       accent.
     -->
-    <style name="Theme.Colibri" parent="android:Theme.Material.NoActionBar">
+    <style name="Theme.Violetear" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@android:color/transparent</item>
         <item name="android:windowSplashScreenBackground">@color/page</item>
     </style>

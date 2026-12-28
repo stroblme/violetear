@@ -5,7 +5,7 @@
 //! A click on a photo's marker selects it in the grid and a double-click opens the loupe on it,
 //! as Space and Enter do on the one that has the keyboard, while a cluster of several fans its
 //! photos out around its point (`fan.rs`). The clusters are worked out
-//! once for each whole zoom level (`colibri_core::cluster`), and only those on screen or within
+//! once for each whole zoom level (`violetear_core::cluster`), and only those on screen or within
 //! half a screen of it get a marker (`pin.rs`), so a large library costs a few dozen widgets. A
 //! marker steps off the cities' names it would cover (`names.rs`), and the world comes from
 //! `tiles.rs`.
@@ -17,8 +17,8 @@ mod tiles;
 #[cfg(feature = "bench")]
 pub(crate) use tiles::ASKED;
 
-pub use colibri_core::cluster::{CLOSE, across, fit, world};
 pub use pin::{css, stand};
+pub use violetear_core::cluster::{CLOSE, across, fit, world};
 
 use crate::content;
 use crate::cull;
@@ -27,8 +27,6 @@ use crate::tile::set_class;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_core::Query;
-use colibri_core::cluster::{self, CELL};
 use gtk::{gdk, glib};
 use pin::{PIN, Pin};
 use shumate::prelude::*;
@@ -36,6 +34,8 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
 use std::time::{Duration, Instant};
+use violetear_core::Query;
+use violetear_core::cluster::{self, CELL};
 
 /// The thumbnail each marker asks for, the spec's normal size, sharp at twice a marker's edge.
 const THUMB: u32 = 128;

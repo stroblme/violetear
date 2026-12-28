@@ -1,7 +1,7 @@
 //! The map: the photos gathered into its markers by the desktop's own grid, and the bundled world's
 //! shapes and names read out of its vector tiles, for Android to draw.
 
-use colibri_core::{cluster, world};
+use violetear_core::{cluster, world};
 
 use crate::Place;
 

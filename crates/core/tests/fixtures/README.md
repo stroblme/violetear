@@ -1,6 +1,6 @@
 # Fixtures
 
-Most sidecars here were written for colibri after what each tool's code or files show, with made-up values, and are under colibri's own licence.
+Most sidecars here were written for violetear after what each tool's code or files show, with made-up values, and are under violetear's own licence.
 `darktable.xmp`, `darktable-gps.xmp`, `digikam-gps.xmp`, `digikam-labels.xmp`, `exiftool.xmp` and `lightroom-cr3.xmp` are such files, where `darktable.xmp` keeps the title, caption, tags and file name of an earlier sample from darktable's tests, as ours read them, and `IMG_0104.JPG` comes from the library generator in `crates/core/examples/gen-library`.
 
 `content/` holds the stand-in for content search's model, whose three files `build-aux/content-standin.py` makes, and `onnxruntime.i8`, the vectors ONNX Runtime 1.32 answers with on the real model for the picture and the three texts of the ignored test in `content.rs`, in that order.
@@ -8,7 +8,7 @@ Most sidecars here were written for colibri after what each tool's code or files
 Three were collected from other projects.
 
 - `digikam.xmp` is `xmp/digikam-example.xmp` of [metadata-extractor-images](https://github.com/drewnoakes/metadata-extractor-images) without its place and rights, whose README lets anyone use the files however they wish.
-- `photoshop.xmp` is `t/images/XMP.xmp` of [ExifTool](https://github.com/exiftool/exiftool), copyright Phil Harvey, under the same terms as Perl, of which colibri takes the GPL.
+- `photoshop.xmp` is `t/images/XMP.xmp` of [ExifTool](https://github.com/exiftool/exiftool), copyright Phil Harvey, under the same terms as Perl, of which violetear takes the GPL.
 - `lightroom.xmp` is `testImages/XMP.xmp` of [imagemeta](https://github.com/evanoberholster/imagemeta), under the MIT licence below.
 
 ```

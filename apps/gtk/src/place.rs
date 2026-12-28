@@ -1,15 +1,15 @@
 //! The Info pane's place buttons: Show on Map for the current photos that have a place, and
 //! Clear Place for those whose sidecar holds one.
 //!
-//! A place in the photo's own EXIF cannot be cleared, since colibri never writes into a photo,
+//! A place in the photo's own EXIF cannot be cleared, since violetear never writes into a photo,
 //! and it shows again once the sidecar's is gone.
 
 use crate::item::Item;
 use crate::window::Window;
-use colibri_core::Meta;
 use gtk::prelude::*;
 use std::cell::RefCell;
 use std::rc::{Rc, Weak};
+use violetear_core::Meta;
 
 pub struct Place {
     pub root: adw::WrapBox,

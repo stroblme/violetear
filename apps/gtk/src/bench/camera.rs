@@ -1,7 +1,7 @@
-//! The Camera tab's drills on the camera crate's fake camera, `COLIBRI_BENCH_CAMERA`, which reaches
-//! the app only through `camera::open_with` and never as a USB device, and
-//! `COLIBRI_BENCH_CAMERA_WIFI`, which reaches it through Connect over Wi-Fi… and the fake PTP/IP
-//! responder standing in for the camera's SSH forward, and `COLIBRI_BENCH_CAMERA_WAITING`, whose
+//! The Camera tab's drills on the camera crate's fake camera, `VIOLETEAR_BENCH_CAMERA`, which
+//! reaches the app only through `camera::open_with` and never as a USB device, and
+//! `VIOLETEAR_BENCH_CAMERA_WIFI`, which reaches it through Connect over Wi-Fi… and the fake PTP/IP
+//! responder standing in for the camera's SSH forward, and `VIOLETEAR_BENCH_CAMERA_WAITING`, whose
 //! shots cannot be saved at first.
 
 use super::loupe::xtest;
@@ -11,14 +11,14 @@ use crate::camera::wifi::{Dialog, STAND_IN_KEY};
 use crate::camera::{Camera, PENDING};
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_camera::{EXPOSURE_BIAS, F_NUMBER, Fake, ISO, SHUTTER_SPEED, ssh};
-use colibri_core::config::WifiCamera;
 use gtk::glib;
 use std::cell::Cell;
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use violetear_camera::{EXPOSURE_BIAS, F_NUMBER, Fake, ISO, SHUTTER_SPEED, ssh};
+use violetear_core::config::WifiCamera;
 
 /// The generated photo the fake camera shoots, taken on 2025-08-03 by its EXIF.
 const PHOTO: &str = "2025/2025-08 Alps/IMG_0105.JPG";
@@ -42,7 +42,7 @@ const COUNTED: Duration = Duration::from_secs(2);
 /// The apertures another lens offers, f/4 to f/16 with the recording's f/10 among them.
 const APERTURES: [i128; 5] = [400, 560, 800, 1000, 1600];
 
-/// `COLIBRI_BENCH_CAMERA`: shoot once from the Camera tab under the import's default template and
+/// `VIOLETEAR_BENCH_CAMERA`: shoot once from the Camera tab under the import's default template and
 /// close it, then under a counting one watch the live view, focus at clicks on it, watch the
 /// settings, shoot from the tab, fire the camera's own shutter and shoot a RAW+JPEG pair, printing where each landed, and wait
 /// for the grid to list them before closing the tab again, which ends each session.
@@ -283,7 +283,7 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     quit(&win);
 }
 
-/// `COLIBRI_BENCH_CAMERA_WAITING`: shoot into a folder that cannot be made, which keeps the shots
+/// `VIOLETEAR_BENCH_CAMERA_WAITING`: shoot into a folder that cannot be made, which keeps the shots
 /// and says so in a banner, have them tried again in vain, see the tab and the window ask before
 /// they close, and land them in order from the banner once the folder can be made, whether the
 /// camera is still there or not. Then give one up, which closes the tab, and open the library with
@@ -497,7 +497,7 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
 
     // A pair an FTP receiver took as the app ended, whose library opens again.
     let held = ["1-DSC00030.JPG", "2-DSC00030.ARW"];
-    let held = held.map(|name| root.join(format!(".colibri-ftp-{name}")));
+    let held = held.map(|name| root.join(format!(".violetear-ftp-{name}")));
     for (path, bytes) in held.iter().zip([&photo[..], b"raw"]) {
         std::fs::write(path, bytes).unwrap_or_else(|e| failed(&e.to_string()));
     }
@@ -535,14 +535,14 @@ const MAC: &str = "ac:89:95:12:34:56";
 const OTHER_KEY: &str =
     "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA/fjEgkp6yM1eaLSa5vsFBwyIT5DJLgiM9fAqrJziY4";
 
-/// `COLIBRI_BENCH_CAMERA_WIFI`: Connect over Wi-Fi… to an address whose key was trusted before as
+/// `VIOLETEAR_BENCH_CAMERA_WIFI`: Connect over Wi-Fi… to an address whose key was trusted before as
 /// another, which stops at the changed key, then to a MAC address typed with dashes in upper case,
 /// which shows the fingerprint to compare, and Trust and Connect with Remember off, which connects
 /// the fake camera over PTP/IP in the Camera tab and shoots once, keeping the camera and its key
 /// but no password, and close the tab. The dialog opened again then stops at another key kept for
 /// that camera until a click on its row's button forgets it, and shows the fingerprint to compare.
 /// Connected again, the camera drops and offers another key, at which Reconnect stops on the key's
-/// page, and a key that cannot be taken out of colibri's known_hosts keeps its camera.
+/// page, and a key that cannot be taken out of violetear's known_hosts keeps its camera.
 pub fn wifi(window: &Rc<Window>, picture: Option<PathBuf>) {
     let started = Cell::new(false);
     after_paint(window, move |window| {
@@ -564,9 +564,10 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     let failed = |why: &str| -> ! { fail("camera-wifi", why) };
     let photo = std::fs::read(root.join(PHOTO)).unwrap_or_else(|e| failed(&e.to_string()));
     let fake = Fake::new(photo);
-    let addr = colibri_camera::serve_ptpip(fake.clone()).unwrap_or_else(|e| failed(&e.to_string()));
+    let addr =
+        violetear_camera::serve_ptpip(fake.clone()).unwrap_or_else(|e| failed(&e.to_string()));
     Dialog::stand_in(addr.port());
-    let state = colibri_core::paths::state_dir();
+    let state = violetear_core::paths::state_dir();
     let known = state.join("camera_known_hosts");
     std::fs::create_dir_all(&state).unwrap_or_else(|e| failed(&e.to_string()));
     std::fs::write(&known, format!("changed.invalid {OTHER_KEY}\n"))
@@ -734,7 +735,8 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     soon(&win, 10, "camera-wifi", never, compare).await;
 
     // Connected, dropped and reset, the camera offers another key as Reconnect logs in again.
-    let addr = colibri_camera::serve_ptpip(fake.clone()).unwrap_or_else(|e| failed(&e.to_string()));
+    let addr =
+        violetear_camera::serve_ptpip(fake.clone()).unwrap_or_else(|e| failed(&e.to_string()));
     Dialog::stand_in(addr.port());
     dialog.press();
     let never = "the forgotten camera never connected again";
@@ -895,7 +897,7 @@ async fn ftp(
         let password = password.clone();
         std::thread::spawn(move || {
             let pause = Duration::from_millis(pause);
-            colibri_camera::ftp::upload(addr, &password, &[(name, &bytes)], pause)
+            violetear_camera::ftp::upload(addr, &password, &[(name, &bytes)], pause)
         })
     };
     let uploading = [
@@ -991,7 +993,7 @@ async fn small(
         image::load_from_memory(photo).map_or_else(|e| failed(&e.to_string()), |p| p.to_rgb8());
     let (width, height) = pixels.dimensions();
     let shrunk = image::imageops::thumbnail(&pixels, width / 4, height / 4);
-    let copies = [&shrunk, &pixels].map(|p| colibri_core::testing::camera_jpeg(p, "123"));
+    let copies = [&shrunk, &pixels].map(|p| violetear_core::testing::camera_jpeg(p, "123"));
     let Some(root) = (window.library()).and_then(|l| Some(l.local()?.root().to_path_buf())) else {
         failed("the library is not here");
     };
@@ -1015,7 +1017,7 @@ async fn small(
         let (password, sending) = (password.to_string(), copy.clone());
         let sent = std::thread::spawn(move || {
             let files = [("DSC00011.JPG", &sending[..])];
-            colibri_camera::ftp::upload(addr, &password, &files, Duration::ZERO)
+            violetear_camera::ftp::upload(addr, &password, &files, Duration::ZERO)
         });
         let never = "an upload of the small copy or its original never landed";
         soon(&win, 10, "camera", never, || {

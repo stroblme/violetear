@@ -1,4 +1,4 @@
-//! The reload drill, `COLIBRI_BENCH_RELOAD`, which writes over the loupe's photo as another tool
+//! The reload drill, `VIOLETEAR_BENCH_RELOAD`, which writes over the loupe's photo as another tool
 //! would, with its edits not saved and without, and answers the banner that asks first.
 
 use super::edit::open_large;
@@ -6,18 +6,18 @@ use super::tree::next_frame;
 use super::{fail, quit, ready, soon, until};
 use crate::loupe::Loupe;
 use crate::window::Window;
-use colibri_core::decode::Rgba32F;
 use gtk::glib;
 use gtk::prelude::*;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use violetear_core::decode::Rgba32F;
 
 /// What the large photo is written over with, a smaller photo of its folder.
 const OTHER: &str = "DSCF0402.JPG";
 
-/// `COLIBRI_BENCH_RELOAD`, with a library inside `/tmp`: opens the large photo with the Edit pane
+/// `VIOLETEAR_BENCH_RELOAD`, with a library inside `/tmp`: opens the large photo with the Edit pane
 /// in front, raises its exposure a stop and writes another photo over its file, then prints
 /// `bench reload asked` once the banner is up, with a picture at `shot` unless it is `1`, and
 /// `bench reload kept same=true part=false` once Keep Editing kept the old preview, past which a

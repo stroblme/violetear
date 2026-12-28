@@ -4,9 +4,9 @@
 //! priority, recolouring surfaces and text while user CSS still wins, and GNOME still supplies
 //! the accent colour, shades and borders, so the system accent stays the one accent.
 
-use colibri_core::config::Theme;
 use gtk::gdk;
 use std::cell::{Cell, RefCell};
+use violetear_core::config::Theme;
 
 /// Ethan Schoonover's Solarized light and dark bases: flat background, raised background and text.
 /// Flat surfaces use base3/base03; floating surfaces use base2/base02.

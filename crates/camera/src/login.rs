@@ -172,7 +172,7 @@ async fn reach(addr: SocketAddr, trusted: &str) -> Result<Handle<Trusted>, Ended
 /// the algorithms the server offers.
 async fn offer(addr: SocketAddr) -> Result<Vec<u8>, Ended> {
     let mut stream = TcpStream::connect(addr).await?;
-    stream.write_all(b"SSH-2.0-colibri\r\n").await?;
+    stream.write_all(b"SSH-2.0-violetear\r\n").await?;
     let mut stream = BufReader::new(stream).take(OFFER);
     // A server may say other lines before the one of its version.
     let mut line = Vec::new();
@@ -298,7 +298,7 @@ mod tests {
     }
 
     fn enter(server: &StandIn, password: &str) -> crate::Result<PtpIp> {
-        connect(server.addr, USER, &server.key(), password, "colibri")
+        connect(server.addr, USER, &server.key(), password, "violetear")
     }
 
     #[test]
@@ -386,7 +386,7 @@ mod tests {
         assert!(server.seen().iter().all(|s| s == "gone"));
         let (addr, hears) = host(offering(CAMERAS_OFFER));
         assert!(is_camera(addr, time));
-        assert_eq!(hears.join().unwrap(), b"SSH-2.0-colibri\r\n");
+        assert_eq!(hears.join().unwrap(), b"SSH-2.0-violetear\r\n");
     }
 
     #[test]
@@ -460,7 +460,7 @@ mod tests {
     fn a_key_that_changed_ends_the_attempt_before_a_user_is_named() {
         let server = start(Fake::new(Vec::new()), Takes::Answers);
         let other = start(Fake::new(Vec::new()), Takes::Answers);
-        let refused = connect(server.addr, USER, &other.key(), PASSWORD, "colibri");
+        let refused = connect(server.addr, USER, &other.key(), PASSWORD, "violetear");
         let refused = refused.err().unwrap().to_string();
         let offered = ssh::fingerprint(&server.key()).unwrap();
         assert!(

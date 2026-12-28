@@ -1,9 +1,7 @@
-//! The maps' world, the core's bundled tiles (`colibri_core::world`) drawn by libshumate's vector
+//! The maps' world, the core's bundled tiles (`violetear_core::world`) drawn by libshumate's vector
 //! renderer in the theme's colours. A zoom past [`DEPTH`] draws the deepest tiles larger, as
 //! libshumate overzooms them.
 
-pub use colibri_core::world::DEPTH;
-use colibri_core::world::tile;
 use gtk::glib;
 use gtk::glib::subclass::prelude::*;
 use gtk::{gdk, gio};
@@ -12,6 +10,8 @@ use shumate::prelude::*;
 use shumate::subclass::prelude::*;
 use std::future::Future;
 use std::pin::Pin;
+pub use violetear_core::world::DEPTH;
+use violetear_core::world::tile;
 
 /// A city's name's text size in pixels at two zoom levels, and in between as far along.
 const CITY_SIZE: [(f64, f64); 2] = [(4.0, 11.0), (12.0, 15.0)];
@@ -19,7 +19,7 @@ const CITY_SIZE: [(f64, f64); 2] = [(4.0, 11.0), (12.0, 15.0)];
 /// The world in the colours of the theme in force.
 pub fn world() -> shumate::MapSource {
     let dark = adw::StyleManager::default().is_dark();
-    let renderer = shumate::VectorRenderer::new("colibri-world", &style(dark).to_string())
+    let renderer = shumate::VectorRenderer::new("violetear-world", &style(dark).to_string())
         .expect("the world's style is one libshumate draws");
     // A raster tile's size, which the clusters and the zoom levels are reckoned in, where the
     // renderer's own is 512.
@@ -54,8 +54,8 @@ fn style(dark: bool) -> serde_json::Value {
     };
     json!({
         "version": 8,
-        "name": "colibri",
-        "sources": {"world": {"type": "vector", "tiles": ["colibri:{z}/{x}/{y}"], "maxzoom": DEPTH}},
+        "name": "violetear",
+        "sources": {"world": {"type": "vector", "tiles": ["violetear:{z}/{x}/{y}"], "maxzoom": DEPTH}},
         "layers": [
             {"id": "land", "type": "background", "paint": {"background-color": land}},
             {"id": "towns", "type": "fill", "source": "world", "source-layer": "landuse",
@@ -178,7 +178,7 @@ mod imp {
 
     #[glib::object_subclass]
     impl ObjectSubclass for World {
-        const NAME: &'static str = "ColibriMapWorld";
+        const NAME: &'static str = "VioletearMapWorld";
         type Type = super::World;
         type ParentType = shumate::DataSource;
     }

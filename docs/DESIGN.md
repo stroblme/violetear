@@ -1,6 +1,6 @@
-# colibri design guidelines
+# violetear design guidelines
 
-These rules cover colibri, a GNOME photo manager and light editor in GTK4 + libadwaita.
+These rules cover violetear, a GNOME photo manager and light editor in GTK4 + libadwaita.
 It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hig/) where this document is silent, and the UI/UX of its sister project [accent](https://github.com/stroblme/accent) wherever a photo app has the same need.
 
 ## Principles
@@ -10,27 +10,27 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 3. Every action is reachable from the keyboard.
 4. Keep the layout and behaviour consistent across light, dark and system accents.
 5. Let the system control fonts, colours, animation and scaling.
-6. The user's files and sidecars are the truth, and colibri never writes over what it has not read.
+6. The user's files and sidecars are the truth, and violetear never writes over what it has not read.
 7. A text stays only where the screen does not say it already, in one short sentence (user decision 2026-12-25).
 
 ## Architecture
 
 - The **stack** is GTK4 + libadwaita in Rust on Linux, with one core crate under the app and the command line.
   Code comes over from accent by copying and adapting it, and no crate is shared between the two.
-- The **crates** are `crates/core` (`colibri-core`), which holds no UI types, `crates/api` (`colibri-api`), a library on a host over ssh, `crates/dav` (`colibri-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`colibri-camera`), a Sony camera tethered over USB or Wi-Fi and its shots taken over FTP, `crates/tether` (`colibri-tether`), the loop of a tethered session and the landing of its shots, `apps/gtk` (`colibri`), the desktop app, `apps/cli` (`colibri-cli`), the command line, and `android/ffi` (`colibri-android`), the core and the camera's session behind UniFFI for the Android app, whose design [MOBILE_DESIGN.md](MOBILE_DESIGN.md) records and which `make apk` builds.
-  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), when and where a video was filmed (`video`), a RAW's development, its embedded preview and the EXIF of one `exif` cannot read (`raw`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), a JPEG's copy without its place (`share`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), the clip in a motion photo (`motion`), what deleting photos takes and a delete for good on a host (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), colibri's own directories (`paths`) and the config (`config`).
+- The **crates** are `crates/core` (`violetear-core`), which holds no UI types, `crates/api` (`violetear-api`), a library on a host over ssh, `crates/dav` (`violetear-dav`), a library on Nextcloud or another WebDAV server, `crates/camera` (`violetear-camera`), a Sony camera tethered over USB or Wi-Fi and its shots taken over FTP, `crates/tether` (`violetear-tether`), the loop of a tethered session and the landing of its shots, `apps/gtk` (`violetear`), the desktop app, `apps/cli` (`violetear-cli`), the command line, and `android/ffi` (`violetear-android`), the core and the camera's session behind UniFFI for the Android app, whose design [MOBILE_DESIGN.md](MOBILE_DESIGN.md) records and which `make apk` builds.
+  The core's modules are the library and its worker (`library`), the photo types (`photo`), sidecars (`sidecar`), embedded EXIF (`exif`), when and where a video was filmed (`video`), a RAW's development, its embedded preview and the EXIF of one `exif` cannot read (`raw`), pixels (`decode`), colour conversion (`color`), the editing engine (`develop`), saves of an edit and export presets (`export`), a JPEG's copy without its place (`share`), geotagging from a GPX track (`geotag`), a photo rendered for a printed page (`print`), imports (`import`), batch renames and their name templates (`rename`), thumbnails (`thumb`), searches (`query`), the palette's fuzzy matching (`fuzzy`), stacks (`stack`), the clip in a motion photo (`motion`), what deleting photos takes and a delete for good on a host (`trash`), duplicates and similar photos (`similar`), the quality scan (`quality`), safe saves (`fs`), violetear's own directories (`paths`) and the config (`config`).
 - **Errors** are one enum in the core whose messages read as the end of "Cannot <what>: <why>", their context formatted where they are made.
   Callers match on the kind and never on a message.
 - **Plain files and sidecars are the truth.**
-  The SQLite index is a disposable cache of what the files and sidecars say, kept in `~/.cache/colibri/` and rebuilt whenever it is lost or its schema changes.
-  The config lives in `~/.config/colibri/config.toml` and the sessions in `~/.local/state/colibri/`, so nothing but the user's photos and their sidecars is ever written into a library.
+  The SQLite index is a disposable cache of what the files and sidecars say, kept in `~/.cache/violetear/` and rebuilt whenever it is lost or its schema changes.
+  The config lives in `~/.config/violetear/config.toml` and the sessions in `~/.local/state/violetear/`, so nothing but the user's photos and their sidecars is ever written into a library.
 - **Never block the UI** on the disk.
   `Library::open` starts one worker thread that walks and watches the library and writes the index, and it reports through `Event`s on a channel the window reads.
   Dropping the library stops its worker at the next file of a walk or the next batch it takes up and waits for none of it, while a library opened again on the same index waits for the worker before it, so two never write one index.
   The window stops the library it lets go of as the next one opens, since a long query such as the duplicates scan may hold it a while.
   A worker that panics or fails says why on its way out (`Event::WorkerGone`), since nothing indexes or watches the library after it.
   The phone opens a library with neither the watcher nor the analysis pass (`Library::open_unwatched_at`) and walks it again on each return to the app (`Library::rescan`), which ends in `Event::Walked` even where the walk fails.
-- **The index** (`index`) is SQLite with WAL, one file a library in `~/.cache/colibri/index/`, named by a hash of the library's canonical root.
+- **The index** (`index`) is SQLite with WAL, one file a library in `~/.cache/violetear/index/`, named by a hash of the library's canonical root.
   It holds `folders`, `photos` (each file's stat, its EXIF, its sidecar's fields, when it counts as taken, what the analysis pass measured and the blake3 hash a duplicates find read) and `tags`, indexed on a folder's order (capture time, then name), on the library's and on rating.
   Photos alike in capture time and name come by their folder, so two in different folders keep one order.
   An index of another schema version, or one SQLite cannot read, is deleted and built anew, which costs the same however large it is.
@@ -47,7 +47,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   That takes the whole library to tell, so a walk of a folder that holds a link and the watcher's news of one walk all of it, which a library without links never does.
   A photo whose name, or that of a folder it lies in, is no UTF-8 gets no row, since the index and a host's link hold names in UTF-8, so the walk of an open counts such photos and says so once (`Event::Unnamed`).
 - **A walk reports what it wrote**, every row it wrote or deleted reaching the window as `Event::Changed` or `Event::Removed` before `Event::Walked`, since the watcher's news of the same change then finds the row up to date.
-  Another process on the same index, as `colibri-cli meta set`, brings the row up to date itself before the watcher's news of its write arrives.
+  Another process on the same index, as `violetear-cli meta set`, brings the row up to date itself before the watcher's news of its write arrives.
   The worker therefore keeps the stat it last knew of each photo and says `Event::Changed` of one whose row has moved on without it, while a write of the window's own (`set_meta`, `edit_meta`) tells the worker of its stat and comes back as no news.
   A folder the watcher sees made or removed comes as `Event::Folders`, since an empty one has no photo to tell of it.
   A library opened for a window elsewhere (`Library::open_served_at`) also says which photos a walk has listed and has yet to read (`Event::Coming`), reads them oldest first by their mtime and says each one's `Event::Changed` once its row is in.
@@ -79,23 +79,23 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Metadata lives in XMP sidecars.**
   Ratings, flags, colour labels, tags, captions, copyrights and places go into `<name>.<ext>.xmp` beside each file, RAW and video included, which digiKam and darktable read under the same name.
   A RAW also gets Lightroom's `<stem>.xmp`, kept in step with its own and read where that is missing.
-  A sidecar keeps whatever another tool wrote into it, so colibri rewrites only its own fields, in the forms digiKam, darktable and Lightroom write.
+  A sidecar keeps whatever another tool wrote into it, so violetear rewrites only its own fields, in the forms digiKam, darktable and Lightroom write.
   The photo itself is never written for metadata until the app is stable.
-- **Sidecars** are read by a small XMP module of colibri's own over `roxmltree`, which finds each property by its namespace URI, whatever its prefix, its form or the `rdf:Description` it sits in.
+- **Sidecars** are read by a small XMP module of violetear's own over `roxmltree`, which finds each property by its namespace URI, whatever its prefix, its form or the `rdf:Description` it sits in.
   Each field reads from the first property that holds it, since digiKam and darktable both read the first alias they find.
   The flag comes from `xmp:Rating="-1"`, `xmpDM:pick`, `digiKam:PickLabel` and `xmpDM:good` in that order, the stars from `xmp:Rating`, and the colour label from `xmp:Label`, `digiKam:ColorLabel` and `darktable:colorlabels`.
-  A label colibri has no name for, as digiKam's orange, gray, black and white or a name in Lightroom's own language, reads as none and never as one another field still holds from before it, and it stays in the sidecar until the user sets a label.
+  A label violetear has no name for, as digiKam's orange, gray, black and white or a name in Lightroom's own language, reads as none and never as one another field still holds from before it, and it stays in the sidecar until the user sets a label.
   Tags come from `lr:hierarchicalSubject`, else `digiKam:TagsList`, else `dc:subject`, each without darktable's own `darktable|…` entries, which digiKam takes for the user's and spreads as `darktable/…`, and the title, caption and copyright are the `x-default` items of `dc:title`, `dc:description` and `dc:rights`.
   The copyright is read from `tiff:Copyright` where a sidecar holds no `dc:rights`, as digiKam reads the two, while darktable and Lightroom write `dc:rights` alone.
   A write changes only the fields that differ from what the file reads as, in `xmp:Rating`, `xmpDM:pick`, `xmp:Label`, `lr:hierarchicalSubject`, `dc:subject`, `dc:title`, `dc:description` and `dc:rights`.
   It also updates or removes each alias of a changed field that the file already holds, such as `digiKam:ColorLabel`, because digiKam would read the stale one first.
-  digiKam writes its label's number into `photoshop:Urgency` too, which colibri takes along only where it says the same as `digiKam:ColorLabel`, since Photo Mechanic can keep its colour class there and a newsroom a story's urgency.
-  A tag change therefore also reaches ACDSee's `acdsee:categories` where a sidecar holds them, in the nested form digiKam writes, and a category there that is no tag of colibri's stays.
+  digiKam writes its label's number into `photoshop:Urgency` too, which violetear takes along only where it says the same as `digiKam:ColorLabel`, since Photo Mechanic can keep its colour class there and a newsroom a story's urgency.
+  A tag change therefore also reaches ACDSee's `acdsee:categories` where a sidecar holds them, in the nested form digiKam writes, and a category there that is no tag of violetear's stays.
   A reject is `xmp:Rating="-1"` as darktable writes it, so a rejected photo's sidecar keeps no stars.
   Each edit is spliced into the original text and read back before the safe save, so every other byte stays as another tool wrote it.
   An edit's write (`sidecar::change`) carries only the fields the edit changed and sets them over what the sidecar reads as under the same etag gate, so another tool's change to any other field stays, while one to the same field gives way to the later write, the stars and a reject together since `xmp:Rating` holds both.
   A packet whose `rdf:RDF` holds no `rdf:Description` gets an empty one to take the write.
-  A sidecar that already says what colibri would write is left alone, and a changed one gets a new mtime, which darktable compares to notice it.
+  A sidecar that already says what violetear would write is left alone, and a changed one gets a new mtime, which darktable compares to notice it.
 - **Lightroom's sidecar** of a RAW, DNG included, is `<stem>.xmp`, as `IMG_1.CR3` has `IMG_1.xmp`, and it is read as `.XMP` too.
   It belongs to the RAW whose extension its `photoshop:SidecarForExtension` names in any case, or to the only RAW of its stem in the folder where it names none, for which a walk lists the folder once for all its RAWs.
   A `<stem>.xmp` that names no extension beside a CR3 and a DNG of one stem is therefore read and written for neither, and where none is there yet the first of them written makes one naming its own.
@@ -103,11 +103,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A RAW whose stem names a photo, as `a.jpg.CR3`, has none, because `a.jpg.xmp` is the JPEG's own.
   A write goes into the RAW's `<name>.<ext>.xmp` and then into `<stem>.xmp` through the same splice, so each file keeps what other tools wrote into it.
   A RAW's first sidecar of its own starts as a copy of Lightroom's, so darktable and digiKam see everything Lightroom wrote, and a new `<stem>.xmp` names the RAW's extension in upper case, as Lightroom 6 wrote `CR2`.
-  Once a RAW has a sidecar of its own, colibri always reads that one, so a later change made in Lightroom is not seen and colibri's next write puts its own values over it in `<stem>.xmp` (user decision 2026-12-14).
+  Once a RAW has a sidecar of its own, violetear always reads that one, so a later change made in Lightroom is not seen and violetear's next write puts its own values over it in `<stem>.xmp` (user decision 2026-12-14).
   Both edits are made before either file is written, and Lightroom's failing after the first landed keeps that one and names the file that failed.
   A `<stem>.xmp` that does not read as XMP is no photo's, so it is neither read nor written over.
 - **A photo's place** in its sidecar is `exif:GPSLatitude` and `exif:GPSLongitude`, read in XMP's `DDD,MM.mmk` and `DDD,MM,SSk` forms or in decimal degrees as darktable also reads them, with `exif:GPSAltitude` and its `exif:GPSAltitudeRef`.
-  colibri writes them as darktable does, the minutes to a millionth and the altitude in tenths of a metre beside its reference, because digiKam reads no decimal degrees and darktable no altitude without its reference.
+  violetear writes them as darktable does, the minutes to a millionth and the altitude in tenths of a metre beside its reference, because digiKam reads no decimal degrees and darktable no altitude without its reference.
   It adds `exif:GPSVersionID="2.2.0.0"` where the file holds none, and removing a place removes those five properties as darktable does.
   A new place writes `exif:GPSMapDatum="WGS-84"`, the datum of a GPX track and of the map, as digiKam does, and a removed place takes it off with the rest (user decision 2026-12-17).
   A new place or its removal also takes off what the old fix said of itself, its hemispheres written apart, its time and date, satellites, status, measure mode, precision, method, area name, differential correction, speed and track (`sidecar::GPS_FIX`), which an Undo of the place does not bring back.
@@ -117,8 +117,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Saves** write a temp file in the same folder, fsync it, give it the mode and owner of the file it replaces and rename it over that file.
   Each is gated on an etag `(mtime_ns, size, ino)` taken when the file was read, so a sidecar another tool or Syncthing changed meanwhile is never written over.
   A file made where none was read, a new sidecar or a new export, is renamed in with `renameat2`'s `RENAME_NOREPLACE` instead, so one another tool made meanwhile is never written over either.
-  A walk removes the temp file a crash or a kill left behind, `.colibri-` and six random letters and digits, once its ctime is a day old, so a save still running in another window or in `colibri-cli` keeps its own (user decision 2026-12-15).
-  A batch rename's `.colibri-rename-…` holds a photo or its journal, so the walk leaves it.
+  A walk removes the temp file a crash or a kill left behind, `.violetear-` and six random letters and digits, once its ctime is a day old, so a save still running in another window or in `violetear-cli` keeps its own (user decision 2026-12-15).
+  A batch rename's `.violetear-rename-…` holds a photo or its journal, so the walk leaves it.
 - **Albums are folders**, as in digiKam, and tags, smart albums and stacks are views.
   A smart album is a saved query kept in the config, and a stack groups RAW+JPEG pairs and bursts by name and capture time.
 - **Smart albums** are `[[smart_album]]` tables in `config.toml`, each a `name` and a `query` run over the whole library.
@@ -138,7 +138,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A burst then chains the stacks of one folder and one camera whose tops were taken at most `burst_gap_s` apart, a second by default, its first shot on top, and a video joins none.
   A search by content stacks its photos the same way and then puts each stack where its closest photo stands, with that photo or the rendered file beside it on top (`stack::closest`), and the phone's grid does so with its pairs alone.
   The phone lists a pair whole where a query matches only one of its files, which the index reads by itself and with no more of each file than a tile shows (`Index::pairs`).
-- **A video's capture time** (`video`) comes from the boxes of an MP4, MOV, M4V or 3GP, the `DateUTC` of an MKV or a WebM and the `IDIT` of an AVI, by a small reader of colibri's own that seeks from one to the next and never reads the media.
+- **A video's capture time** (`video`) comes from the boxes of an MP4, MOV, M4V or 3GP, the `DateUTC` of an MKV or a WebM and the `IDIT` of an AVI, by a small reader of violetear's own that seeks from one to the next and never reads the media.
   A local time stated with its zone goes first and its wall clock stands as it is, an iPhone's `com.apple.quicktime.creationdate` or the `CreationDate` in the XML a Sony camera adds.
   Else the movie box's creation time counts, which is in UTC and is put on this machine's clock as it stood at that date, or on the host's in a library over ssh.
   A `DateUTC` is in UTC and handled as a movie box's, while an `IDIT` is the camera's own clock, which names no zone, in one of the spellings ExifTool converts.
@@ -147,7 +147,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The upright size, the camera and the place come from the same boxes, while an MKV, a WebM and an AVI give their time alone.
 - **The timeline** counts the photos a query matches on each day of their capture time, the undated apart, and sums the days into months and years.
   A file with no capture time of its own, as a RAW of a camera rawler does not know reads none, takes its partner's, the earliest of the files of its folder that share its stem.
-  Every listing sorts by that time and `taken:` searches by it, so a span lists what it counts, while the file's own time stays unsaid in all that colibri writes.
+  Every listing sorts by that time and `taken:` searches by it, so a span lists what it counts, while the file's own time stays unsaid in all that violetear writes.
   The index keeps that time in the photo's row and sets it anew with every write or removal of a partner, so a listing costs the same with half of the photos undated as with none.
   A walk dates the partners of a whole batch at once, since a lookup for each file made the first walk of 50,000 photos a quarter slower.
   While the grid shows stacks the window counts the stacks of the whole library instead, each once on the day of its first photo with a capture time (user decision 2026-12-16) and one burst of news at a time.
@@ -173,7 +173,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   An image model turns each photo into a vector once and a text model turns the words searched for into another, so the photos whose vectors lie closest to the words' come first, and the other qualifiers narrow them as in any search.
   It stays off until the user switches it on, which downloads the model of about 380 MB once and checks its hash, and from then on nothing about it leaves the machine.
 - **Its model** is SigLIP 2 B/32 (Apache-2.0) with its whole vocabulary, so a search may be typed in many languages.
-  colibri converts the model itself and hosts the files with its releases, since the int8 files offered ready-made lose 26 points of recall in English and 36 in German where colibri's lose about one.
+  violetear converts the model itself and hosts the files with its releases, since the int8 files offered ready-made lose 26 points of recall in English and 36 in German where violetear's lose about one.
   On 900 captioned photos of Crossmodal-3600 its recall, the mean of that at 1, 5 and 10, is 85 % in English and 91 % in German, and the larger B/16 gains two points for about three times the work a photo.
   The words are lowercased first, as German captions with their capitals found their photos far less often in the trial.
   Otherwise they go in as they are typed, since a sentence around them, as “a photo of a dog”, brought no more right photos among the first ten in either language, and one in the other language cost a lone word up to a third of them (2026-12-25).
@@ -182,8 +182,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   ONNX Runtime through `ort` takes about 70 % of the time a photo, but it has no library for the static server and did not link for Android as it comes.
   A photo takes about 36 ms over four threads of an i7-1260P, each thread on a photo of its own and all to share one loaded model, and a search 50 to 90 ms once the text part is loaded, which takes a second and about 400 MB, so it loads with the first search and goes again after a while.
   The static server is built without the model, which added 4.1 MB to it.
-- **The vectors are a cache of colibri's own**, so neither a sidecar nor the library holds anything of them, and a tag is only ever suggested from them.
-  They lie under each file's blake3 hash in one store for all libraries, `~/.cache/colibri/content/<the model's id>.db`, so they outlive an index rebuilt for a new schema, and a photo renamed or moved finds its own again once its file is hashed.
+- **The vectors are a cache of violetear's own**, so neither a sidecar nor the library holds anything of them, and a tag is only ever suggested from them.
+  They lie under each file's blake3 hash in one store for all libraries, `~/.cache/violetear/content/<the model's id>.db`, so they outlive an index rebuilt for a new schema, and a photo renamed or moved finds its own again once its file is hashed.
   Each index attaches the store to its connection (`index::vectors`), which removes the stores of other models.
   It is read through a memory map, since a search reads the vector of every photo.
   A RAW beside its rendered file has no vector and is found by that file's, so a pair is found whole and an edit of it reaches both.
@@ -218,7 +218,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The user's own tags come before words of a list, each with the surest first, and what the photo has already, whatever the case and as any part of a nested tag, is left out.
 - **One of the user's own tags is suggested** where the photo's vector lies over a cosine of 0.90 from the mean of the tag's photos, which takes at least three beside the photo itself, and a nested tag counts for itself.
   In a mixed library at most one untagged photo in twenty is offered a wrong one, but where many lookalike species are tagged it is far more often.
-- **The words are a list of colibri's own** (`index/words.tsv`), some 800 common things and species with their names in English and German, and a language it lacks gets the English ones.
+- **The words are a list of violetear's own** (`index/words.tsv`), some 800 common things and species with their names in English and German, and a language it lacks gets the English ones.
   The bare English word makes the vector and is suggested over a cosine of 0.10, where three in four were right on 60 photos looked at, while the language only picks the name.
   A species is named only where it leads every other one by 0.02, since lookalikes lie close together, and so 2 % of the photos of listed species got a wrong name.
   Where a word ends one of the user's tags in either language, as "dog" does "Tiere/Hund", that tag takes its place.
@@ -255,7 +255,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Any other is copied, even one the library holds under another name, since a double is better than a lost photo.
   A file there stands for one photo of the source and its twins, so of two shots of one second and size under a template without `{name}` the one that never arrived is still sent.
   Nothing is ever moved off the source, so a link can cost a card nothing.
-  Two hundred photos of 24 MB took 31 and 33 s to `colibri-cli serve` on a pipe and 36 and 16 s to the WebDAV test server, where `cp` took 25 and 19 s, and this side of it held 24 MB of memory at most (AMCOMP at a load of 20 to 46, 2026-12-27).
+  Two hundred photos of 24 MB took 31 and 33 s to `violetear-cli serve` on a pipe and 36 and 16 s to the WebDAV test server, where `cp` took 25 and 19 s, and this side of it held 24 MB of memory at most (AMCOMP at a load of 20 to 46, 2026-12-27).
   The host's server took up to 490 MB beside it for the thumbnails and the analysis of the 24 MP photos, as it does where `cp` puts them there.
 - **Name templates** are text with tokens in braces, `{name}`, `{ext}`, `{year}`, `{month}`, `{day}`, `{hour}`, `{minute}`, `{second}`, `{camera}` and `{seq}` or `{seq:N}`, as in `{year}/{year}-{month}-{day}/{camera}_{seq:4}`.
   A template names a file up to its extension, which every file keeps, so a RAW+JPEG pair stays a pair and its sidecars keep finding it.
@@ -265,11 +265,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Its plan lists each conflict before anything moves, a stem photos of two stems would share or a name held by a file that stays, its sidecars' names included, a stem a photo that stays holds, which would stack the two, and a `<stem>.xmp` two RAWs would share.
   A run parks a file under a hidden temp name only where it moves onto a name a moving file leaves, and moves the rest straight to their new names, so a swap or a cycle lands, while a failure on the way puts everything back.
   Case is ignored in that test, since FAT and exFAT take a name in another case for the same file.
-  Its journal, `.colibri-rename-<pid>-<n>.journal` in the library's root or in the folder of a window with no library, lists each move with its file's etag and lies there from before the first move until the last has landed or been put back (user decision 2026-12-15).
+  Its journal, `.violetear-rename-<pid>-<n>.journal` in the library's root or in the folder of a window with no library, lists each move with its file's etag and lies there from before the first move until the last has landed or been put back (user decision 2026-12-15).
   The next open plays back a journal whose process has gone, told by its pid and that process's start, and puts every file back where it was before the run, sidecars included, a parked one known by its name and one under its new name by its etag, before the walk lists them.
   A window with no library plays back the one in its folder in the same way, and a library also plays back those its first walk comes across in the folders below its root, each of which it then walks again.
   The journal names the machine, its boot and the pid namespace the run had, since only there does `/proc` know its pid (user decision 2026-12-17).
-  The ids of the machine and of its boot stand there as blake3 hashes keyed for colibri, since a journal may lie on a server and machine-id(5) has the machine's id kept from any network, so a journal with an older colibri's plain ids counts as another machine's.
+  The ids of the machine and of its boot stand there as blake3 hashes keyed for violetear, since a journal may lie on a server and machine-id(5) has the machine's id kept from any network, so a journal with an older violetear's plain ids counts as another machine's.
   A journal of an earlier boot of this machine is played back at once, while one this `/proc` cannot see, another machine's or one from beside a Flatpak's sandbox, waits until its ctime is a day old, as a walk's leftover temp file does, and a journal from before the machine was kept counts as this machine's.
   A photo whose old name, or that of one of its sidecars, was taken since waits under its new one with its partners, those the run had yet to move too, and all their sidecars, one a rating made meanwhile included, and the photo of that name under its own new one in turn, until a later open finds the old names free, and the log says which file waits for which name.
   In a swap or a cycle a taken name leaves one name less than there are files, so one of those parked stays hidden until then.
@@ -285,7 +285,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   No slider values are recorded anywhere, so a saved photo does not reopen with its sliders, and overwriting a lossy format re-encodes it.
   A saved edit carries the original's EXIF, its colour profile and its sidecar along, so ratings and tags survive a Save As or an overwrite.
   A preset is a saved set of adjustments in the config, and batch editing applies one to a selection and writes the results to a folder.
-- **The engine** (`develop`) is colibri's own CPU pipeline in the core, linear Rec.2020 in f32, in a fixed order of stages with one display transform at the end, as darktable's scene-referred model has it.
+- **The engine** (`develop`) is violetear's own CPU pipeline in the core, linear Rec.2020 in f32, in a fixed order of stages with one display transform at the end, as darktable's scene-referred model has it.
   The colour stages work pixel by pixel in bands on rayon, the detail stages filter whole planes, and the result reaches GTK as a `GdkMemoryTexture`.
   A GPU path waits until the CPU one is measured too slow, and the CPU path then stays as its reference.
 - **The stages** run as lens, retouch, denoise, scene, tone, color, curve, sharpen, display and geometry.
@@ -400,7 +400,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   What goes along is all the metadata, all but the place, or the copyright alone.
   Leaving the place out takes the GPS directory out of the EXIF, its bytes zeroed so no reader finds them, and every `exif:GPS…` property out of the sidecar's copy, or out of the source's own sidecar when the photo is written over (user decision 2026-12-15).
   The place's names go with it, `photoshop:City`, `State` and `Country`, `Iptc4xmpCore:Location` and `CountryCode` and the IPTC Extension's `LocationCreated` and `LocationShown`, and so do the IPTC's content location, city, sublocation, state and country, while a tag or a caption naming a place stays.
-  A JPEG's or a PNG's maker note goes too, its bytes zeroed, since some Panasonic cameras keep their city and landmark in it and colibri cannot take them out alone (user decision 2026-12-16).
+  A JPEG's or a PNG's maker note goes too, its bytes zeroed, since some Panasonic cameras keep their city and landmark in it and violetear cannot take them out alone (user decision 2026-12-16).
   The copyright alone keeps the EXIF's `Copyright`, XMP holding only `dc:rights` and the IPTC's copyright notice.
   EXIF or IPTC that does not read is left out whole, and so is the photo's own XMP wherever the place or all but the copyright has to come out of it.
   Writing over the source with the copyright alone strips its own sidecar as leaving the place out does, so its ratings and tags stay (user decision 2026-12-15).
@@ -410,7 +410,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The photo and its sidecar are both written and synced, and the sidecar checked, before the photo lands (`fs::Staged`), so a sidecar another tool changed during the render, or one a full disk refuses, stops the save with both files as they were.
   Only a change between the two renames is left, and a new photo whose sidecar cannot follow then is taken away again.
   A batch starts each file once the memory left holds its peak, 37 bytes a pixel, of a RAW its photosites, since its development holds the border its size leaves out and its save peaked at 32 bytes a pixel of them, the most a 24 MP save took as measured, one with transparency, every detail stage and a straighten, and one per core at most.
-  That memory is the lower of what the host has available and what the limit of a cgroup around colibri leaves, a systemd scope's or a sandbox's, read as the batch starts (`export::available_memory`).
+  That memory is the lower of what the host has available and what the limit of a cgroup around violetear leaves, a systemd scope's or a sandbox's, read as the batch starts (`export::available_memory`).
   Files start in their order, so a large photo waits its turn and those after it wait for it, and one larger than all there is runs alone.
   Eight photos of 1.6 MP and then four of 60 MP under a limit of 3 GB were all saved with a peak of 1.2 GB, where a cap by the first photo's size had the batch killed after the eight (2026-12-26).
   A photo of a library elsewhere is fetched into the cache only as its turn comes, one at a time (`export::export_each`), so no more of them are on their way than are being saved and the next.
@@ -428,8 +428,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A plan comes first and writes nothing, and `Library::geotag` then writes each place through `edit_meta`, leaving a photo that has a place already unless asked, and goes on past a photo it cannot write, answering what it wrote and what failed.
   `Library::located` lists the photos with a place for a map, the sidecar's place before the EXIF's.
 - **A print** (`print`) decodes the whole photo again, edits it as a save does and shrinks it in linear light to fit the page's printable area at the printer's resolution, or to cover it for a page it fills, never growing it, before it is converted exactly to 8-bit sRGB.
-- **The map's world** is Natural Earth's land, water, country borders, urban areas, rivers and names of countries and cities, bundled as vector tiles in the core's `world.tiles` and drawn by libshumate's vector renderer in a style colibri writes for the theme in force, so a map never reaches the network (user decision 2026-12-15).
-  The core holds them (`world`) for the phone's map too, which draws them itself, and the linker leaves them out of `colibri-cli` and the server, which show no map.
+- **The map's world** is Natural Earth's land, water, country borders, urban areas, rivers and names of countries and cities, bundled as vector tiles in the core's `world.tiles` and drawn by libshumate's vector renderer in a style violetear writes for the theme in force, so a map never reaches the network (user decision 2026-12-15).
+  The core holds them (`world`) for the phone's map too, which draws them itself, and the linker leaves them out of `violetear-cli` and the server, which show no map.
   OpenFreeMap's online vector tiles would have drawn coasts, lakes and towns down to the streets, at the cost of the network, a tile cache and OpenStreetMap's attribution.
   `make world` cuts the tiles for zoom 0 to 6 from Natural Earth's 50m and 10m data with `build-aux/world-tiles.py`, about 9 MB in the binary, and a closer zoom draws the zoom-6 tiles larger, so past a city's scale the map shows little but its markers and the towns' outlines.
   The urban areas and rivers come from the 10m data from zoom 4 (user decision 2026-12-17), about 4 of the 9 MB, while its roads and railroads would add 11 MB more and a deeper zoom only the same lines quantised finer, at about one and a half times the size for zoom 7 and two and a half for zoom 8.
@@ -437,12 +437,12 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   In a light theme the land takes the view's colour and the water a shade darker, while a dark theme gives the view's colour to the water, and the borders and names take the theme's text colour, all drawn again as the theme or the system's light or dark changes.
   The towns are a quiet fill a little further from the water's colour than the land, under the water, the borders and the names, and the rivers are thin lines of the water's colour.
   The renderer is told its tiles are 256 pixels, a raster tile's size the clusters and zoom levels are reckoned in, where its own is 512.
-  As it reads the style it makes `~/.cache/shumate` with an empty tile database for the downloader it builds from the style's address, which colibri's data source then replaces, and libshumate offers no way around that.
-  It draws on threads of its own that nothing waits for as the app quits, and one that still draws while the process cleans up crashes it, so colibri ends its process at once after the app has shut down.
+  As it reads the style it makes `~/.cache/shumate` with an empty tile database for the downloader it builds from the style's address, which violetear's data source then replaces, and libshumate offers no way around that.
+  It draws on threads of its own that nothing waits for as the app quits, and one that still draws while the process cleans up crashes it, so violetear ends its process at once after the app has shut down.
   libshumate 1.6 can leave the tiles of a jump unasked until the view moves again (fixed in 1.7.1), so a fit or Show on Map tells the view it changed once more a quarter of a second later.
   Natural Earth is in the public domain and asks for no credit, and the map's corner and the About dialog say "Made with Natural Earth" all the same.
   The drills draw the same world, and the map drill fails unless the fitted view's tiles are asked of the bundled source, which answers at once, so libshumate 1.7's `map-loaded` may come before the drill could hear it.
-- **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core and HEIF, AVIF and JPEG XL through decoders of their own (below), with no system C library, so the remote `colibri-cli` decodes the same way.
+- **Decoding** reads JPEG, PNG, TIFF, WebP and the first frame of a GIF through `image` in the core and HEIF, AVIF and JPEG XL through decoders of their own (below), with no system C library, so the remote `violetear-cli` decodes the same way.
   Each photo is turned upright by its EXIF orientation and converted by `moxcms` from its embedded ICC profile, or from sRGB without one, into linear Rec.2020 f32 that keeps values outside 0–1.
   A JPEG without a profile whose EXIF names Adobe RGB, by the `R03` of DCF's option files in its InteroperabilityIndex, is read in that space and saved with its profile, while an uncalibrated ColorSpace without an index names none and stays sRGB, as in darktable.
   A save of it in sRGB names sRGB's index `R98` beside the ColorSpace it sets to sRGB.
@@ -466,13 +466,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A file is therefore read as full in range where its EXIF names Sony and every HEVC stream in it says full, and any other file as its container says.
   A JPEG XL comes in the whole numbers it was made of, and as floats where it is stored in the format's own colours beside a profile the decoder cannot convert into, since whole numbers would cut those colours off at sRGB.
   On eight cores of AMCOMP at a load of 28 to 38 (2026-12-27) a 33 MP HEIC, AVIF or JPEG XL was ready for the loupe at 2560 pixels in 0.6 to 1.1 s and one of 10 bits in 1.4 to 1.8 s, where the JPEG took 0.5 s.
-  The decoders add 7 MB to the app and to `colibri-cli`, 2 MB to the packed server and 4 MB to the phone's app for arm64 (2026-12-27).
-- **HDR**, as PQ or HLG named by code points, goes through curves of colibri's own (`color::Hdr`) that put diffuse white, 203 cd/m² by ITU-R BT.2408, at one and what is brighter above it, as a RAW's highlights lie, a PNG's cICP too.
+  The decoders add 7 MB to the app and to `violetear-cli`, 2 MB to the packed server and 4 MB to the phone's app for arm64 (2026-12-27).
+- **HDR**, as PQ or HLG named by code points, goes through curves of violetear's own (`color::Hdr`) that put diffuse white, 203 cd/m² by ITU-R BT.2408, at one and what is brighter above it, as a RAW's highlights lie, a PNG's cICP too.
   HLG goes through the gamma of the 1000 cd/m² display it is graded on, on the luminance, which keeps its hues.
   What lies above white clips on the screen as in any photo until Roll-Off brings it back, and a save is in sRGB, since 8 bits hold no space like it.
 - **A RAW's embedded picture** (`raw`) is its thumbnail and stands in for its development in the loupe, the full-size one where it holds one, else its preview, else its thumbnail, turned by the RAW's own orientation and read through `rawler` (pure Rust, LGPL-2.1, user decision 2026-12-17), which develops it too.
   rawler reads the previews of ARW, SR2, CR2, CR3, DNG, NEF, NRW, PEF, RAF, RW2 and Hasselblad's 3FR and of no other format yet.
-  rawler hands out neither the profile nor the EXIF of that picture, so colibri reads it as Adobe RGB where the RAW says its camera was set to that, by the ColorSpace of an ARW, CR2, CR3 or RAF, the maker note of a NEF, NRW or PEF, the PreviewColorSpace of a DNG or the EXIF of an RW2's own JPEG, and as sRGB elsewhere.
+  rawler hands out neither the profile nor the EXIF of that picture, so violetear reads it as Adobe RGB where the RAW says its camera was set to that, by the ColorSpace of an ARW, CR2, CR3 or RAF, the maker note of a NEF, NRW or PEF, the PreviewColorSpace of a DNG or the EXIF of an RW2's own JPEG, and as sRGB elsewhere.
   An uncalibrated ColorSpace counts there, unlike in a JPEG, since of these cameras only a Canon has a third space, HDR PQ, whose picture rawler does not read, and a CR2 names sRGB's index beside it.
   A RAW that holds none it reads, as an ORF, or one too small for the size asked for (Thumbnails) is developed in its picture's place (`thumb::pixels`), at half its size for its thumbnail, the loupe, compare, survey and the analysis pass, and whole for a zoom in compare.
   A RAW whose camera rawler does not know, a Sigma X3F and the SRF of a Sony F828 neither hold a picture it reads nor develop, so they keep the broken-image sign.
@@ -485,19 +485,19 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   For the others rawler works it out without a photosite read, from the bytes it reads the EXIF from where those suffice, else from the file's first and last half megabyte with zeros between them, or from its first 8 MiB and its last megabyte.
   A camera rawler does not know leaves the size its header gives the sensor, and one that gives none leaves no size.
   The EXIF of a TIFF and of a RAW built like one is read from its directories wherever they lie, about a quarter of a megabyte of a CR2 or a DNG, where it took the first megabyte or the whole file before.
-  rawler maps a file with `MAP_POPULATE`, which reads all of it, so colibri hands it the file's first 8 MiB and the whole file only where those fail, while a head padded with zeros would decode a preview cut short as if it were whole.
+  rawler maps a file with `MAP_POPULATE`, which reads all of it, so violetear hands it the file's first 8 MiB and the whole file only where those fail, while a head padded with zeros would decode a preview cut short as if it were whole.
   Part of a CR3's metadata lies at its end, where rawler finds the focal length and aperture that tell lenses of one number apart, so its EXIF comes from its first 64 KiB where those name one lens that both fit, and from the whole file elsewhere.
   Of 29 samples from raw.pixls.us 23 read from the head, in under 3 ms in place of 7 to 28, and all 29 read as the whole file does.
 - **A RAW is developed** (`raw::develop`) through rawler into linear Rec.2020, at half its size for a screen's preview and whole for a part at 100 %, a save, an export and a print.
   Its photosites are scaled from the black to the white level and multiplied by the camera's white balance as shot, the gains divided by the least so the sensor's white stays at one.
   The photosites of a Nikon D1X are twice as tall as wide and those of a Kodak DC120 half again as wide as tall, so their development is resized to the size rawler gives their camera's pictures, 3009 × 1962 for the 4012 × 1308 of a D1X.
-  A DNG from before version 1.1 stores 16 bits behind a difference of 16 in its lossless JPEG, which the JPEG standard leaves out and rawler misreads, so colibri reads such tiles itself (`raw::tiles`), as a YI 4K and a YIAC 3 write them.
+  A DNG from before version 1.1 stores 16 bits behind a difference of 16 in its lossless JPEG, which the JPEG standard leaves out and rawler misreads, so violetear reads such tiles itself (`raw::tiles`), as a YI 4K and a YIAC 3 write them.
   A blown photosite is then rebuilt from the other colours about it and the tint of what lies around the blown spot (`raw::highlights`), darktable's inpaint opposed (GPL-3.0-or-later) ported with its copyright lines, so a cloud shows its structure again and a lamp keeps its colour.
-  Where all three colours near the sensor's white colibri takes them to one white, since its roll-off keeps a hue that darktable's tone mapping bleaches.
+  Where all three colours near the sensor's white violetear takes them to one white, since its roll-off keeps a hue that darktable's tone mapping bleaches.
   Blown starts at 98.7 % of white as in darktable, so a sensor that saturates a little below the level its file names is caught too, and a photo with nothing blown passes the step unchanged.
-  Where all three colours of a mosaic stop at one value further down, from three quarters of that level on and each with more than 100 photosites on it, colibri takes that value for white, as a Huawei P10's DNG stops at 959 of 1023 and a YIAC 3's at 95 % of its level, which left their blown skies pink.
+  Where all three colours of a mosaic stop at one value further down, from three quarters of that level on and each with more than 100 photosites on it, violetear takes that value for white, as a Huawei P10's DNG stops at 959 of 1023 and a YIAC 3's at 95 % of its level, which left their blown skies pink.
   The step took 0.1 s more of a 24 MP ARW with 1 % of it blown at half size and nothing measurable of a 33 MP one with nothing blown, on AMCOMP at a load of 26 to 33 (2026-12-26).
-  rawler reads the white balance of a Kodak DCR only where Kodak's software wrote one and a KDC's from a place not every camera keeps it in, so there colibri takes the levels the camera notes for the preset it was set to, as dcraw does.
+  rawler reads the white balance of a Kodak DCR only where Kodak's software wrote one and a KDC's from a place not every camera keeps it in, so there violetear takes the levels the camera notes for the preset it was set to, as dcraw does.
   The mosaic of a KDC or an ORF is the one its EXIF names, since rawler has that of a Z981, an E-10 and Olympus's high-resolution shots wrong.
   The black level of an ORF of fewer than 12 bits is the one its maker note states, since rawler has too low a one for an E-10, which came out hazy, and for an E-20.
   A RAW that names no white balance at all, as a CHDK dump of a PowerShot's sensor, is balanced for daylight by the camera's colour matrix, which dcraw does too, since without any it came out green.
@@ -531,18 +531,18 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A video's is its first frame, or the one a third in where the first is plain, as of a clip that fades in, and plain is a frame whose colours each vary no more than GNOME's video thumbnailer calls boring (`thumb::plain`).
   The app draws it from a muted `GtkMediaFile` that is never shown, through GTK's own GStreamer, and hands it to the core to write (`thumb::store`), since the core links no GStreamer and the system's thumbnailers would need bubblewrap.
   Every view that shows a video's thumbnail has it made by that one path (`grid/frames.rs`), one video at a time whichever view or window asks, so the duplicates, the quality view, compare, survey, the map and the camera's shots show one the grid never made.
-  A photo or video no thumbnail could be made of is noted in the cache's `fail/colibri-<version>/` as the spec has it, an empty PNG with its URI and mtime, so it is not tried again until it changes, while one whose file did not open is tried again.
+  A photo or video no thumbnail could be made of is noted in the cache's `fail/violetear-<version>/` as the spec has it, an empty PNG with its URI and mtime, so it is not tried again until it changes, while one whose file did not open is tried again.
   The name ends in a count that goes up with a decoder that reads more files, so those noted before are tried once more (`thumb::FAILED`).
-- **Terminal shells are held** by `colibri-cli hold`, accent's holder, one process a user and machine that owns each shell's pty and a `vt100` model of its screen, and a tab reaches its shell through `colibri-cli attach <id>` in its own pty, as dtach does.
-  The holder starts on demand, leaves after its last shell, and keeps its socket and lock in `/tmp/colibri-<uid>/` whatever `TMPDIR` says, so every app of the user reaches the same shells.
-  `COLIBRI_HOLD_DIR` names another folder, which `headless.sh` sets, so a headless run never reaches the user's shells.
+- **Terminal shells are held** by `violetear-cli hold`, accent's holder, one process a user and machine that owns each shell's pty and a `vt100` model of its screen, and a tab reaches its shell through `violetear-cli attach <id>` in its own pty, as dtach does.
+  The holder starts on demand, leaves after its last shell, and keeps its socket and lock in `/tmp/violetear-<uid>/` whatever `TMPDIR` says, so every app of the user reaches the same shells.
+  `VIOLETEAR_HOLD_DIR` names another folder, which `headless.sh` sets, so a headless run never reaches the user's shells.
   A holder that an older version still runs in a folder of `TMPDIR` is used until its last shell ends.
   An attach sends the shell's id, folder, owner and environment, and the holder starts the shell where it holds none of that id and otherwise replays its history, screen, title, the folder it last reported (OSC 7) and reporting modes, handing the shell to the newest terminal.
-  A library's shells name its root as their owner, which `colibri-cli held` lists, and the window writes each down in `terminals/<id>` under the state directory with the folder it last reported, so a shell the holder lost starts again there.
-  The window keeps that file locked while it lists the shell, so a second colibri process leaves the shell to it, and the kernel lets go of the lock with a process that died.
+  A library's shells name its root as their owner, which `violetear-cli held` lists, and the window writes each down in `terminals/<id>` under the state directory with the folder it last reported, so a shell the holder lost starts again there.
+  The window keeps that file locked while it lists the shell, so a second violetear process leaves the shell to it, and the kernel lets go of the lock with a process that died.
   The holder tells an attach each folder the shell reports, so where it dies under a tab the attach starts another, with a fresh shell in the last of them.
   At startup the shells written down for a library no longer among the recent ones are ended where no terminal shows them and forgotten, while a shell this state directory did not write down is left alone, and so is every shell while the config does not parse or lists no recent library.
-- **Drills** are `COLIBRI_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
+- **Drills** are `VIOLETEAR_BENCH_*` environment variables in a build with the gtk crate's `bench` feature, which a shipped build leaves out.
   They run headless under Xvfb on a private session bus with scratch XDG directories (`build-aux/headless.sh`), on a generated library only (`make library`).
   Those directories go once the last process of the launch has ended, or after ten seconds, since a server still at work would make them anew.
   A drill sends its keys and clicks through the X server once the app has drawn what came before, and goes on once the window has handled them and drawn what they changed, so that a busy host slows it and does not fail it.
@@ -551,8 +551,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   What the app shows only for a moment is heard by its signal, as the wait after an input may outlast it.
   A drill that fails says why on a line of its own and what held each window's keyboard, and one that waits too long names the line of its source where it last began to wait.
   A web address the app opens there, as a Nextcloud sign-in does, is only noted in `$HEADLESS_DIR/opened`, since with no portal GIO would start the user's own browser on their profile.
-  A drill that opens a terminal ends its holder with `fuser -k` on the holder's lock in `$COLIBRI_HOLD_DIR`.
-- **Tethering** (`crates/camera`) talks to a Sony Alpha through colibri's own PTP in Rust over `nusb`, with libgphoto2's Sony code as the reference, ported with its copyright lines (user decisions 2026-12-17).
+  A drill that opens a terminal ends its holder with `fuser -k` on the holder's lock in `$VIOLETEAR_HOLD_DIR`.
+- **Tethering** (`crates/camera`) talks to a Sony Alpha through violetear's own PTP in Rust over `nusb`, with libgphoto2's Sony code as the reference, ported with its copyright lines (user decisions 2026-12-17).
   A camera plugged in is heard of through nusb's hotplug watch, which waits for what udev announces, so the bus is never polled for one.
   A session claims the camera's still-image interface and takes it over as Sony's remote, through the connect phases with the extended device info at protocol 3.00 between them, or 2 where the camera speaks no newer one, and puts the computer's settings before the camera's dials.
   A shot is a half and a full press of the shutter, held until the camera's focus indication says it found focus or none, or for three seconds at most where libgphoto2 holds it for one, since in a dark room the a7C II found focus later than that.
@@ -570,8 +570,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A frame the camera has not ready yet is asked for again on the session's next turn, where libgphoto2 tries 50 times in a row, so Shoot never waits behind it, and no frame is asked for once a read of the settings said a file waits in the camera's memory.
   A frame the camera fails otherwise is asked for again a second later with a single toast, since libgphoto2 fails only that one call, and the stage drops the frame it showed meanwhile.
   Every poll reads all the camera's settings in one blob, which is how the strip learns of a dial turned on the camera or of choices another lens or mode brings.
-  A setting goes to the camera in its own type through `SDIO_SetExtDevicePropValue`, the aperture in 32 bits as libgphoto2 sends it, which a body of protocol 3 takes as it is, while the stepping a body of protocol 2 needs is left out until colibri meets one.
-  The crate stays out of `colibri-cli` and its musl server, as `crates/dav` does, and its tests and the drill drive a fake camera that replays the a7C II's recorded answers with a made-up serial.
+  A setting goes to the camera in its own type through `SDIO_SetExtDevicePropValue`, the aperture in 32 bits as libgphoto2 sends it, which a body of protocol 3 takes as it is, while the stepping a body of protocol 2 needs is left out until violetear meets one.
+  The crate stays out of `violetear-cli` and its musl server, as `crates/dav` does, and its tests and the drill drive a fake camera that replays the a7C II's recorded answers with a made-up serial.
   Its live view is a generated landscape behind the a7C II's recorded header and AF frames, refused when asked for sooner than 33 ms after the last frame, and a setting written shows only three reads of the settings later.
   Over Wi-Fi the FTP receiver and PTP/IP control are built side by side (user decision 2026-12-17), and the Android app shares the Rust core after accent's model (MOBILE_DESIGN.md).
 - **The session's loop** (`crates/tether`) holds the camera on a thread the app gives it, takes its commands through a channel and tells its news through a callback, and it knows no widget, so the phone's app can run the same code.
@@ -592,13 +592,13 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A fetch that is stopped drops the file under way, of which the library never saw anything.
   What is left of a fetch as a session ends stays with the landing, and the next session opens the card by itself and lists it until each shot is found by its name, size and time, since the camera's numbers hold for one session alone.
   The shots found are fetched before the listing goes on, and how many the card no longer has is told at its end.
-  The loop that lands what the FTP receiver hears lies in the crate too, which stays out of `colibri-cli` and its musl server as `crates/camera` does.
-- **The FTP receiver** (`camera::ftp`) is a plain FTP server on threads of `std::net`, which the camera's Auto FTP Transfer logs in to as `colibri` with a password of six lower-case letters (user decision 2026-12-24), in passive mode on port 2121 and the eight ports after it.
+  The loop that lands what the FTP receiver hears lies in the crate too, which stays out of `violetear-cli` and its musl server as `crates/camera` does.
+- **The FTP receiver** (`camera::ftp`) is a plain FTP server on threads of `std::net`, which the camera's Auto FTP Transfer logs in to as `violetear` with a password of six lower-case letters (user decision 2026-12-24), in passive mode on port 2121 and the eight ports after it.
   Six letters are enough, as each wrong password waits a second over eight connections at most and only while the switch is on, so trying half of all takes seven months.
   Its folders exist for the camera alone, a path that leaves the root or a file that is no photo is refused before its data comes, and nothing is listed, so the camera never finds a name taken.
   A data connection is taken only from the camera's own address.
   A file waits a second for its partner as a USB shot's does, and for as long as a file of its stem is still on its way, since a RAW over Wi-Fi takes seconds.
-  An upload is written to a hidden temp file in the landing folder as it comes, so a large RAW never fills the memory, and the answer `226` goes out only once the file is synced and renamed to `.colibri-ftp-<time>-<name>`.
+  An upload is written to a hidden temp file in the landing folder as it comes, so a large RAW never fills the memory, and the answer `226` goes out only once the file is synced and renamed to `.violetear-ftp-<time>-<name>`.
   A file received that has not landed when the app ends, however it ends, lands the next time a library with its folder opens or a receiver starts for that folder.
   The answer cannot wait for the landing itself, since the camera sends a pair's RAW only after its JPEG was answered.
   Where the file cannot be written the camera gets `452` before the transfer or `451` after it, and `426` where the link broke off, so it counts the file as not sent, and a toast names a file that could not be written.
@@ -610,11 +610,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   FTPES waits for a certificate the camera trusts.
 - **PTP/IP** (`camera::ptpip`) carries the session USB carries, its transport framing each operation as PTP/IP packets and each answer back as a USB container, so the session never knows which link it runs on.
   With Access Authen. on the camera runs an SSH server that takes the user and password it shows by keyboard-interactive login, and the system `ssh` forwards a local port to the camera's PTP/IP as a master in the background (`camera::ssh`), which the link holds, so the forward ends with the session.
-  Should colibri be killed, the master ends by itself once nothing went through it for half a minute (`ControlPersist`), while PTP/IP's two connections keep it up for as long as a session stands.
+  Should violetear be killed, the master ends by itself once nothing went through it for half a minute (`ControlPersist`), while PTP/IP's two connections keep it up for as long as a session stands.
   The forward's folder it leaves in the temp dir goes as the user's next camera connects over Wi-Fi, since the kernel lets go of the lock held in it with the process that died.
   The camera crate's `wifi` example said go on the a7C II on 2026-12-19, with OpenSSH 7.9, an ECDSA key, keyboard-interactive login and aes128-ctr, the forward up in 1.3 s, PTP/IP in 121 ms, its 391 settings read in 30 ms and a live-view frame in 117 ms.
   The camera's key is read first through `ssh-keyscan`, so its fingerprint can be compared before anything is sent, and ssh then trusts that key alone from a known_hosts file of the forward's own with `StrictHostKeyChecking=yes`, so a key that changed after the scan still stops the login (user decision 2026-12-19).
-  The password reaches colibri's askpass through a unix socket in a folder of the forward's that only the user may enter, so it never stands in a file or an environment variable, and a wrong one is not tried again (`NumberOfPasswordPrompts=1`).
+  The password reaches violetear's askpass through a unix socket in a folder of the forward's that only the user may enter, so it never stands in a file or an environment variable, and a wrong one is not tried again (`NumberOfPasswordPrompts=1`).
   Against a stand-in SSH server with the system ssh 10.2, a wrong password was refused after its one prompt, a key that changed stopped ssh before it asked, and a login took 0.1 s (2026-12-19).
   Its tests drive it through a responder on localhost in front of the fake camera, behind a forward that stands in for ssh's.
 - **The login without an `ssh` program** (`camera::login`), which Android lacks, goes through the russh crate behind the crate's feature `login`.
@@ -678,9 +678,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A shot read over USB or PTP/IP is not compared, as the camera hands each over once, while a file fetched from its card is compared as an upload is.
 - **An original takes its small copy's place** (`import::other_size`), as an a7C II with its Remote Shoot Setting at 2M sends a JPEG of 1616 by 1080 at once and FTP Transfer the original later (user decision 2026-12-26).
   It keeps the small copy's name and sidecar, so its rating, flag, label, tags, caption and place stay, and a RAW that comes with it lands beside it under the same name.
-  The two are of one shot as partners are, both JPEGs of one shape but for the camera's rounding to blocks of 16 pixels, and the small copy holds the EXIF thumbnail and the colour profile the original holds, which a save of colibri's drops and adds, so one edited and saved over stays and the original lands beside it.
+  The two are of one shot as partners are, both JPEGs of one shape but for the camera's rounding to blocks of 16 pixels, and the small copy holds the EXIF thumbnail and the colour profile the original holds, which a save of violetear's drops and adds, so one edited and saved over stays and the original lands beside it.
   The small copy goes to the Trash through GIO as a deleted photo does, and where the Trash refuses it, as GIO does on a `/tmp` of tmpfs, or on the phone, whose core has none, both stay as before.
-  A copy of it lies beside its name as `.colibri-small-<name>` until the original landed, so a landing that fails puts it back, one a crash cut short is finished by the shot's next landing, and a walk removes such a copy once it is a day old.
+  A copy of it lies beside its name as `.violetear-small-<name>` until the original landed, so a landing that fails puts it back, one a crash cut short is finished by the shot's next landing, and a walk removes such a copy once it is a day old.
   A small copy that comes after its original is let go of, and its partner lands beside the original.
 - **Packages** are a `.deb` and an `.rpm` (user decision 2026-12-26), which `make deb` and `make rpm` pack from what `make install` puts under `/usr`, with both servers required and the symbols in a package of their own.
   The distribution's own tools name the libraries the binaries link, so a package is built on the distribution it is for, which `build-aux/native-package.sh` does in a container.
@@ -709,11 +709,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ## Command line
 
-- `colibri-cli` (`apps/cli`) searches, culls and edits a library without the window, so scripts and agents in a terminal can work on it, and it links no GTK.
+- `violetear-cli` (`apps/cli`) searches, culls and edits a library without the window, so scripts and agents in a terminal can work on it, and it links no GTK.
 - Each command prints a table, or one JSON object a line with `--json`.
   A table leaves out the columns no row fills, and on a terminal it cuts each line at the edge as `ps` does, so that nothing wraps and only a pipe or `--json` gets every field whole.
-  It exits with 0, with 1 after an error it explains in one line on stderr (`colibri-cli: cannot …`), and with 2 on a usage error, as clap does.
-- `query` and `meta` take the library first, which may be left out where `$COLIBRI_LIBRARY` names one, as in a colibri terminal.
+  It exits with 0, with 1 after an error it explains in one line on stderr (`violetear-cli: cannot …`), and with 2 on a usage error, as clap does.
+- `query` and `meta` take the library first, which may be left out where `$VIOLETEAR_LIBRARY` names one, as in a violetear terminal.
   The first argument then names the library only where it is that library or a folder outside it, so neither a search word nor a folder of the library, as `2025/2025-08 Alps`, reads as one.
 - `query` and `meta` walk the library once on their own thread (`Library::open_once`), so they read an index brought up to date, at a stat a photo where it was current already.
   No worker watches the library or runs the analysis pass meanwhile, so a command quits once it has answered and leaves the measuring to the app and to `serve`.
@@ -727,7 +727,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A preset is laid onto the defaults as the Edit pane lays one onto a photo, so its spots and geometry stay out, and `presets` lists the config's.
   `--set` refuses a misspelt key and a number outside its slider's range, sets an unset crop whole and unsets it with `geometry.crop=none`.
   The ranges are a copy of the Edit pane's, since the CLI links no GTK.
-  A file's misspelt key is refused as well, while a preset's unknown key is passed over with a warning, as the app passes it over, since a newer colibri may have written it.
+  A file's misspelt key is refused as well, while a preset's unknown key is passed over with a warning, as the app passes it over, since a newer violetear may have written it.
 - `mcp` serves a library to an AI agent as tools over the Model Context Protocol, on stdin and stdout with its log on stderr, through `rmcp` as accent's server does.
   The tools are `library_overview`, `search_photos`, `read_metadata`, `view_photo`, `list_adjustments`, `change_metadata` and `edit_photos`, each calling what the command of its kind calls, and `--read-only` leaves out the last two.
   Each call opens the library as a command does, beside an open window or with none, and one tool works at a time, since a render takes every core.
@@ -743,28 +743,28 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - `hold`, `attach`, `kill` and `held` are the holder of the app's shells (Terminal), and `attach` exits with the shell's status, with 0 when its terminal closes, with 253 when another terminal takes the shell over and with 254 when it fails on its own account.
   With `--unshown`, as a tab runs it, it leaves a shell that a terminal shows there and exits with 253 too.
 - Its tests run the binary on a copy of the drills' generated library in a temp dir, with the XDG folders inside it, and so do those of the remote and WebDAV crates.
-  Only `make test` names that library, so a plain `cargo test` skips them and says so, where running the generator from the tests took 43.5 s for colibri-cli's after a core change.
+  Only `make test` names that library, so a plain `cargo test` skips them and says so, where running the generator from the tests took 43.5 s for violetear-cli's after a core change.
 
 ## Remote libraries
 
 - A library on a host over ssh follows accent's remote vaults (`crates/api`).
   The system `ssh` holds one ControlMaster per host (`ControlMaster=auto`, `ControlPersist=60`), so `~/.ssh/config`, ProxyJump and the agent stay ssh's job and two libraries on one host share one login.
   A library on an sshfs mount needs none of this, since it is read as a local one.
-- The host runs `colibri-cli serve <library>`, which opens the library as the app does but with `Library::open_served_at`, so its index lives in the host's `~/.cache/colibri/` and its thumbnails in the host's `~/.cache/thumbnails`.
+- The host runs `violetear-cli serve <library>`, which opens the library as the app does but with `Library::open_served_at`, so its index lives in the host's `~/.cache/violetear/` and its thumbnails in the host's `~/.cache/thumbnails`.
   The host's files and sidecars stay the truth, and the server writes nothing into the library but the sidecars `set_meta` and `edit_meta` ask for, the names a batch rename gives, the deletes Delete asks for and the photos an import sends.
-- **The server is uploaded** by a connection, the static musl `colibri-cli` built for the machine `uname -sm` names, to `~/.cache/colibri/server/colibri-cli-<hash>` on the host.
+- **The server is uploaded** by a connection, the static musl `violetear-cli` built for the machine `uname -sm` names, to `~/.cache/violetear/server/violetear-cli-<hash>` on the host.
   The hash is the blake3 of every build's SHA-256, so the host's copy is named before the host says what it runs, a rebuild is uploaded once, and an upload removes the older builds no process runs.
   It lands in a temp file of its own that is renamed into place only once its length checks out, so a cut upload never runs, and a host other than Linux on x86_64 or aarch64 is refused with what it runs.
   Two windows opening one host take turns at making it ready, through a lock on a file beside the master's socket, so the second adopts the first's master and finds its upload, where both would otherwise dial and upload at once.
   A host with `xz` is sent the XZ archive `make server` packs beside the binary and unpacks it into that temp file, while a host without it gets the binary itself, as accent sends its servers.
-  An installed colibri holds the archive alone and unpacks it for such a host (`xz4rust`), which takes 47 MB off what a package installs.
+  An installed violetear holds the archive alone and unpacks it for such a host (`xz4rust`), which takes 47 MB off what a package installs.
   The archive goes out only where the sums beside it name both it and the binary by their SHA-256 and the binary's length, since a rebuild can leave an older archive behind that would otherwise go out under the new hash.
   Piped through a link slowed to 0.7 MB/s, about what a VPN gave, into the host's `xz -dc`, the x86_64 server took 6.3 s as its 4.2 MB archive where its 14.0 MB took 20.3 s (2026-12-17).
-- **`make server`** builds both servers with `cargo zigbuild` into `target/<arch>-unknown-linux-musl/server/colibri-cli`, since the bundled SQLite needs a musl C compiler, which zig brings without root.
+- **`make server`** builds both servers with `cargo zigbuild` into `target/<arch>-unknown-linux-musl/server/violetear-cli`, since the bundled SQLite needs a musl C compiler, which zig brings without root.
   Cargo's `server` profile builds them with full LTO and the thin crates at "s", 13.6 MB for x86_64 and 10.4 MB for aarch64 (2026-12-14).
-  Each is packed beside itself as `colibri-cli.xz` with its sums in `colibri-cli.xz.sha256`, written last, so a cut run leaves no sums that name the new archive.
-  The app finds them as accent does, nothing embedded in it, looking up to four folders above its binary in `lib/colibri/colibri-cli-<arch>`, where an install puts their archives and sums, and in a development build's target folder (`ssh::server_places`).
-- **Prompts** go to the program `ssh::set_askpass` names, which ssh runs with `COLIBRI_ASKPASS` set for a passphrase or an unknown host key, as accent's window answers them in a dialog.
+  Each is packed beside itself as `violetear-cli.xz` with its sums in `violetear-cli.xz.sha256`, written last, so a cut run leaves no sums that name the new archive.
+  The app finds them as accent does, nothing embedded in it, looking up to four folders above its binary in `lib/violetear/violetear-cli-<arch>`, where an install puts their archives and sums, and in a development build's target folder (`ssh::server_places`).
+- **Prompts** go to the program `ssh::set_askpass` names, which ssh runs with `VIOLETEAR_ASKPASS` set for a passphrase or an unknown host key, as accent's window answers them in a dialog.
   Without one the master dials in BatchMode, so a test or a command line fails at a prompt and never waits on one nobody sees.
   `RemoteLibrary::connect_quietly` dials in BatchMode whatever is set, so a reconnect nobody asked for never puts up a passphrase dialog.
   Every one-shot command runs in BatchMode over the master, and an address whose host or login begins with a dash is refused, since ssh would read it as an option.
@@ -792,10 +792,10 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Delete** deletes for good through `delete`, since the host's server has no trash, each photo with the files `trash::files` names, a photo that stays keeping its sidecars, and the host's watcher then tells the window they are gone.
 - **Duplicates** are read and hashed on the host through `duplicates`, whose index keeps each hash for the next find, and geotagging reads the GPX track here and sends the places of a run in one call, `geotag`, whose answer names each photo it could not write.
   The quality scan and similar photos are reads of the host's index, so they work as on a local library.
-- **The drills** open a library through `RemoteLibrary::on_pipe` (the `test-server` feature), the `colibri-cli serve` beside the app on a local pipe with a local `sh` fetching the bytes, since neither development machine logs into itself over ssh without a prompt.
+- **The drills** open a library through `RemoteLibrary::on_pipe` (the `test-server` feature), the `violetear-cli serve` beside the app on a local pipe with a local `sh` fetching the bytes, since neither development machine logs into itself over ssh without a prompt.
   Only ssh itself is left out of what they run.
 - **Bytes never travel in the protocol**, as in accent, since base64 through a JSON parser is neither fast nor debuggable.
-  `thumbnail` and `read` answer where the bytes are on the host and their etag, and a `cat` over the master fetches them into `~/.cache/colibri/remote/<host>/` unless a copy at that etag is there.
+  `thumbnail` and `read` answer where the bytes are on the host and their etag, and a `cat` over the master fetches them into `~/.cache/violetear/remote/<host>/` unless a copy at that etag is there.
   Each copy is named by a hash of its host path and its etag, so a hit costs one round trip, a changed file gets a new name, and nothing from the wire picks where a copy is written.
   A copy lands in a temp file renamed into place once its length matches the etag, and four `cat`s run at once, well under the ten sessions sshd gives a connection.
   The grid asks `thumbnails` for a batch of photos in one call, whose answer names each thumbnail in a part of its own as the host has it ready, and the copies the cache lacks come in waves over the master.
@@ -810,22 +810,22 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ## Nextcloud
 
-- A library on Nextcloud, or on any WebDAV server, opens through a client of colibri's own (`crates/dav`), so neither gvfs nor GNOME Online Accounts mounts it (user decision 2026-12-14).
-  It is a crate of its own, since `colibri-cli` links `colibri-api` and the static server uploaded to each host would otherwise carry an HTTP and TLS stack it never uses.
+- A library on Nextcloud, or on any WebDAV server, opens through a client of violetear's own (`crates/dav`), so neither gvfs nor GNOME Online Accounts mounts it (user decision 2026-12-14).
+  It is a crate of its own, since `violetear-cli` links `violetear-api` and the static server uploaded to each host would otherwise carry an HTTP and TLS stack it never uses.
 - `DavLibrary` opens with the address of the library's root, as `https://cloud.example/remote.php/dav/files/me/Photos`, a login and an app password, which the window keeps in the keyring.
   A login the server refuses with a 401 fails as `Error::Login`, a kind of its own, so the window asks to sign in again and never mistakes it for an address that is no WebDAV folder.
-- **Signing in** follows Nextcloud's Login Flow v2 (`login`), where the server answers a page to sign in at in the browser and an address to poll, and the poll answers the server, the login name and an app password named after colibri.
+- **Signing in** follows Nextcloud's Login Flow v2 (`login`), where the server answers a page to sign in at in the browser and an address to poll, and the poll answers the server, the login name and an app password named after violetear.
   Both addresses have to be on the server typed, so a server cannot send the password elsewhere.
   A login name may be an email address while the files lie under the user's id, so the id comes from the OCS API with the new password before the library's address is made.
 - **`list_folders`** lists the folders directly in a folder, one level a request, as the window's folder chooser walks an account a level at a time.
-  It offers the reads and writes of `Library` and `RemoteLibrary` with colibri-api's errors, so a window holds any of the three behind one type.
+  It offers the reads and writes of `Library` and `RemoteLibrary` with violetear-api's errors, so a window holds any of the three behind one type.
   The server's files and sidecars stay the truth, and nothing but the sidecars `set_meta` and `edit_meta` write, a batch rename's journal and the photos an import sends is ever written there, while Delete deletes photos with their sidecars and a batch rename gives both new names.
 - **HTTP** is ureq 3, blocking and with no async runtime, over rustls with aws-lc-rs, the provider rustls maintains since it deprecated ring's for lacking post-quantum key exchange.
   TLS trusts the system's root certificates through `rustls-native-certs`, as GNOME's own apps do, so a server signed by the user's own CA works once the system trusts it.
   The stack adds 18 crates and about 4.1 MB to a stripped binary, where ring would have added 2.0 MB (2026-12-14).
   The login goes as HTTP Basic authentication with every request, so an `http://` address is refused unless it names this machine.
   A request waits 10 s for its connection and 30 s for each next byte either way, as the ssh remote's calls wait from the last byte read.
-- **The index** is the core's own SQLite file in `~/.cache/colibri/index/`, named by a hash of the address and written through the core's `index::put` as a local walk writes it.
+- **The index** is the core's own SQLite file in `~/.cache/violetear/index/`, named by a hash of the address and written through the core's `index::put` as a local walk writes it.
   The walk keeps the etag of each folder it listed and of each photo it read in two tables of its own in that file, written in the same transactions as the rows, so an index the core rebuilds loses both at once.
 - **The walk** lists each folder with `PROPFIND` at `Depth: 1`, since Nextcloud refuses `infinity`, and asks for the etag, the mtime, the size, the kind and Nextcloud's `oc:fileid`.
   Nextcloud's folder etags move whenever anything below them does, so a folder whose etag has not moved is skipped whole, and a walk of an unchanged library costs one request.
@@ -865,7 +865,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Thumbnails** are Nextcloud's previews (`/index.php/core/preview?fileId=…&x=…&y=…&a=1`), asked for by the file's id from the walk.
   Where the server makes none, as a plain WebDAV server or Nextcloud without a provider for the format, the photo is fetched and its thumbnail made here (`thumb::png`), never into the shared `~/.cache/thumbnails`, whose keys name local files.
   Nextcloud's 404 is kept as an empty copy in the cache under the preview's name, so a photo it makes no preview of is not asked for again at that etag, and so is a preview of a kind the core does not decode, while an answer that is no image, as a proxy's login page, is not kept.
-- **Bytes** go into colibri-api's etag cache in `~/.cache/colibri/dav/<hash of the address>/`, so the loupe and the editor decode a local copy.
+- **Bytes** go into violetear-api's etag cache in `~/.cache/violetear/dav/<hash of the address>/`, so the loupe and the editor decode a local copy.
   A copy is named by a hash of its path and of the etag the last walk read, a preview by the size asked for too, so a hit costs no request.
   A preview's copy takes the extension of the kind of image the server sent, JPEG, PNG, WebP or GIF, since the core's decoder goes by it, and is found again under each.
   A copy is fetched with `If-Match`, so its bytes are those its etag names, and a file changed on the server since the last walk is refused until the next poll has seen it.
@@ -874,7 +874,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Nextcloud moves what is deleted under the user's files into their trash bin while its files_trashbin app is on, as that app wraps every delete of the files' storage, so there the question offers to move the photos to Nextcloud's trash and the toast says they went there.
   The library reads `files.undelete` from the server's capabilities (`/ocs/v2.php/cloud/capabilities`) as it opens, and a plain WebDAV server, or one whose answer does not say so, deletes for good after a "Delete Permanently?" question.
 - **A batch rename** (`moves`) sends a `MOVE` for each file with `Overwrite: F`, so the server refuses a name that something holds.
-  Its journal lies in the library's root on the server as `.colibri-rename-<pid>-<n>.dav-journal`, so whichever machine walks the library next finds it, and the other ending keeps a folder a sync client holds of the library from playing it back.
+  Its journal lies in the library's root on the server as `.violetear-rename-<pid>-<n>.dav-journal`, so whichever machine walks the library next finds it, and the other ending keeps a folder a sync client holds of the library from playing it back.
   A file is told by its `oc:fileid`, which Nextcloud keeps through a rename, and on a server without one by its size and mtime.
   A `MOVE` whose answer got lost may still reach the server, so each carries an `If` that names the journal at the etag its run wrote it at, and whoever plays the journal back first writes it anew under `If-Match`, after which the server refuses what is left of the run.
   Each writing of a journal holds a number of its own, so its etag moves on a server too whose etags are hashes of the content.
@@ -882,11 +882,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Once an answer is missing nothing more is asked, since what the server did is unknown, and the next walk puts every file back or finds the run finished, and says so as `Event::PutBack`.
   A `MOVE` the server refuses with a 4xx, as Nextcloud's 423 does for a locked file, surely left its file where it was, so a run then puts the others back at once and a journal played back goes on with them.
   A journal that a refusal or a broken link kept from its end is tried again after one more walk, then after three, seven and so on, since a file may stay locked for long and each try writes the journal anew.
-  A journal that waits for a taken name is played back once and then lies there until colibri starts next, or for a day where another machine finds it, so the walks in between move nothing on the server.
+  A journal that waits for a taken name is played back once and then lies there until violetear starts next, or for a day where another machine finds it, so the walks in between move nothing on the server.
   Each walk looks for a journal as it lists the root, waits for a rename of this window and lets go of a listing one crossed.
   The index takes the new names with the etags the photos had, which Nextcloud keeps, so no photo is read again.
   A journal is removed past Nextcloud's trash bin (`X-NC-Skip-Trashbin`), which would keep one of each rename otherwise.
-- **An import** (`upload`) sends each photo by a `PUT` under a hidden name in its folder, `.colibri-import-<second>-<random>` with the photo's extension, then its sidecars, and at last gives it its own name by a `MOVE` with `Overwrite: F`, so nobody sees half a photo and nothing there is replaced.
+- **An import** (`upload`) sends each photo by a `PUT` under a hidden name in its folder, `.violetear-import-<second>-<random>` with the photo's extension, then its sidecars, and at last gives it its own name by a `MOVE` with `Overwrite: F`, so nobody sees half a photo and nothing there is replaced.
   A missing folder is made by a `MKCOL` once for the whole import.
   The mtime goes along as `X-OC-Mtime`, which Nextcloud keeps in whole seconds, while a plain server may drop it, and a photo without a capture time in its metadata, as a screenshot, is then sent again by a second import.
   An upload that fails is taken back at once, and one whose link broke off as the next walk or the next plan finds the server again.
@@ -966,7 +966,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A photo the walk of a library elsewhere has listed and not yet read has its row already, by its name among the others and dimmed until its photo lands, so a folder's rows keep their places as the walk goes on (user decision 2026-12-17).
   Such a row picks nothing and opens no menu, as the index does not hold its photo yet.
 - The folders are read again with the grid, after a burst of the library's news.
-- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal on a folder, which opens a shell in it, Open in Files in a library here, which asks the file manager on the session bus to show the folder (`org.freedesktop.FileManager1`) and opens it with the default app for a folder only where nothing answers there, since that default may be colibri (user decision 2026-12-22), and Hide from Grid, or Show in Grid on a hidden one, on every folder but the root, and is the photo menu on a photo, which it picks first, as the photo menu acts on the photos in front.
+- A row's menu, by a right click, the Menu key or Shift+F10, holds Open in Terminal on a folder, which opens a shell in it, Open in Files in a library here, which asks the file manager on the session bus to show the folder (`org.freedesktop.FileManager1`) and opens it with the default app for a folder only where nothing answers there, since that default may be violetear (user decision 2026-12-22), and Hide from Grid, or Show in Grid on a hidden one, on every folder but the root, and is the photo menu on a photo, which it picks first, as the photo menu acts on the photos in front.
   The photo menu's Show in Files shows a photo selected in its folder, which is another act, so a folder's says Open.
 - A folder hidden from the grid stays in the tree with its row dimmed, and picking it or a folder inside it shows its photos as any folder's (user decision 2026-12-16).
   Every listing of a folder above it leaves its photos out, the grid of a parent and of the whole library, the timeline, the map, the duplicates, the similar photos, the quality scan and Go to Photo.
@@ -1286,7 +1286,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - The details are a grid of names and selectable values under Photo (taken, size, file size), Camera (camera, lens, focal length, aperture, shutter, ISO) and Location (coordinates and altitude), each only where the file or the sidecar says it.
   Tab passes the values and the photo's name, where GTK would select their text, while a click still gives one the keyboard for `Ctrl+C`.
 - Show on Map brings up the map close on the photo's place, and Clear Place takes the sidecar's place off, with Undo in the toast (`place.rs`).
-  A place in the photo's own EXIF cannot be cleared, since colibri never writes into a photo, so the button says why it is off where only the EXIF holds one, and the EXIF's place shows again once the sidecar's is gone.
+  A place in the photo's own EXIF cannot be cleared, since violetear never writes into a photo, so the button says why it is off where only the EXIF holds one, and the EXIF's place shows again once the sidecar's is gone.
 - Under the Tags entry stand the tags suggested for the photo by what it shows, each a flat button with a plus that adds it, and nothing is written before one is pressed (`suggest.rs`, user decision 2026-12-25).
   The tag lands as the pane's other edits do, also on the partners of a closed stack and as one step of the history, after what is typed in the entry and not saved yet.
   A click leaves the keyboard where it was, while Enter or Space hands it on to the next suggestion and from the last one back to the entry.
@@ -1342,7 +1342,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Save As refuses a name and a folder that are the photo itself and says that Overwrite Original saves over it, while a batch plan names such a photo in the error colour and never writes it.
 - A save that makes its folder inside the library hides it from the grid as it starts, so the default `edited` never doubles the grid, and its toast says so (user decision 2026-12-16).
   One into a folder that is there already leaves it as it is.
-- Overwrite Original… asks first and drops the photo's edits once the file holds them, and it is offered only for the formats colibri writes, so never for a RAW.
+- Overwrite Original… asks first and drops the photo's edits once the file holds them, and it is offered only for the formats violetear writes, so never for a RAW.
 - Copy Edits and Paste Edits (`Ctrl+Shift+C`, `Ctrl+Shift+V`) carry the adjustments from one photo onto the loupe's photo or the grid's selection, leaving out the spots and the geometry, which belong to the photo they were placed on.
   What lands is what differs from the baseline of the photo they were copied from, laid over each photo's own, so an untouched RAW's contrast neither reaches a JPEG nor leaves a RAW (user decision 2026-12-19).
 - A preset holds the same, saved by name from the Edit pane into the config's `presets`, and Apply a Preset to the Selection… lays one, or none, onto the grid's selection and saves the photos into a folder, a bar below the dialog's page counting them, in sight however short the window is, and a toast saying how it went.
@@ -1417,7 +1417,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Turning the switch off brings back what the stage would show otherwise, the live view or why no camera is connected.
   Camera and Connect over Wi-Fi… turn it off as well, but not while a file is coming in, which a toast says.
   The password is made once and kept in the keyring for the whole app (user decision 2026-12-24), so it is typed on the camera a single time.
-  A keyring that is missing, refuses or stays locked says so once, and the password then lasts until colibri quits, while a failed lookup never writes over one the keyring may still hold.
+  A keyring that is missing, refuses or stays locked says so once, and the password then lasts until violetear quits, while a failed lookup never writes over one the keyring may still hold.
   Its shots land in the folder and by the template a USB session's do, `{seq}` counting from the first free number since the switch went on.
   A port another program holds turns the switch back off with a toast.
 - Connect over Wi-Fi…, in the palette and beside Try Again, opens a dialog for a camera on the network (user decisions 2026-12-19), which says to turn PC Remote on with Access Authen. on and to take the USB cable out, as the camera answers over Wi-Fi only then.
@@ -1425,8 +1425,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The address is typed or picked among the cameras logged in to before, which logs in with the password the keyring keeps or asks for it where it keeps none.
   The trash button on such a camera's row forgets it at once with its key and its password (user decision 2026-12-23), as the one in Preferences does.
   What the dialog says, as Logging in… or why a login failed, stays in view below the rows however many cameras are listed.
-- A MAC address, which Access Authen. Info shows, reads with colons or dashes in either case and names the camera in one form, lower case with colons (user decision 2026-12-23), so that the config, colibri's known_hosts and the keyring find it again.
-  It is found at an IP address anew each time the key is read or ssh logs in (`colibri_camera::mac`), so Reconnect finds a camera that came back at another address.
+- A MAC address, which Access Authen. Info shows, reads with colons or dashes in either case and names the camera in one form, lower case with colons (user decision 2026-12-23), so that the config, violetear's known_hosts and the keyring find it again.
+  It is found at an IP address anew each time the key is read or ssh logs in (`violetear_camera::mac`), so Reconnect finds a camera that came back at another address.
   The kernel's neighbour table (`/proc/net/arp`) names the address of a device this machine talked to lately, and where it names none that answers, one empty UDP datagram to each address of the networks this machine is on over Ethernet or Wi-Fi, a /24 around its own address at most, has the kernel ask each by ARP while the table is read again for two seconds.
   A network whose address a bridge holds is among them where a port of the bridge is such an Ethernet, while a VPN and the bridge of containers or virtual machines alone are not.
   The table keeps an address for a while after its device left, so an address is taken only once the camera's SSH port answers or refuses there within a second, which only the camera holding that address now does, as a connection to an address the table names goes to the MAC it names.
@@ -1438,7 +1438,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A link that drops ends the session with what dropped and Reconnect, which logs in again with what the dialog was given, while Camera looks on USB again.
   Where the camera then offers another key, Reconnect opens the dialog at the page of that key, which stops or asks as it does for Connect.
 - A camera logged in to is kept app-wide, so every window and library sees it.
-  Its address, user and fingerprint go into the config's `[[camera]]` tables and its key into a known_hosts file of colibri's own in the state directory, never `~/.ssh/known_hosts`, and Remember keeps its password in the keyring as Nextcloud's app passwords are kept, filed under colibri's id, its address and its user.
+  Its address, user and fingerprint go into the config's `[[camera]]` tables and its key into a known_hosts file of violetear's own in the state directory, never `~/.ssh/known_hosts`, and Remember keeps its password in the keyring as Nextcloud's app passwords are kept, filed under violetear's id, its address and its user.
   A keyring that refuses the password says so once and the session goes on, and with Remember off the keyring is not asked.
   A key is one camera's whatever address names it, so a camera remembered by its IP address and connected by its MAC address later is kept under the newer one alone, in the config, in known_hosts and in the keyring.
   An open dialog lists the cameras as the config changes, so one remembered or forgotten in another window comes and goes there too.
@@ -1483,7 +1483,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   GLib's `TimeZone` reads the zones from the tzdata, which the GNOME runtime ships too.
   The largest gap starts at the track's own as a track is read (Architecture).
   A scroll over the dialog's spin buttons scrolls the dialog and leaves their values as they are (user decision 2026-12-17).
-- The preview draws the track on a small map with the photos it places as dots, its line drawn by colibri as libshumate's ends at the antimeridian, counts the photos placed and lists each photo left with why, whether it has a place already, was taken outside the track or in a gap of it, or has no capture time.
+- The preview draws the track on a small map with the photos it places as dots, its line drawn by violetear as libshumate's ends at the antimeridian, counts the photos placed and lists each photo left with why, whether it has a place already, was taken outside the track or in a gap of it, or has no capture time.
 - In a dialog narrower than 544 px, as in a window of 360 px, the small map gives way down to 300 px with the track fitted to that, and the clock's spin buttons stand upright side by side, as GNOME Clocks has them.
 - Apply writes the places on the window's writer through `Library::geotag`, on the host for a library over ssh, or over WebDAV through `edit_meta` photo by photo, and gives the grid's items their places at once, as Undo writes what changed from what an item holds.
   A toast says how many photos it placed, and how many could not be with why the first could not, and its Undo writes back the place each photo written held before.
@@ -1506,32 +1506,32 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each page is turned to its photo's shape as its edits leave it, and the photo is fitted to the printable area and centred in it, or fills it and loses its edges with Fill the Page in the dialog's Layout tab.
 - A page is drawn once the dialog has named the printer and the paper, as `draw-page` defers its drawing while the core renders the photo whole with its unsaved edits on a worker.
   The render is shrunk to the printable area at the printer's resolution but never under 300 dpi, since an export to a PDF reports its 72 points to the inch, and it is drawn with cairo as it lands.
-- The next print starts from the printer, settings and layout of the last one, while colibri runs.
+- The next print starts from the printer, settings and layout of the last one, while violetear runs.
 - Under Xvfb the dialog takes no input, so the print drill exports the same pages to a PDF through the operation's `export-filename`.
 
 ### Terminal
 
 - A `vte4::Terminal` in a tab, after accent's, so a user or an agent can work on the library's files beside the photos.
   New Terminal (`Ctrl+J`, `win.terminal`, the primary menu) opens one in front at the library root, or at home without a library, and Open in Terminal on a folder's row opens one in that folder, the keyboard on it either way.
-- Every shell is held by `colibri-cli hold` (Architecture) and reached through `colibri-cli attach` in the tab's pty, so Close Tab or the tab's × ends the shell, while closing the window or opening another library only lets go of it.
+- Every shell is held by `violetear-cli hold` (Architecture) and reached through `violetear-cli attach` in the tab's pty, so Close Tab or the tab's × ends the shell, while closing the window or opening another library only lets go of it.
   Where a program runs in the shell, Close Tab first asks in an `AdwAlertDialog`, Close Terminal?, whose default and close response is Cancel beside a destructive Close, as accent asks before it ends a terminal editor.
   The window closing asks the same as Close Window?, and a library opening in it as Close Terminal? or Close Terminals?, where they would end a shell with a program running, one of no library or one that no holder holds, and the question names the program or counts the terminals.
   It comes first, then the one about edits not saved and last the one about shots of the camera that cannot be saved, and nothing is given up before the last of them is answered, so a Cancel at any keeps the programs, the edits and the shots alike (`Window::give_up`).
   A library elsewhere asks all of this only as it lands, since a program, an edit or a shot may come while it connects, and a Cancel then lets the connection go.
   One that lands while the window asks something already is let go with a toast.
   Opening the library again puts each of its held shells back in a tab behind the one in front, oldest first and titled with the title it last set, then each shell the holder lost, as to a reboot, started again in the folder it last reported, and attaches it once it is first shown, so its screen is replayed at the size it keeps.
-  A shell that the window of another colibri process shows, or lists in a tab not shown yet, stays there, and the tab of one that another terminal takes over closes with a toast.
+  A shell that the window of another violetear process shows, or lists in a tab not shown yet, stays there, and the tab of one that another terminal takes over closes with a toast.
   A shell of no library ends with its window or as a library opens, since nothing would attach it again.
-- The shell gets `COLIBRI_LIBRARY`, the library's root, and the app's own folder first on its `PATH`, so it runs the `colibri-cli` beside the app, an installation's or a build's in `target/`, and `colibri-cli query 'rating:>=4'` searches the library it was opened on.
-  `COLIBRI_CLI` names that `colibri-cli` as well, for a script in a shell whose rc file builds `PATH` anew.
-  Without `colibri-cli` there the tab runs `$SHELL` unheld and says so once a window.
+- The shell gets `VIOLETEAR_LIBRARY`, the library's root, and the app's own folder first on its `PATH`, so it runs the `violetear-cli` beside the app, an installation's or a build's in `target/`, and `violetear-cli query 'rating:>=4'` searches the library it was opened on.
+  `VIOLETEAR_CLI` names that `violetear-cli` as well, for a script in a shell whose rc file builds `PATH` anew.
+  Without `violetear-cli` there the tab runs `$SHELL` unheld and says so once a window.
 - A focused shell keeps the keyboard, so the application's chords are taken away as it gets the keyboard, all but New Terminal, Close Tab and those with Control and Shift, and Ctrl+Z, Ctrl+P, F2 or the primary menu's F10, which mc binds, reach the shell.
   `Ctrl+Shift+C` and `Ctrl+Shift+V`, which copy and paste edits elsewhere, copy and paste its text, and `Ctrl+Page Up` and `Ctrl+Page Down` step through the tabs.
 - Its text, background and sixteen colours come from the theme (`theme::terminal_colors`), Ayu's for Light and Dark and Solarized's own for Solarized, since VTE's palette is arithmetic and its blue stands at 1.41:1 on the dark background.
   They follow a theme picked and the system turning dark, and the font is the system's monospace one, which `Ctrl+plus`, `Ctrl+minus`, `Ctrl+0` and Ctrl+scroll zoom.
   The cursor is an underline, so the character under it stays readable, and the view is inset 12 px either side, as a terminal is a grid and not prose.
 - `http`, `https` and `mailto` URLs, OSC 8 links among them, are links that Ctrl+click opens, while no other scheme is ever launched, as a shell's output is untrusted.
-- A path to a folder or a photo of the library is a link too, absolute, from home, from the shell's folder or from the library root, as `colibri-cli` prints its paths.
+- A path to a folder or a photo of the library is a link too, absolute, from home, from the shell's folder or from the library root, as `violetear-cli` prints its paths.
   A cell of a table, a run of text between two blanks, is tried whole first, so a path with spaces in it is found, and a path without spaces after it.
   It lights up only once it is found, since VTE lights every match of a pattern it holds, and Ctrl+click shows the folder in the grid or opens the photo in the loupe.
   A photo the index has yet to list, as one the shell has just written, opens once the grid lists it, within 5 s.
@@ -1558,7 +1558,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Primary menu
 
 - It holds what the window does whichever photo is in front, after accent's `primary_actions`.
-  Its sections hold Open Folder…, Open File…, Open Remote Library…, Add Nextcloud Account… and Open Recent…, then Import… and Camera, then Map, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then New Terminal, then Preferences, Keyboard Shortcuts, About Colibri and Quit, and `F10` opens it.
+  Its sections hold Open Folder…, Open File…, Open Remote Library…, Add Nextcloud Account… and Open Recent…, then Import… and Camera, then Map, Find Duplicates…, Find Similar Photos… and Find Blurred or Badly Exposed…, then New Terminal, then Preferences, Keyboard Shortcuts, About Violetear and Quit, and `F10` opens it.
 - A photo's commands are its menu's and the palette's, and Save Search as Smart Album… is its `+` button's beside Smart Albums and the palette's.
 - Labels come from the action table, so the menus, the palette and Keyboard Shortcuts cannot disagree.
 - Keyboard Shortcuts lists the action table's chords and the keys the views handle themselves in the groups of the keyboard table below, and a test keeps every chord of the table in it.
@@ -1593,15 +1593,15 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A library elsewhere connects from the window it was asked from and gets its window once it has opened, so a connection that fails or is cancelled leaves none, and one that lands after another window has opened the library is let go and that window raised.
   A library that is connecting already is never connected to twice, so a second pick of it raises the window that waits for it.
 - Shift+Return or a click with Shift held in Open Recent opens the library picked in place of the window's own, once edits not saved there are given up, as accent's does.
-- New Window (`app.new-window`) opens the start screen, as accent's does, from the palette, from the launcher's menu through the desktop file's `new-window` action and from `colibri --new-window`, and a second New Window presents the one start screen there is.
+- New Window (`app.new-window`) opens the start screen, as accent's does, from the palette, from the launcher's menu through the desktop file's `new-window` action and from `violetear --new-window`, and a second New Window presents the one start screen there is.
 - Open Folder… (`Ctrl+O`, `win.open-folder`) asks for a folder in `GtkFileDialog`, and the main column's empty state offers it as a pill button beside Open File…, over Open Remote Library… and Add Nextcloud Account… and the recent libraries, each pair one over the other where a window is too narrow for it.
 - Opening titles the window with the library's name over where it is, a folder from home, `host:/path` over ssh or a Nextcloud folder on its server, and makes it the newest recent library and the one reopened at startup.
 - The recent list keeps ten libraries, newest first, each removable, a folder by its path beside a folder's icon and a library elsewhere by its address, `ssh://host/path` or a Nextcloud folder's WebDAV address, beside a server's.
   A folder found gone shows dimmed until it is removed, while a library elsewhere is never looked for, since drawing the list would then reach the network.
-- `colibri <folder>` opens that folder, or `colibri ssh://host/path` that library, and since colibri is a single-instance GApplication a second launch hands it to the running instance, which opens it as above.
+- `violetear <folder>` opens that folder, or `violetear ssh://host/path` that library, and since violetear is a single-instance GApplication a second launch hands it to the running instance, which opens it as above.
   While the window asks what it may give up (Terminal), a local folder handed to it opens in a window of its own, so the question stands as it was.
-  `colibri <photo>…` opens the photos with no library (Opening a single file).
-  Launched without one, colibri reopens the last library if it is still there, or connects to it again where it is elsewhere.
+  `violetear <photo>…` opens the photos with no library (Opening a single file).
+  Launched without one, violetear reopens the last library if it is still there, or connects to it again where it is elsewhere.
 - The library's events reach the main loop through a channel it awaits, never a polling timer, and those of a dropped library still on their way never reach the next one.
 
 ### Opening a library elsewhere
@@ -1609,7 +1609,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Open Remote Library… (`Ctrl+Shift+O`, `win.open-remote`) asks for an `ssh://[user@]host[:port]/path` address in a dialog that offers Connect only once the address reads, and says under it what is wrong otherwise.
   Connect shows each step under the address, the master dialled, the server checked or uploaded with how much of it went, and the library opened, while `RemoteLibrary::connect` works on a worker, and the dialog stays until the library is open or says why it is not.
   A recent library over ssh opens the same dialog and connects at once.
-- A passphrase or an unknown host key comes up in a dialog of its own (`askpass.rs`), the app run again by ssh with `COLIBRI_ASKPASS` set, which answers on stdout before anything else runs.
+- A passphrase or an unknown host key comes up in a dialog of its own (`askpass.rs`), the app run again by ssh with `VIOLETEAR_ASKPASS` set, which answers on stdout before anything else runs.
   A camera's login over Wi-Fi is answered there with no window, from the socket its forward names (Camera).
 - A link lost unasked shows a banner over the photos that counts down to the next attempt, after 1, 2, 4, 8 and 16 seconds and then every 30 seconds for ten minutes, with Reconnect Now, after accent's `reconnect.rs`.
   Those attempts ask nothing, so a passphrase the master needs again waits for Reconnect Now, a host that refuses the library stops them, and the views stay as they are across a reconnect.
@@ -1618,7 +1618,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The folder chooser then lists the account's folders a level at a time, each level a page of its own that Escape and the back button leave, and Open opens the level shown as the library.
   A recent Nextcloud folder opens with the password the keyring keeps, and a server that refuses it, or a keyring that keeps none, has the account signed in again before the folder opens.
 - **The keyring** keeps each app password through oo7, a Secret Service client in pure Rust that goes through the secret portal inside a Flatpak, as libsecret's headers are installed on neither development machine.
-  Each item is filed under colibri's id, the server and the login, so removing an account removes its own password, its config table and its folders from the recent libraries.
+  Each item is filed under violetear's id, the server and the login, so removing an account removes its own password, its config table and its folders from the recent libraries.
   The config's `[[nextcloud]]` tables keep the server, the login, the user's id and the folders opened, and never a password, and a keyring that does not take the password says so once the folder opens, so the next opening signs in again.
   The keyring is asked only as a Nextcloud folder opens or an account signs in, the last library reopened at startup among them, and the drills pass their test password in directly, as no Secret Service answers on their private bus.
   A camera logged in to over Wi-Fi with Remember on keeps its password the same way, its address in place of the server and its user in place of the login, asked as it is picked in Connect over Wi-Fi… or logged in to (Camera).
@@ -1628,7 +1628,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo's menu hides it and the palette leaves it out, as any command that does not apply (Palette).
   Those are Camera and Overwrite Original, which work on this machine, and over WebDAV Find Duplicates, which would download every photo, and Find Similar Photos and Find Blurred or Badly Exposed, whose analysis pass does not run there.
 - Save As saves a photo elsewhere from the copy the editor decoded into a folder here, the Pictures folder until another is picked, and writes the metadata the window holds, or its copyright alone, into a sidecar of its own beside the file, since the copy has none beside it.
-  That sidecar holds colibri's own fields alone, so what another tool wrote into the original stays behind.
+  That sidecar holds violetear's own fields alone, so what another tool wrote into the original stays behind.
   Apply a Preset to the Selection saves photos elsewhere into the same folder with the same metadata, each named from its row in the index as its file is not here yet.
 - A video elsewhere shows as its thumbnail in the loupe, since playing it would fetch it whole into the cache.
 - The window's sidecar writes are awaited before it lets go of a library for another, so a write crossing a slow link is never cut off and the main loop never waits on it.
@@ -1637,8 +1637,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 ### Opening a single file
 
-- `colibri photo.jpg`, a second launch's photo and Open File… (`win.open-file`), in the primary menu and on the start screen, open a photo in a window with no library, after accent's window without a vault, which shows it in the loupe while the arrows step through the other photos of its folder (user decision 2026-12-19).
-- Every photo named on the command line opens, as GNOME Files hands over the photos picked at once, those of one folder in one window on the first of them and those of each other folder in a window of their own, and the desktop file lists the image, RAW and video types colibri opens, so Files offers it for a photo (user decision 2026-12-19).
+- `violetear photo.jpg`, a second launch's photo and Open File… (`win.open-file`), in the primary menu and on the start screen, open a photo in a window with no library, after accent's window without a vault, which shows it in the loupe while the arrows step through the other photos of its folder (user decision 2026-12-19).
+- Every photo named on the command line opens, as GNOME Files hands over the photos picked at once, those of one folder in one window on the first of them and those of each other folder in a window of their own, and the desktop file lists the image, RAW and video types violetear opens, so Files offers it for a photo (user decision 2026-12-19).
 - The folder's own photos, and none of its subfolders', are read from the folder into an index held in memory (`Library::loose`), so nothing but their sidecars and a rename's journal while it runs is written to disk and the folder never becomes a library, a recent one or the one reopened at startup.
   A photo shows once there beside the file links to it, and a toast counts the photos left out for their names, as in a library.
   A watch of the folder alone, as the library's watcher watches each folder, brings in the photos another tool adds, removes or changes there as they land, and the photo in front reloads as it changes (user decision 2026-12-19).
@@ -1651,7 +1651,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - An `AdwPreferencesDialog` holds an Appearance group, with Theme as an `AdwComboRow` (System, Light, Dark, Solarized) and Focus Mode as an `AdwSwitchRow`, on by default and subtitled with what it fades, a Culling group with Auto Advance, off by default, Delete Whole Stacks, on by default, Edit RAW+JPEG Partners Together, on by default (user decision 2026-12-16), and Play Videos Automatically, on by default (user decision 2026-12-17), a Slideshow group with the Interval in seconds, 4 by default, the library's Hidden Folders, each with a button that shows it in the grid again, after accent's agent folders, and the Remembered Cameras logged in to over Wi-Fi, each with a button that removes it with its key and its password in the keyring, as removing a Nextcloud account does (user decision 2026-12-19).
   Add Folders… ends Hidden Folders for a library here, the folder chooser opened at the library root with several folders picked at once, and hides them as a folder's menu in the Folders pane does, while a pick outside the library is refused in a toast, as accent's Preferences adds an agent's folders (user decision 2026-12-19).
-- A Search group after Culling holds one switch, Search by Content, off by default, which downloads the model into `~/.cache/colibri/content/model/` with the operation bar and its Stop, and `content_search` in the config turns true only once every file is there and its hash fits (`content.rs`).
+- A Search group after Culling holds one switch, Search by Content, off by default, which downloads the model into `~/.cache/violetear/content/model/` with the operation bar and its Stop, and `content_search` in the config turns true only once every file is there and its hash fits (`content.rs`).
   The switch shows on in every window while the one download runs and goes back to off as it is stopped or fails, while switching it off keeps the files and a cache cleared since counts as off, so nothing is ever downloaded unasked.
 - A destructive Restore Defaults `AdwButtonRow` ends it and keeps the recent libraries, the one reopened at startup, the smart albums, the presets, the export presets, the last import's template and mode, the Nextcloud accounts, the cameras logged in to over Wi-Fi and each library's hidden folders, since they are the user's and not settings with a default.
   It asks nothing first, as what it resets is two picks away from coming back.
@@ -1659,9 +1659,9 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Each window builds its dialog once, on idle after it opens, and presents that one again, since accent found that building it on the first opening held the main thread before its animation could run.
   Its rows follow the config (`settings::Rows`), so a value moved while it was shut shows as it now is.
 - There is one config per process, so a change made anywhere takes effect in every window at once, and it is written a second after the last change, so a run of picks is one write.
-- `config.toml` is watched, so a hand edit is taken in as it lands and never written over, colibri's own changes not yet written staying on top key by key.
-  colibri's own write changes only the keys it changed, through `toml_edit`, so the file's comments, order and formatting stay as the user wrote them.
-- A key colibri does not keep, as a newer build writes, goes with its next write, so a toast names it once, as the file is read at startup or a hand edit is taken in, after accent's warning.
+- `config.toml` is watched, so a hand edit is taken in as it lands and never written over, violetear's own changes not yet written staying on top key by key.
+  violetear's own write changes only the keys it changed, through `toml_edit`, so the file's comments, order and formatting stay as the user wrote them.
+- A key violetear does not keep, as a newer build writes, goes with its next write, so a toast names it once, as the file is read at startup or a hand edit is taken in, after accent's warning.
   Those keys are the file's that the config read and written back lacks, each preset written back whole, so a preset's unknown key is named too.
 - A file that does not parse is neither taken in nor written over, a toast says so once, and what changed meanwhile is written once the file parses again.
   Only a file that fails to parse at startup is moved aside to `config.toml.broken`, which a toast says too.

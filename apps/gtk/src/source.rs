@@ -1,6 +1,6 @@
-//! The library a window is open on: a folder here (`colibri_core::Library`), a library on a host
-//! over ssh (`colibri_api::RemoteLibrary`) or one on Nextcloud or another WebDAV server
-//! (`colibri_dav::DavLibrary`), behind one type every view asks alike.
+//! The library a window is open on: a folder here (`violetear_core::Library`), a library on a host
+//! over ssh (`violetear_api::RemoteLibrary`) or one on Nextcloud or another WebDAV server
+//! (`violetear_dav::DavLibrary`), behind one type every view asks alike.
 //!
 //! It is an enum and not a trait, since the three are known and fixed, their roots are of
 //! different types, and what only a folder here offers, as tethering, is reached through
@@ -12,24 +12,24 @@
 //! (`Query::hiding`), as the config keeps them for the library's address, while the Folders pane's
 //! own listing of a folder's photos keeps them.
 
-use colibri_api::remote::Geotagged;
-use colibri_api::ssh::Url;
-use colibri_api::{Error, RemoteLibrary, Result, to_core};
-use colibri_core::config::LibraryConfig;
-use colibri_core::import::{self, Scan};
-use colibri_core::index::Timeline;
-use colibri_core::quality::{Suspect, Thresholds};
-use colibri_core::rename::{self, Plan, Report};
-use colibri_core::similar::Alike;
-use colibri_core::stack::{self, Stack};
-use colibri_core::{Coming, Gps, Library, Meta, Photo, Query, paths, thumb};
-use colibri_dav::DavLibrary;
 use std::collections::BTreeMap;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{OnceLock, PoisonError, RwLock};
 use std::time::Duration;
+use violetear_api::remote::Geotagged;
+use violetear_api::ssh::Url;
+use violetear_api::{Error, RemoteLibrary, Result, to_core};
+use violetear_core::config::LibraryConfig;
+use violetear_core::import::{self, Scan};
+use violetear_core::index::Timeline;
+use violetear_core::quality::{Suspect, Thresholds};
+use violetear_core::rename::{self, Plan, Report};
+use violetear_core::similar::Alike;
+use violetear_core::stack::{self, Stack};
+use violetear_core::{Coming, Gps, Library, Meta, Photo, Query, paths, thumb};
+use violetear_dav::DavLibrary;
 
 /// The folders hidden from the grid of each library, by its address, as the one config of the
 /// process has them, kept here for the listings, which run on workers that cannot borrow it.
@@ -69,10 +69,10 @@ macro_rules! each {
 /// The link a run of many photos goes over. Once it broke off, or the server refused the login, the
 /// rest of the run fails at once, where each photo would wait for a try of its own.
 #[derive(Default)]
-pub struct Link(OnceLock<colibri_core::Error>);
+pub struct Link(OnceLock<violetear_core::Error>);
 
 impl Link {
-    pub fn run<T>(&self, work: impl FnOnce() -> Result<T>) -> colibri_core::Result<T> {
+    pub fn run<T>(&self, work: impl FnOnce() -> Result<T>) -> violetear_core::Result<T> {
         if let Some(broken) = self.0.get() {
             return Err(broken.clone());
         }
@@ -368,7 +368,7 @@ impl Source {
     /// through GIO, so it calls this for a library elsewhere, which has no Trash of the desktop's.
     pub fn delete(&self, rels: &[String]) -> Result<Vec<(String, Result<()>)>> {
         match self {
-            Source::Local(library) => Ok((colibri_core::trash::delete(library.root(), rels)?)
+            Source::Local(library) => Ok((violetear_core::trash::delete(library.root(), rels)?)
                 .into_iter()
                 .map(|(rel, gone)| (rel, gone.map_err(Into::into)))
                 .collect()),
@@ -452,7 +452,7 @@ impl Source {
     /// many fetches as a server takes at once over WebDAV. A photo `wanted` no longer wants as its
     /// turn comes, or as its wave from a host is fetched, is told [`Cancelled`] and not made.
     ///
-    /// [`Cancelled`]: colibri_core::Error::Cancelled
+    /// [`Cancelled`]: violetear_core::Error::Cancelled
     pub fn thumbnails(
         &self,
         rels: &[String],
@@ -480,12 +480,12 @@ impl Source {
         }
         let next = AtomicUsize::new(0);
         std::thread::scope(|scope| {
-            for _ in 0..colibri_api::transfer::SESSIONS.min(rels.len()) {
+            for _ in 0..violetear_api::transfer::SESSIONS.min(rels.len()) {
                 scope.spawn(|| {
                     while let Some(rel) = rels.get(next.fetch_add(1, Ordering::Relaxed)) {
                         match wanted(rel) {
                             true => made(rel, self.thumbnail(rel, edge)),
-                            false => made(rel, Err(colibri_core::Error::Cancelled.into())),
+                            false => made(rel, Err(violetear_core::Error::Cancelled.into())),
                         }
                     }
                 });
@@ -509,7 +509,7 @@ pub fn name_of(address: &str) -> String {
 /// Where the library at `address` is: a folder from home, `host:/path` over ssh, or a Nextcloud
 /// folder's path on its server.
 pub fn place_of(address: &str) -> String {
-    if let Ok(url) = colibri_api::ssh::parse(address) {
+    if let Ok(url) = violetear_api::ssh::parse(address) {
         return format!("{}:{}", url.authority(), url.path.display());
     }
     match address.split_once("/remote.php/dav/files/") {
@@ -528,7 +528,7 @@ pub fn place_of(address: &str) -> String {
 pub fn icon_of(address: &str) -> &'static str {
     match (
         crate::shell::elsewhere(address),
-        colibri_api::ssh::is_remote(address),
+        violetear_api::ssh::is_remote(address),
     ) {
         (_, true) => "network-server-symbolic",
         (true, false) => "folder-remote-symbolic",
@@ -571,7 +571,7 @@ impl<T: Send + 'static> Drop for Detached<T> {
         if let Some(library) = self.0.take() {
             // A thread that cannot start drops it here, as the closure goes with the error.
             let _ = std::thread::Builder::new()
-                .name("colibri-drop".to_string())
+                .name("violetear-drop".to_string())
                 .spawn(move || drop(library));
         }
     }

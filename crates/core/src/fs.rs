@@ -288,7 +288,7 @@ fn rename_noreplace(from: &Path, to: &Path) -> io::Result<()> {
         let c = |path: &Path| std::ffi::CString::new(path.as_os_str().as_bytes());
         let (c_from, c_to) = (c(from)?, c(to)?);
         // SAFETY: both paths are NUL-terminated and outlive the call. The system call goes direct,
-        // since the musl a static `colibri-cli` links has no `renameat2` wrapper.
+        // since the musl a static `violetear-cli` links has no `renameat2` wrapper.
         let done = unsafe {
             libc::syscall(
                 libc::SYS_renameat2,
@@ -336,7 +336,7 @@ fn unchanged(canonical: &Path, path: &Path, expected: Etag) -> Result<()> {
     }
 }
 
-/// How many random letters and digits follow a save's temp file's `.colibri-`.
+/// How many random letters and digits follow a save's temp file's `.violetear-`.
 const RANDOM: usize = 6;
 
 /// How long a save's temp file lies untouched before a walk takes it for a crash's leftover.
@@ -347,9 +347,9 @@ const LEFT: Duration = Duration::from_secs(24 * 60 * 60);
 ///
 /// Its ctime is what ages, since every write moves it, while [`copy_new`] gives its temp file the
 /// source's old mtime before the sync, so a save still running elsewhere keeps its file. A batch
-/// rename's `.colibri-rename-…` holds a photo or its journal, and never matches.
+/// rename's `.violetear-rename-…` holds a photo or its journal, and never matches.
 pub(crate) fn left_behind(name: &str, meta: &std::fs::Metadata, now: SystemTime) -> bool {
-    let random = name.strip_prefix(".colibri-");
+    let random = name.strip_prefix(".violetear-");
     let ours = random
         .is_some_and(|r| r.len() == RANDOM && r.bytes().all(|b| b.is_ascii_alphanumeric()))
         || name.starts_with(crate::import::SMALL);
@@ -364,7 +364,7 @@ fn temp_file(
 ) -> io::Result<tempfile::NamedTempFile> {
     let mode = existing.map_or(0o666, |m| m.mode() & 0o777);
     tempfile::Builder::new()
-        .prefix(".colibri-")
+        .prefix(".violetear-")
         .rand_bytes(RANDOM)
         .permissions(std::fs::Permissions::from_mode(mode))
         .tempfile_in(parent)
@@ -458,7 +458,7 @@ mod tests {
         let long = dir.path().join("a".repeat(300));
         let failed = write_new(&long, b"b").unwrap_err().to_string();
         assert!(failed.starts_with(&*long.to_string_lossy()), "{failed}");
-        assert!(!failed.contains(".colibri-"), "{failed}");
+        assert!(!failed.contains(".violetear-"), "{failed}");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 }

@@ -1,30 +1,30 @@
 [package]
-name = "colibri"
+name = "violetear"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "colibri"
+name = "violetear"
 path = "src/main.rs"
 
 [features]
 default = ["hevc"]
-# HEVC, for a HEIF (colibri-core's feature of the name).
-hevc = ["colibri-core/hevc"]
-# The `COLIBRI_BENCH_*` drills (`src/bench/`) and what only they call. Off in a shipped build;
+# HEVC, for a HEIF (violetear-core's feature of the name).
+hevc = ["violetear-core/hevc"]
+# The `VIOLETEAR_BENCH_*` drills (`src/bench/`) and what only they call. Off in a shipped build;
 # `make smoke`, `make drills` and `make check` turn it on.
-bench = ["dep:image", "colibri-api/test-server", "colibri-dav/test-server", "colibri-camera/fake", "colibri-core/test-support"]
+bench = ["dep:image", "violetear-api/test-server", "violetear-dav/test-server", "violetear-camera/fake", "violetear-core/test-support"]
 
 [dependencies]
-colibri-core = { workspace = true, features = ["content"] }
+violetear-core = { workspace = true, features = ["content"] }
 # A library on a host over ssh and one on Nextcloud or another WebDAV server (`source.rs`).
-colibri-api.workspace = true
-colibri-dav.workspace = true
+violetear-api.workspace = true
+violetear-dav.workspace = true
 # A Sony camera tethered over USB in the Camera tab (`camera/`).
-colibri-camera.workspace = true
-colibri-tether.workspace = true
+violetear-camera.workspace = true
+violetear-tether.workspace = true
 # The Nextcloud app passwords, in the Secret Service or through the secret portal in a Flatpak
 # (`keyring.rs`). Pure Rust, as libsecret's headers are installed on neither development machine,
 # on async-std's runtime, since nothing else in the app runs tokio.
@@ -43,7 +43,7 @@ shumate = { package = "libshumate", version = "0.8", features = ["v1_5"] }
 futures-channel = "0.3.34"
 # Terminal tabs. v0_76 for the context menu model and `check_match_at`, as accent has it: 0.78
 # deprecates `current_directory_uri`, which would fail the clippy gate, and its termprops serve
-# only a program's OSC 52 copy, which colibri leaves out. The build floor is libvte 0.76.
+# only a program's OSC 52 copy, which violetear leaves out. The build floor is libvte 0.76.
 vte4 = { version = "0.10", features = ["v0_76"] }
 # The holder's `held` listing, one JSON object a shell, and the map's style (`map/tiles.rs`).
 serde_json = "1"
@@ -55,5 +55,5 @@ image = { version = "0.25", default-features = false, features = ["jpeg"], optio
 [dev-dependencies]
 tempfile.workspace = true
 # The slideshow's test builds a RAW of a JPEG.
-colibri-core = { workspace = true, features = ["test-support"] }
+violetear-core = { workspace = true, features = ["test-support"] }
 image = { version = "0.25", default-features = false, features = ["jpeg"] }

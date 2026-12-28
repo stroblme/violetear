@@ -6,7 +6,7 @@
 //!
 //! The camera's key is read first with `ssh-keyscan`, so its fingerprint can be compared with the
 //! one Access Authen. Info shows before anything is sent, and ssh then trusts that key alone. The
-//! password reaches ssh through colibri's askpass, which fetches it from a socket in a folder of
+//! password reaches ssh through violetear's askpass, which fetches it from a socket in a folder of
 //! the forward's own, so it never stands in a prompt, a file or an environment variable.
 
 use crate::ptpip::PORT;
@@ -19,15 +19,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::Duration;
 
-/// What tells colibri's askpass where to fetch the password from ([`answer`]).
-pub const ASKPASS_SOCKET: &str = "COLIBRI_ASKPASS_SOCKET";
+/// What tells violetear's askpass where to fetch the password from ([`answer`]).
+pub const ASKPASS_SOCKET: &str = "VIOLETEAR_ASKPASS_SOCKET";
 
 /// What ssh logs last where the camera's key is not the one it was told to trust.
 const REFUSED: &str = "Host key verification failed.";
 
 /// What a forward's folder is named by, before its local port, and the file in it whose lock says
-/// that its colibri runs.
-const FOLDER: &str = "colibri-camera-";
+/// that its violetear runs.
+const FOLDER: &str = "violetear-camera-";
 const LOCK: &str = "lock";
 
 /// The key types asked of the camera, in the order one is taken where it offers several, the
@@ -51,7 +51,7 @@ pub struct Forward {
 impl Forward {
     /// Log in to the camera at `host` as `user` with `password`, trusting only `key`
     /// ("<type> <base64>", as [`scan`] answers), and forward a free local port to its PTP/IP, with
-    /// `options` for ssh after colibri's own. `askpass` is a program that answers ssh's prompt
+    /// `options` for ssh after violetear's own. `askpass` is a program that answers ssh's prompt
     /// through [`answer`]. This returns once the port is forwarded, as `-f` puts ssh in the
     /// background only then, or with the last line ssh logged where it gave up, [`Error::Key`] for
     /// another key than `key`.
@@ -119,7 +119,7 @@ impl Forward {
             .stderr(Stdio::null())
             .env("SSH_ASKPASS", askpass)
             .env("SSH_ASKPASS_REQUIRE", "force")
-            .env("COLIBRI_ASKPASS", "1")
+            .env("VIOLETEAR_ASKPASS", "1")
             .env(ASKPASS_SOCKET, dir.join("askpass"));
         let mut child = ssh
             .spawn()
@@ -149,7 +149,7 @@ fn claim(dir: &Path) -> std::io::Result<File> {
     Ok(file)
 }
 
-/// Remove the folders this user's forwards left in `temp` as their colibri was killed, whose lock
+/// Remove the folders this user's forwards left in `temp` as their violetear was killed, whose lock
 /// nobody holds any more.
 fn remove_left(temp: &Path) {
     // Another user's could hold anything under the name of a lock.
@@ -353,7 +353,7 @@ mod tests {
     fn a_key_is_new_then_known_and_another_one_changed() {
         let host = "192.168.1.20";
         assert_eq!(trust("", host, KEY), Trust::New);
-        let known = keep("# colibri\n10.0.0.1 ssh-rsa AAAA\n", host, KEY);
+        let known = keep("# violetear\n10.0.0.1 ssh-rsa AAAA\n", host, KEY);
         assert_eq!(trust(&known, host, KEY), Trust::Known);
         assert_eq!(trust(&known, "192.168.1.2", KEY), Trust::New);
         let changed = Trust::Changed(FINGERPRINT.to_string());
@@ -364,9 +364,9 @@ mod tests {
             trust(&known, host, KEY),
             Trust::Changed(OTHER_FINGERPRINT.into())
         );
-        assert_eq!(forget(&known, host), "# colibri\n10.0.0.1 ssh-rsa AAAA\n");
+        assert_eq!(forget(&known, host), "# violetear\n10.0.0.1 ssh-rsa AAAA\n");
         let known = only(&known, &[host, "192.168.1.21"]);
-        assert_eq!(known, format!("# colibri\n{host} {OTHER}\n"));
+        assert_eq!(known, format!("# violetear\n{host} {OTHER}\n"));
     }
 
     #[test]
@@ -391,7 +391,7 @@ mod tests {
     #[test]
     fn a_master_in_use_stays_and_ends_soon_after_its_app_was_killed_whose_folder_goes() {
         use crate::stand_in::{PASSWORD, StandIn, USER};
-        const HELD: &str = "COLIBRI_TEST_HELD";
+        const HELD: &str = "VIOLETEAR_TEST_HELD";
         if let Ok(held) = std::env::var(HELD) {
             let [key, askpass, port] = held.split('\n').collect::<Vec<_>>()[..] else {
                 panic!("held reads as three lines");

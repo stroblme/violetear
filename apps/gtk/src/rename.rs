@@ -12,8 +12,6 @@ use crate::source::Source;
 use crate::window::Window;
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
-use colibri_core::Kind;
-use colibri_core::rename::{self, Conflict, Plan, Report, TOKENS};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -21,6 +19,8 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
+use violetear_core::Kind;
+use violetear_core::rename::{self, Conflict, Plan, Report, TOKENS};
 
 /// How long typing pauses before the preview is planned again.
 const SETTLE: Duration = Duration::from_millis(200);
@@ -284,7 +284,7 @@ impl Rename {
         });
     }
 
-    /// Type `template` into the entry, as `COLIBRI_BENCH_RENAME` does.
+    /// Type `template` into the entry, as `VIOLETEAR_BENCH_RENAME` does.
     #[cfg(feature = "bench")]
     pub fn set_template(&self, template: &str) {
         self.entry.set_text(template);
@@ -446,7 +446,7 @@ fn run(window: &Rc<Window>, plan: Plan, how: Run) -> impl Future<Output = Option
 /// they landed, and say so as [`run`] does.
 fn land(
     window: &Rc<Window>,
-    ran: Option<colibri_api::Result<Report>>,
+    ran: Option<violetear_api::Result<Report>>,
     moves: &[(String, String)],
     n: u64,
     how: Run,

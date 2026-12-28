@@ -1,11 +1,11 @@
 [package]
-name = "colibri-dav"
+name = "violetear-dav"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-# A crate of its own and not a module of colibri-api, since colibri-cli links colibri-api for
+# A crate of its own and not a module of violetear-api, since violetear-cli links violetear-api for
 # `serve` and is built static for every host a remote library is uploaded to, which then carried
 # an HTTP and TLS stack it never uses.
 [features]
@@ -13,9 +13,9 @@ license.workspace = true
 test-server = []
 
 [dependencies]
-colibri-core.workspace = true
+violetear-core.workspace = true
 # The error a window's remote libraries share, and the etag cache the bytes go into.
-colibri-api.workspace = true
+violetear-api.workspace = true
 tracing.workspace = true
 # The index's own engine, for the table of etags the walk keeps beside the core's rows. Already
 # in the core, bundled.
@@ -36,10 +36,10 @@ roxmltree = "0.21"
 chrono.workspace = true
 # The stamp of a photo's sidecars, a hash of their etags. Already in the core.
 blake3 = "1"
-# Nextcloud's Login Flow v2 answers in JSON. Already in colibri-api.
+# Nextcloud's Login Flow v2 answers in JSON. Already in violetear-api.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
 [dev-dependencies]
-colibri-core = { workspace = true, features = ["test-support"] }
+violetear-core = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

@@ -19,14 +19,14 @@ use crate::window::{Window, photos};
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
 use chrono::{DateTime, Duration, Utc};
-use colibri_core::geotag::{self, Point};
-use colibri_core::{Gps, Meta, Photo};
 use gtk::{gio, glib};
 use shumate::prelude::*;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
+use violetear_core::geotag::{self, Point};
+use violetear_core::{Gps, Meta, Photo};
 
 /// How long the changes pause before the preview is planned again.
 const SETTLE: std::time::Duration = std::time::Duration::from_millis(200);
@@ -402,7 +402,7 @@ impl Geotag {
         glib::spawn_future_local(async move {
             let read = off_thread("gpx", move || {
                 let text = std::fs::read_to_string(&path)
-                    .map_err(|e| colibri_core::Error::io(path.display(), e))?;
+                    .map_err(|e| violetear_core::Error::io(path.display(), e))?;
                 geotag::parse(&text)
             })
             .await;
@@ -573,7 +573,7 @@ impl Geotag {
             let dot = gtk::Box::builder()
                 .width_request(10)
                 .height_request(10)
-                .css_classes(["colibri-place-dot"])
+                .css_classes(["violetear-place-dot"])
                 .build();
             let marker = shumate::Marker::builder()
                 .child(&dot)
@@ -653,7 +653,7 @@ impl Geotag {
         window: &Rc<Window>,
         plan: &[(String, Option<Gps>)],
         written: &[String],
-        failed: &[(String, colibri_api::Error)],
+        failed: &[(String, violetear_api::Error)],
     ) {
         let wrote: HashSet<&str> = written.iter().map(String::as_str).collect();
         let (mut before, mut after) = (Vec::new(), Vec::new());
@@ -781,7 +781,7 @@ fn line(points: Vec<(f64, f64)>, (width, height): (i32, i32)) -> gtk::DrawingAre
 
 /// The dots' CSS: a disc in the accent colour with a white rim.
 pub fn css() -> &'static str {
-    ".colibri-place-dot { border-radius: 99px; background-color: var(--accent-bg-color); \
+    ".violetear-place-dot { border-radius: 99px; background-color: var(--accent-bg-color); \
        border: 2px solid white; box-shadow: 0 1px 2px alpha(black, 0.4); }"
 }
 

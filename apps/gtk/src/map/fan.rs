@@ -5,10 +5,10 @@
 
 use super::Map;
 use super::pin::{PIN, Pin};
-use colibri_core::cluster::{self, Cluster};
 use gtk::gdk;
 use gtk::prelude::*;
 use shumate::prelude::*;
+use violetear_core::cluster::{self, Cluster};
 
 /// The markers a fan shows at most, the last a "+N" one where the cluster holds more photos.
 const FAN: usize = 16;

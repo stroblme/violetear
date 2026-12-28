@@ -11,9 +11,9 @@
 //
 // libgphoto2 is licensed "under the terms of the GNU Lesser General Public License as published by
 // the Free Software Foundation; either version 2 of the License, or (at your option) any later
-// version", and LGPL-2.1 §3 lets this copy be under the GPL-3.0-or-later colibri is under.
+// version", and LGPL-2.1 §3 lets this copy be under the GPL-3.0-or-later violetear is under.
 
-//! Tethering a Sony Alpha through colibri's own PTP (user decisions 2026-12-17): a session that
+//! Tethering a Sony Alpha through violetear's own PTP (user decisions 2026-12-17): a session that
 //! takes the camera over as Sony's remote, presses its shutter and downloads each shot, a shot
 //! fired on the camera's own shutter as well, fetches its live view and changes its settings.
 //!
@@ -375,7 +375,7 @@ impl Camera {
     /// once the camera took it, and that may take seconds. A body of protocol 3 takes the value
     /// itself, as libgphoto2 sets it.
     // ponytail: protocol 2 bodies step a setting through ControlDevice (libgphoto2's
-    // _put_sony_value_*), which is left out until colibri meets one, and how one answers this is
+    // _put_sony_value_*), which is left out until violetear meets one, and how one answers this is
     // untested.
     pub fn set(&mut self, code: u16, value: &Value) -> Result<()> {
         let kind = match self.props.iter().find(|p| p.code == code) {

@@ -1,17 +1,17 @@
-//! The output drills, `COLIBRI_BENCH_VIDEO`, `COLIBRI_BENCH_SLIDESHOW` and `COLIBRI_BENCH_PRINT`,
-//! each on a library inside `/tmp` and stepped on a timer, since the video plays and the
-//! slideshow paints in a window of its own.
+//! The output drills, `VIOLETEAR_BENCH_VIDEO`, `VIOLETEAR_BENCH_SLIDESHOW` and
+//! `VIOLETEAR_BENCH_PRINT`, each on a library inside `/tmp` and stepped on a timer, since the video
+//! plays and the slideshow paints in a window of its own.
 
 use super::{fail, ms, only_in_tmp, quit, ready};
 use crate::item::Item;
 use crate::window::Window;
-use colibri_core::Kind;
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use violetear_core::Kind;
 
 /// The generated library's first video, which the drills' setup makes a real clip of, and its
 /// second, which stays an empty placeholder.
@@ -65,7 +65,7 @@ enum Video {
     Empty(Instant),
 }
 
-/// `COLIBRI_BENCH_VIDEO`: open the real clip in the loupe with Play Videos Automatically off and
+/// `VIOLETEAR_BENCH_VIDEO`: open the real clip in the loupe with Play Videos Automatically off and
 /// check it waits muted on its first frame, then open it again to play and wait for its stream to
 /// be prepared and to play a fifth of a second muted. Seek it with `.`, `,` and `.`, unmute it
 /// with its volume button, turn it down with Down and mute and unmute it with `V`, pause it with
@@ -267,7 +267,7 @@ fn position_of(window: &Window, name: &str) -> u32 {
     position(window, name).unwrap_or_else(|| fail("video", &format!("no {name}")))
 }
 
-/// `COLIBRI_BENCH_SLIDESHOW`: run the slideshow over the grid's first five images every half a
+/// `VIOLETEAR_BENCH_SLIDESHOW`: run the slideshow over the grid's first five images every half a
 /// second and print each transition's time since the one before and whether its decode was
 /// ready by its turn. With `hold` it shows them every six seconds with a slow crossfade and
 /// stays, for a picture.
@@ -318,7 +318,7 @@ pub fn slideshow(window: &Rc<Window>, hold: bool) {
     })
 }
 
-/// `COLIBRI_BENCH_PRINT=<file.pdf>` (or `1` for `print.pdf` beside the library): print the first
+/// `VIOLETEAR_BENCH_PRINT=<file.pdf>` (or `1` for `print.pdf` beside the library): print the first
 /// upright image with an exposure and a crop made in memory, the first photo turned upright by its
 /// EXIF and `DSCF0401.JPG` to the PDF through the print operation, and print each page's turn as
 /// `pdfinfo` reads it and the file's size, exiting 1 unless the pages are portrait, portrait and
@@ -353,7 +353,7 @@ pub fn print(window: &Rc<Window>, to: String) {
         }
         window.edit.change("exposure", |p| p.exposure = 1.0);
         window.edit.change("crop", |p| {
-            p.geometry.crop = Some(colibri_core::develop::geometry::Crop {
+            p.geometry.crop = Some(violetear_core::develop::geometry::Crop {
                 x: 0.0,
                 y: 0.0,
                 width: 0.5,

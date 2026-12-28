@@ -22,14 +22,14 @@ use crate::source::Source;
 use crate::window::Window;
 use crate::{badges, menu};
 use adw::prelude::*;
-use colibri_core::order::natural;
-use colibri_core::{Kind, Query};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::time::Duration;
+use violetear_core::order::natural;
+use violetear_core::{Kind, Query};
 
 /// The most photos a listing that only adds rows puts into a folder's rows in one turn of the main
 /// loop, since GTK makes the widgets of the rows around the view as they come, so a folder of
@@ -581,7 +581,7 @@ impl Folders {
         }
     }
 
-    /// The rows listed and the photos among them, for `COLIBRI_BENCH_TREE`.
+    /// The rows listed and the photos among them, for `VIOLETEAR_BENCH_TREE`.
     #[cfg(feature = "bench")]
     pub fn rows(&self) -> (u32, usize) {
         let rows = self.selection().map_or(0, |s| s.n_items());
@@ -589,25 +589,25 @@ impl Folders {
         (rows, photos)
     }
 
-    /// How many photos' rows wait dimmed for their photos, for `COLIBRI_BENCH_DAV_LOADING`.
+    /// How many photos' rows wait dimmed for their photos, for `VIOLETEAR_BENCH_DAV_LOADING`.
     #[cfg(feature = "bench")]
     pub fn waiting(&self) -> usize {
         self.state.waiting.borrow().len()
     }
 
-    /// Open or close the folder `rel`, where its row is listed, for `COLIBRI_BENCH_TREE`.
+    /// Open or close the folder `rel`, where its row is listed, for `VIOLETEAR_BENCH_TREE`.
     #[cfg(feature = "bench")]
     pub fn expand(&self, rel: &str, open: bool) -> bool {
         self.row_of(rel).map(|row| row.set_expanded(open)).is_some()
     }
 
-    /// Give the tree the keyboard, for `COLIBRI_BENCH_TREE`.
+    /// Give the tree the keyboard, for `VIOLETEAR_BENCH_TREE`.
     #[cfg(feature = "bench")]
     pub fn focus(&self) {
         self.view.grab_focus();
     }
 
-    /// The items of the row's menu that is open, for `COLIBRI_BENCH_TREE`.
+    /// The items of the row's menu that is open, for `VIOLETEAR_BENCH_TREE`.
     #[cfg(feature = "bench")]
     pub fn menu_open(&self) -> Option<i32> {
         let children = std::iter::successors(self.root.first_child(), |c| c.next_sibling());
@@ -616,7 +616,7 @@ impl Folders {
         Some(open.menu_model()?.n_items())
     }
 
-    /// The labels of the row's menu that is open, for `COLIBRI_BENCH_TREE`.
+    /// The labels of the row's menu that is open, for `VIOLETEAR_BENCH_TREE`.
     #[cfg(feature = "bench")]
     pub fn menu_labels(&self) -> Vec<String> {
         let children = std::iter::successors(self.root.first_child(), |c| c.next_sibling());
@@ -637,7 +637,7 @@ impl Folders {
             .collect()
     }
 
-    /// The path of the row selected, for `COLIBRI_BENCH_TREE`.
+    /// The path of the row selected, for `VIOLETEAR_BENCH_TREE`.
     #[cfg(feature = "bench")]
     pub fn selected(&self) -> Option<String> {
         rel_of(self.selection()?.selected_item())
@@ -649,7 +649,7 @@ impl Folders {
         Some(self.row_of(rel)?.is_expanded())
     }
 
-    /// The photos in the rows of the folder `folder`, in their order, for `COLIBRI_BENCH_TREE`.
+    /// The photos in the rows of the folder `folder`, in their order, for `VIOLETEAR_BENCH_TREE`.
     #[cfg(feature = "bench")]
     pub fn names(&self, folder: &str) -> Vec<String> {
         let store = self.state.store(folder);
@@ -661,7 +661,7 @@ impl Folders {
     }
 
     /// Where the row of `rel` shows in `window`, the middle of its name or of its arrow with
-    /// `arrow`, for `COLIBRI_BENCH_TREE`.
+    /// `arrow`, for `VIOLETEAR_BENCH_TREE`.
     #[cfg(feature = "bench")]
     pub fn point(&self, rel: &str, arrow: bool, window: &gtk::Widget) -> Option<(f64, f64)> {
         let expander = std::iter::successors(self.view.first_child(), |c| c.next_sibling())
@@ -873,7 +873,7 @@ fn factory(state: &Rc<State>) -> gtk::SignalListItemFactory {
             .build();
         let badge = gtk::Label::builder()
             .valign(gtk::Align::Center)
-            .css_classes(["osd", "colibri-badge", "caption-heading"])
+            .css_classes(["osd", "violetear-badge", "caption-heading"])
             .build();
         let row = gtk::Box::new(gtk::Orientation::Horizontal, 6);
         row.set_hexpand(true);

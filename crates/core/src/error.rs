@@ -17,7 +17,7 @@ pub enum Error {
     ChangedOnDisk { current: Etag },
     #[error("{0}")]
     Io(String),
-    /// A sidecar that does not read as XMP, or Lightroom's that changed on disk once colibri's
+    /// A sidecar that does not read as XMP, or Lightroom's that changed on disk once violetear's
     /// own was written.
     #[error("{0}")]
     Sidecar(String),

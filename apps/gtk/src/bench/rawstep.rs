@@ -1,4 +1,4 @@
-//! `COLIBRI_BENCH_RAW_STEP`: how soon the loupe shows each RAW's development as it steps through
+//! `VIOLETEAR_BENCH_RAW_STEP`: how soon the loupe shows each RAW's development as it steps through
 //! RAWs of a camera's size at the speed drill's pace, and the CPU that costs.
 
 use super::{fail, ms, quit, ready, soon, until};
@@ -68,7 +68,7 @@ fn cpu() -> f64 {
     (ticks(11) + ticks(12)) / 100.0
 }
 
-/// `COLIBRI_BENCH_RAW_STEP=<RAW>`, with a folder inside `/tmp`: copies the RAW into `Raws/` six
+/// `VIOLETEAR_BENCH_RAW_STEP=<RAW>`, with a folder inside `/tmp`: copies the RAW into `Raws/` six
 /// times, opens the first in the loupe once each has its thumbnail, steps on every 400 ms and
 /// prints `bench raw-step step <n> shown=<ms> developed=<ms>` for each step, `-` for one not seen
 /// before the next step, and `bench raw-step run developed=<k>/<m> cpu=<s> wall=<s>`, how many

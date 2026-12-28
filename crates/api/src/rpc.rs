@@ -1,4 +1,4 @@
-//! JSON-RPC 2.0 between a window and `colibri-cli serve`, one JSON object a line over the ssh
+//! JSON-RPC 2.0 between a window and `violetear-cli serve`, one JSON object a line over the ssh
 //! session's stdio, after accent's `rpc`.
 //!
 //! A request carries an id that its answer carries back, and the library's events come from the
@@ -19,10 +19,10 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use colibri_core::fs::{self, Etag};
-use colibri_core::{Coming, Event, Gps, Library, import, paths, rename, thumb, trash};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use violetear_core::fs::{self, Etag};
+use violetear_core::{Coming, Event, Gps, Library, import, paths, rename, thumb, trash};
 
 use crate::{Error, Result, locked};
 
@@ -180,7 +180,7 @@ impl Client {
         let coming = Arc::<Mutex<Awaited>>::default();
         let (stop, stopped) = channel();
         let reader = std::thread::Builder::new()
-            .name("colibri-rpc".to_string())
+            .name("violetear-rpc".to_string())
             .spawn({
                 let (pending, dead, closing) = (pending.clone(), dead.clone(), closing.clone());
                 let (stop, heard) = (stop.clone(), heard.clone());
@@ -213,7 +213,7 @@ impl Client {
             })
             .ok();
         let heartbeat = std::thread::Builder::new()
-            .name("colibri-ping".to_string())
+            .name("violetear-ping".to_string())
             .spawn({
                 let out = out.clone();
                 let ping = encode(&json!({"jsonrpc": "2.0", "method": "ping"}));
@@ -418,10 +418,11 @@ impl Host {
 }
 
 /// Serve the library at `root` over `input` and `output` until `input` ends
-/// (`colibri-cli serve`), with its index in colibri's cache and its thumbnails in the freedesktop
-/// cache, as a library opened on the host itself keeps them. It writes nothing into the library
-/// but the sidecars `set_meta` and `edit_meta` ask for, the photos `delete` deletes with their
-/// sidecars, the names a rename gives them and the photos an import sends, and logs to stderr only.
+/// (`violetear-cli serve`), with its index in violetear's cache and its thumbnails in the
+/// freedesktop cache, as a library opened on the host itself keeps them. It writes nothing into the
+/// library but the sidecars `set_meta` and `edit_meta` ask for, the photos `delete` deletes with
+/// their sidecars, the names a rename gives them and the photos an import sends, and logs to stderr
+/// only.
 pub fn serve(
     root: &Path,
     input: impl Read + Send + 'static,
@@ -449,10 +450,10 @@ pub(crate) fn serve_with(
 ) -> Result<()> {
     let opened = root
         .canonicalize()
-        .map_err(|e| colibri_core::Error::io(root.display(), e))
+        .map_err(|e| violetear_core::Error::io(root.display(), e))
         .and_then(|root| match root.is_dir() {
             true => Library::open_served_at(&root, cache).map(|opened| (root, opened)),
-            false => Err(colibri_core::Error::Io(format!(
+            false => Err(violetear_core::Error::Io(format!(
                 "{} is no folder",
                 root.display()
             ))),
@@ -637,7 +638,7 @@ fn arg<T: DeserializeOwned>(params: &Value, n: usize) -> Result<T> {
 }
 
 /// The method's answer as JSON, or the error it failed with.
-fn ok<T: serde::Serialize>(r: colibri_core::Result<T>) -> Result<Value> {
+fn ok<T: serde::Serialize>(r: violetear_core::Result<T>) -> Result<Value> {
     serde_json::to_value(r?).map_err(|e| Error::Protocol(format!("cannot answer: {e}")))
 }
 
@@ -776,7 +777,9 @@ fn dispatch(
             let photo = host.inside(&arg::<String>(p, 0)?)?;
             // Its folders would else be made afresh under the mount point of a drive since gone.
             if !host.root.is_dir() {
-                return Err(colibri_core::Error::NotFound(host.root.display().to_string()).into());
+                return Err(
+                    violetear_core::Error::NotFound(host.root.display().to_string()).into(),
+                );
             }
             let temp = fs::empty_in(photo.parent().unwrap_or(&host.root))?;
             let path = temp.to_path_buf();

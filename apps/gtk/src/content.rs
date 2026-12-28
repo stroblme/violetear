@@ -13,11 +13,6 @@ use crate::source::Source;
 use crate::window::Window;
 use crate::work::Serial;
 use adw::prelude::*;
-use colibri_core::Query;
-use colibri_core::config::Config;
-use colibri_core::content::{self, MODEL, Release, dir};
-pub use colibri_core::query::{ranks, shows};
-use colibri_dav::download::{File, download};
 use gtk::glib;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
@@ -25,6 +20,11 @@ use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
+use violetear_core::Query;
+use violetear_core::config::Config;
+use violetear_core::content::{self, MODEL, Release, dir};
+pub use violetear_core::query::{ranks, shows};
+use violetear_dav::download::{File, download};
 
 /// The model a drill fetches from a server of its own in place of [`MODEL`].
 #[cfg(feature = "bench")]
@@ -125,7 +125,7 @@ impl Fetching {
 
     fn thread(&self) -> Serial {
         (self.thread)
-            .get_or_init(|| Serial::new("colibri-content"))
+            .get_or_init(|| Serial::new("violetear-content"))
             .clone()
     }
 
@@ -241,7 +241,7 @@ pub fn switch_on(window: &Rc<Window>) {
 fn fetch(
     stop: &AtomicBool,
     tx: &futures_channel::mpsc::UnboundedSender<f64>,
-) -> colibri_api::Result<()> {
+) -> violetear_api::Result<()> {
     let model = model();
     let mut come = 0;
     for (name, size, blake3) in model.files {

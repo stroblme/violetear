@@ -1,6 +1,6 @@
-//! The compare and survey drills, `COLIBRI_BENCH_COMPARE` and `COLIBRI_BENCH_SURVEY`, which select
-//! the grid's first images, open the view on them through its own code and step through it a
-//! frame at a time, and `COLIBRI_BENCH_MENU`, which opens the photo menu in them by real input.
+//! The compare and survey drills, `VIOLETEAR_BENCH_COMPARE` and `VIOLETEAR_BENCH_SURVEY`, which
+//! select the grid's first images, open the view on them through its own code and step through it a
+//! frame at a time, and `VIOLETEAR_BENCH_MENU`, which opens the photo menu in them by real input.
 
 use super::dialogs::heard_of;
 use super::library::measured;
@@ -9,12 +9,12 @@ use super::{NEVER, after_paint, fail, ms, quit, ready, soon, until};
 use crate::item::Item;
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::sidecar;
 use gtk::{gdk, glib};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::Instant;
+use violetear_core::sidecar;
 
 /// The generated photo turned upright by its EXIF, and a landscape one beside it, each 600 by 400
 /// pixels before the turn.
@@ -310,7 +310,7 @@ fn one_menu_on(window: &Window, item: &Item, view: &str, hidden: &[&str]) {
     }
 }
 
-/// `COLIBRI_BENCH_MENU`: the photo menu by real input through `build-aux/xtest.py`, as Menu in
+/// `VIOLETEAR_BENCH_MENU`: the photo menu by real input through `build-aux/xtest.py`, as Menu in
 /// the grid and a right click on its card's padding, a right click on compare's select, which makes it the active side and whose Open
 /// shows it in the loupe with compare left open, Shift+F10 in survey, Menu in the duplicates of a
 /// photo copied for them and Menu on a map marker, each pressed a second time with the menu open

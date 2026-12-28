@@ -403,7 +403,7 @@ impl Window {
     }
 
     /// A new item for `photo`, which no view holds, marked where it has edits not saved.
-    pub(crate) fn item(&self, photo: colibri_core::Photo) -> Item {
+    pub(crate) fn item(&self, photo: violetear_core::Photo) -> Item {
         let item = Item::new(photo);
         item.set_edited(self.edit.unsaved(&item.rel()));
         item
@@ -415,7 +415,7 @@ impl Window {
     pub(crate) fn item_of(
         &self,
         known: &HashMap<String, Item>,
-        photo: colibri_core::Photo,
+        photo: violetear_core::Photo,
         asked: u64,
     ) -> (Item, bool) {
         // Renamed a moment ago, and named as it was until the watcher's news of it.
@@ -449,7 +449,7 @@ impl Window {
     pub(crate) fn sync_edit(&self) {
         let front = self.front_loupe();
         let shown = front.as_ref().and_then(|l| l.item());
-        let video = shown.is_some_and(|i| i.photo().kind == colibri_core::Kind::Video);
+        let video = shown.is_some_and(|i| i.photo().kind == violetear_core::Kind::Video);
         let loupe = front.filter(|l| l.pixels().is_some());
         self.edit.show(loupe.and_then(|l| l.item()));
         self.edit.set_video(video);

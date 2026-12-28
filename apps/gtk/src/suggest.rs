@@ -39,7 +39,7 @@ impl Suggested {
     pub fn new(entry: &adw::EntryRow) -> Rc<Suggested> {
         // Narrow padding, as the sidebar's other rows of buttons have it.
         let root = adw::WrapBox::builder()
-            .css_classes(["colibri-compact"])
+            .css_classes(["violetear-compact"])
             .child_spacing(6)
             .margin_top(6)
             .margin_bottom(6)

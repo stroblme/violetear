@@ -17,8 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use colibri_core::fs::Etag;
 use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use violetear_core::fs::Etag;
 
 /// `test:secret`, the only login it takes, which its login flow hands out as `test` and the app
 /// password `secret`.

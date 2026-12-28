@@ -1,8 +1,9 @@
 //! Shells that outlive the window, after accent's holder. One holder a user and machine owns each
 //! shell's pty and a model of its screen, and `attach` relays a terminal tab to it, so closing the
 //! tab's window only detaches and the next attach replays the screen. Its socket and lock live in
-//! `/tmp/colibri-<uid>/`, whatever `TMPDIR` the app or a shell runs with. `$COLIBRI_HOLD_DIR` names
-//! another folder, as `build-aux/headless.sh` does, so a run there never reaches the user's shells.
+//! `/tmp/violetear-<uid>/`, whatever `TMPDIR` the app or a shell runs with. `$VIOLETEAR_HOLD_DIR`
+//! names another folder, as `build-aux/headless.sh` does, so a run there never reaches the user's
+//! shells.
 
 pub mod client;
 pub mod daemon;
@@ -31,11 +32,11 @@ const LOCK: &str = "hold-1.lock";
 fn dir() -> io::Result<PathBuf> {
     // SAFETY: `getuid` takes nothing and cannot fail.
     let uid = unsafe { libc::getuid() };
-    let chosen = std::env::var_os("COLIBRI_HOLD_DIR");
+    let chosen = std::env::var_os("VIOLETEAR_HOLD_DIR");
     // ponytail: up to 0.2 the folder followed `TMPDIR`, so a holder still running there keeps its
     // shells until the last one ends. This goes once no such holder can be left.
     if chosen.is_none() {
-        let before = std::env::temp_dir().join(format!("colibri-{uid}"));
+        let before = std::env::temp_dir().join(format!("violetear-{uid}"));
         if private(&before, uid).is_ok() && UnixStream::connect(before.join(SOCKET)).is_ok() {
             return Ok(before);
         }
@@ -49,10 +50,11 @@ fn dir() -> io::Result<PathBuf> {
     Ok(dir)
 }
 
-/// The folder `chosen` by `$COLIBRI_HOLD_DIR`, else the user's own. One set but empty is no folder
-/// and fails, since a script that lost its scratch directory must not reach the user's shells.
+/// The folder `chosen` by `$VIOLETEAR_HOLD_DIR`, else the user's own. One set but empty is no
+/// folder and fails, since a script that lost its scratch directory must not reach the user's
+/// shells.
 fn place(chosen: Option<OsString>, uid: u32) -> PathBuf {
-    chosen.map_or_else(|| format!("/tmp/colibri-{uid}").into(), PathBuf::from)
+    chosen.map_or_else(|| format!("/tmp/violetear-{uid}").into(), PathBuf::from)
 }
 
 /// Refuse a folder that others can reach.
@@ -78,7 +80,7 @@ mod tests {
     #[test]
     fn the_folder_is_the_users_own_or_the_one_named_and_fits_a_socket() {
         let own = place(None, u32::MAX);
-        assert_eq!(own, Path::new("/tmp/colibri-4294967295"));
+        assert_eq!(own, Path::new("/tmp/violetear-4294967295"));
         // `sun_path` holds 108 bytes, the closing NUL among them.
         assert!(own.join(SOCKET).as_os_str().len() < 108);
         assert_eq!(

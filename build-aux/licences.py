@@ -61,7 +61,7 @@ def crates():
     """The crates linked into the library, each name and version with its licence, credit and texts."""
     targets = [arg for target in TARGETS for arg in ("--target", target)]
     tree = output(
-        *("cargo", "tree", "--offline", "--locked", "-p", "colibri-android", "-e", "normal,no-proc-macro"),
+        *("cargo", "tree", "--offline", "--locked", "-p", "violetear-android", "-e", "normal,no-proc-macro"),
         *("--prefix", "none", "--format", "{p}|{l}|{r}", *targets),
     )
     sources = Path(os.environ.get("CARGO_HOME", Path.home() / ".cargo")) / "registry/src"
@@ -69,7 +69,7 @@ def crates():
     for line in sorted({line.removesuffix(" (*)") for line in tree.split("\n") if line}):
         package, licence, home = line.split("|")
         name, version, *where = package.split(" ", 2)
-        if where:  # colibri's own, by their path
+        if where:  # violetear's own, by their path
             continue
         # An older cargo may have left the same one under another name of the registry.
         folder, *_ = sources.glob(f"*/{name}-{version[1:]}")
@@ -162,7 +162,7 @@ def main(out, artifacts):
     }
 
     repository = tomllib.loads(read(REPO / "Cargo.toml"))["workspace"]["package"]["repository"]
-    rows = [("", "Colibri", "GPL-3.0-or-later", repository, "", [])]
+    rows = [("", "Violetear", "GPL-3.0-or-later", repository, "", [])]
     credited = set()
     for title, copyright, licence, said in shared():
         credit = "<br>".join(filter(None, (copyright, said)))
@@ -171,7 +171,8 @@ def main(out, artifacts):
             credited.add(key)
             rows.append(("", title, linked[key][0], address(*key), credit, linked[key][2]))
         else:
-            # Ported into colibri, so its source is there, but for those that say where they are from.
+            # Ported into violetear, so its source is there, but for those that say where they are
+            # from.
             named = (CUSTOM[title], "") if licence == "Custom" else (GTK[licence], repository)
             rows.append(("", title, *named, credit, []))
     fonts = REPO / "crates/core/fonts/LICENSE"
@@ -190,7 +191,7 @@ def main(out, artifacts):
     shutil.rmtree(out / "licences", ignore_errors=True)
     (out / "licences").mkdir(parents=True)
     kept, index = {}, []
-    for part, name, licence, home, credit, texts in sorted(rows, key=lambda row: (row[0], row[1] != "Colibri", row[1].lower())):
+    for part, name, licence, home, credit, texts in sorted(rows, key=lambda row: (row[0], row[1] != "Violetear", row[1].lower())):
         # Of a choice the text of one does.
         texts = texts or [whole[one] for one in licence.split(" OR ") if one in whole][:1]
         # The shortest first, which is the one with a name in it.

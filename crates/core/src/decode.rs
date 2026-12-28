@@ -1009,7 +1009,7 @@ mod tests {
     }
 
     /// A preview of a 24 MP JPEG at 2048 px and its peak memory, on the P-cores of a release build:
-    /// `taskset -c 0-7 cargo test --release -p colibri-core -- --ignored --nocapture decode::`.
+    /// `taskset -c 0-7 cargo test --release -p violetear-core -- --ignored --nocapture decode::`.
     #[test]
     #[ignore = "timing, run by hand"]
     fn timings() {

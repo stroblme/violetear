@@ -163,7 +163,7 @@ pub struct Exif {
 }
 
 impl Exif {
-    /// The camera as colibri names it, the model alone where it starts with the make, as
+    /// The camera as violetear names it, the model alone where it starts with the make, as
     /// `Canon EOS R5` does, else the make and the model.
     pub fn camera(&self) -> String {
         match self.model.starts_with(&self.make) {

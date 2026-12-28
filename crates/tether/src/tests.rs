@@ -1,8 +1,8 @@
 use super::*;
-use colibri_camera::Fake;
-use colibri_camera::ftp::upload;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::Mutex;
+use violetear_camera::Fake;
+use violetear_camera::ftp::upload;
 
 /// Its EXIF says 2025-08-03 06:43:56.
 const PHOTO: &[u8] = include_bytes!("../../core/tests/fixtures/IMG_0104.JPG");
@@ -70,7 +70,7 @@ fn uploads_left_in_a_folder_land_with_no_receiver_and_stay_where_they_cannot() {
     send(addr, &pair);
     send(addr, &[("DSC00002.JPG", b"alone")]);
     drop(receiver);
-    for name in [".colibri-abcdef", "taken"] {
+    for name in [".violetear-abcdef", "taken"] {
         std::fs::write(folder.join(name), "").unwrap();
     }
     let land = |template: &str| {
@@ -91,7 +91,7 @@ fn uploads_left_in_a_folder_land_with_no_receiver_and_stay_where_they_cannot() {
     assert_eq!(names(folder)[1..4], landed);
     assert_eq!(
         [&names(folder)[0], &names(folder)[4]],
-        [".colibri-abcdef", "taken"]
+        [".violetear-abcdef", "taken"]
     );
     assert!(land("{name}").is_empty(), "nothing is left to tell of");
 }
@@ -230,9 +230,9 @@ fn on_card(number: u32, formats: &[u32]) -> CardShot {
         pixels: None,
     };
     CardShot {
-        slot: colibri_camera::card::Slot::One,
+        slot: violetear_camera::card::Slot::One,
         id: number,
-        kind: colibri_camera::card::Kind::Still,
+        kind: violetear_camera::card::Kind::Still,
         created: TAKEN,
         changed: TAKEN,
         taken: TAKEN + u64::from(number) * 60_000,
@@ -448,11 +448,11 @@ fn a_fetch_the_camera_broke_off_goes_on_in_the_next_session_by_what_the_photos_a
     break_off(&fake, &landing, &shots, 4);
 
     // Neither a camera that is not found again nor a session called off as it connects lets go of it.
-    let quiet = |link: colibri_camera::Result<Box<dyn Transport>>| {
+    let quiet = |link: violetear_camera::Result<Box<dyn Transport>>| {
         let (_, asked) = mpsc::channel();
         session(|| link, &landing, &asked, &|_| {}, &Slot::default());
     };
-    quiet(Err(colibri_camera::Error::Link("gone".into())));
+    quiet(Err(violetear_camera::Error::Link("gone".into())));
     quiet(Ok(Box::new(fake.clone())));
 
     // The camera counts anew, the fourth photo was deleted, and the second one's number names one of

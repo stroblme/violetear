@@ -10,13 +10,13 @@ use crate::theme;
 use crate::window::Window;
 use crate::work::Later;
 use adw::prelude::*;
-use colibri_core::config::{Config, ConfigFile};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use violetear_core::config::{Config, ConfigFile};
 
 /// How long a change waits to be written, so a run of picks is one write.
 const CONFIG_WRITE: Duration = Duration::from_secs(1);
@@ -35,7 +35,7 @@ pub struct Shell {
     broken: Cell<bool>,
     /// Whether startup moved a file that did not parse aside, which the first window says.
     aside: Cell<bool>,
-    /// The keys of `config.toml` this colibri does not keep that a window has named.
+    /// The keys of `config.toml` this violetear does not keep that a window has named.
     named: RefCell<Vec<String>>,
     windows: RefCell<Vec<Rc<Window>>>,
     /// The download of content search's model and what shares it (`content.rs`).
@@ -369,7 +369,7 @@ impl Shell {
     }
 
     /// Watch `config.toml` for someone else's edits; [`ConfigFile::reread`] tells them from the
-    /// echo of colibri's own writes.
+    /// echo of violetear's own writes.
     fn watch(self: &Rc<Self>) {
         let file = gio::File::for_path(self.file.borrow().path());
         let monitor = match file.monitor_file(gio::FileMonitorFlags::NONE, gio::Cancellable::NONE) {
@@ -398,7 +398,7 @@ impl Shell {
         let ours = self.config.borrow().clone();
         let reread = self.file.borrow_mut().reread(&ours);
         match reread {
-            // Back to the text colibri last had, so what changed meanwhile can be written now.
+            // Back to the text violetear last had, so what changed meanwhile can be written now.
             Ok(None) => {
                 if self.broken.replace(false) {
                     self.save_soon();
@@ -438,7 +438,7 @@ impl Shell {
         }
     }
 
-    /// Name in `window` the keys of `config.toml` this colibri does not keep and has not named
+    /// Name in `window` the keys of `config.toml` this violetear does not keep and has not named
     /// yet, as an older build reads a newer one's, before a write drops them.
     fn name_unknown(&self, window: &Window) {
         let mut named = self.named.borrow_mut();
@@ -457,7 +457,7 @@ impl Shell {
 
 /// Whether `address` names a library elsewhere, over ssh or WebDAV, and not a folder here.
 pub fn elsewhere(address: &str) -> bool {
-    colibri_api::ssh::is_remote(address)
+    violetear_api::ssh::is_remote(address)
         || address.starts_with("https://")
         || address.starts_with("http://")
 }
@@ -467,7 +467,7 @@ pub fn elsewhere(address: &str) -> bool {
 fn firsts(paths: &[PathBuf]) -> Vec<&Path> {
     let mut folders = std::collections::HashSet::new();
     (paths.iter())
-        .filter(|path| colibri_core::Kind::of(path).is_some() && folders.insert(path.parent()))
+        .filter(|path| violetear_core::Kind::of(path).is_some() && folders.insert(path.parent()))
         .map(PathBuf::as_path)
         .collect()
 }

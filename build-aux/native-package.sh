@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds colibri's .deb or .rpm in a container of the distribution it is for, so the package names
+# Builds violetear's .deb or .rpm in a container of the distribution it is for, so the package names
 # each library it needs as that distribution does. Then it installs the package in a fresh
 # container of the same image, over an older version of itself, starts both binaries, which fails
 # on any library or symbol the package does not pull in (Rust links with -z now), looks at the
@@ -12,8 +12,8 @@
 # Run it from the repository root after `make server`, with docker, Xvfb, python3, ImageMagick and
 # GStreamer's tools with x264enc here. It packs what is committed. The package's extension picks
 # the format, and its symbols go beside it as the distribution names such a package, here
-# colibri-fedora-44-x86_64-debuginfo.rpm, with a picture of the grid and one of the map:
-#     build-aux/native-package.sh fedora:44 colibri-fedora-44-x86_64.rpm
+# violetear-fedora-44-x86_64-debuginfo.rpm, with a picture of the grid and one of the map:
+#     build-aux/native-package.sh fedora:44 violetear-fedora-44-x86_64.rpm
 set -euo pipefail
 image=$1 package=$2
 format=${package##*.} base=${package%.*}
@@ -43,13 +43,13 @@ opensuse/*)
     exit 1 ;;
 esac
 
-stage=$(mktemp -d /tmp/colibri-package-XXXXXX)
-name=colibri-pkg-$$
+stage=$(mktemp -d /tmp/violetear-package-XXXXXX)
+name=violetear-pkg-$$
 trap 'docker rm -f "$name" >/dev/null 2>&1 || :; rm -rf "$stage"' EXIT
 mkdir "$stage/src" "$stage/out"
 git archive HEAD | tar -x -C "$stage/src"
 for arch in x86_64 aarch64; do
-    server=${CARGO_TARGET_DIR:-target}/$arch-unknown-linux-musl/server/colibri-cli
+    server=${CARGO_TARGET_DIR:-target}/$arch-unknown-linux-musl/server/violetear-cli
     install -Dt "$stage/src/target/$arch-unknown-linux-musl/server" "$server.xz" "$server.xz.sha256"
 done
 
@@ -63,8 +63,8 @@ docker run --rm --name "$name" -v "$stage/src:/src:ro" -v "$stage/out:/out" "$im
     . \$HOME/.cargo/env
     for version in 0.0.1 ''; do
         make $format \${version:+VERSION=\$version}
-        find target/dist -maxdepth 4 -name 'colibri-${debug}[-_]*.$format' -exec mv {} \"debug\$version.$format\" ';'
-        find target/dist -maxdepth 4 -name 'colibri[-_][0-9]*.$format' -exec mv {} \"colibri\$version.$format\" ';'
+        find target/dist -maxdepth 4 -name 'violetear-${debug}[-_]*.$format' -exec mv {} \"debug\$version.$format\" ';'
+        find target/dist -maxdepth 4 -name 'violetear[-_][0-9]*.$format' -exec mv {} \"violetear\$version.$format\" ';'
     done
     install -m644 -o $(id -u) -g $(id -g) *.$format /out/"
 
@@ -78,12 +78,12 @@ gst-launch-1.0 -q videotestsrc num-buffers=30 ! video/x-raw,format=I420,width=64
 docker run -d --rm --name "$name" -v "$stage/out:/out:ro" -v "$stage/library:/library:ro" \
     -v "/tmp/.X11-unix/X$DISPLAY_NUM:/tmp/.X11-unix/X$DISPLAY_NUM" "$image" sleep infinity >/dev/null
 fresh() { docker exec "$name" bash -euc "$1"; }
-fresh "$install /out/colibri0.0.1.$format /out/debug0.0.1.$format"
-fresh "$install /out/colibri.$format /out/debug.$format"
-fresh "colibri-cli --help >/dev/null"
+fresh "$install /out/violetear0.0.1.$format /out/debug0.0.1.$format"
+fresh "$install /out/violetear.$format /out/debug.$format"
+fresh "violetear-cli --help >/dev/null"
 
 docker exec "$name" env DISPLAY=":$DISPLAY_NUM" GDK_BACKEND=x11 GSK_RENDERER=cairo \
-    colibri /library >"$stage/log" 2>&1 &
+    violetear /library >"$stage/log" 2>&1 &
 # eventually <what> <command…>: waits a minute for the command to succeed.
 eventually() {
     local what=$1 end=$((SECONDS + 60))
@@ -113,13 +113,13 @@ eventually "map" world
 # Whatever the package listed is gone, unless another package has it too, and nothing else names it
 # but rpm's database under sysimage, whose freed pages keep the text of a removed package.
 fresh "
-    $list colibri colibri-$debug | grep -vx /. >/tmp/files
-    $remove colibri colibri-$debug
+    $list violetear violetear-$debug | grep -vx /. >/tmp/files
+    $remove violetear violetear-$debug
     while read -r file; do
         [ ! -e \"\$file\" ] || $owner \"\$file\" >/dev/null || { echo \"left behind: \$file\"; exit 1; }
     done </tmp/files
-    ! grep -rl --exclude-dir=sysimage io.github.stroblme.Colibri /usr /etc"
+    ! grep -rl --exclude-dir=sysimage io.github.stroblme.Violetear /usr /etc"
 
-mv "$stage/out/colibri.$format" "$package"
+mv "$stage/out/violetear.$format" "$package"
 mv "$stage/out/debug.$format" "$base-$debug.$format"
 echo "$image: $package installs over an older version, starts, draws a library and leaves nothing behind"

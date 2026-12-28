@@ -1,8 +1,8 @@
 //! What the grid's search bar offers of the search by content: a flat button under its entry that
 //! turns the plain words typed into a `shows:`, while the library can be searched so.
 
-use colibri_core::query::by_content;
 use gtk::prelude::*;
+use violetear_core::query::by_content;
 
 /// The button, in a revealer that takes no room until there are words to offer.
 pub struct Offer {

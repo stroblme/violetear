@@ -2,16 +2,16 @@
 //! `make server`, with a generated library copied to the host, since the test rates a photo in it.
 //!
 //! ```text
-//! COLIBRI_REMOTE=ssh://host/tmp/<library> XDG_CACHE_HOME=/tmp/<cache> \
-//!     cargo test -p colibri-api --test over_ssh -- --ignored --nocapture
+//! VIOLETEAR_REMOTE=ssh://host/tmp/<library> XDG_CACHE_HOME=/tmp/<cache> \
+//!     cargo test -p violetear-api --test over_ssh -- --ignored --nocapture
 //! ```
 //!
 //! It prints `bench remote …` lines with how long each step took.
 
 use std::time::{Duration, Instant};
 
-use colibri_api::{RemoteLibrary, ssh};
-use colibri_core::{Event, Meta, Query, sidecar};
+use violetear_api::{RemoteLibrary, ssh};
+use violetear_core::{Event, Meta, Query, sidecar};
 
 /// `what` and the milliseconds since `start`, as a bench line.
 fn bench(what: &str, start: Instant) {
@@ -19,9 +19,9 @@ fn bench(what: &str, start: Instant) {
 }
 
 #[test]
-#[ignore = "needs COLIBRI_REMOTE naming a generated library on a host"]
+#[ignore = "needs VIOLETEAR_REMOTE naming a generated library on a host"]
 fn a_library_on_a_host_is_opened_queried_rated_and_fetched() {
-    let address = std::env::var("COLIBRI_REMOTE").expect("COLIBRI_REMOTE=ssh://host/path");
+    let address = std::env::var("VIOLETEAR_REMOTE").expect("VIOLETEAR_REMOTE=ssh://host/path");
     let url = ssh::parse(&address).unwrap();
 
     let start = Instant::now();

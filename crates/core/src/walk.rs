@@ -649,10 +649,10 @@ pub(crate) mod tests {
         let root = library();
         let scans = root.path().join("Scans");
         let (temp, renamed, journal, small) = (
-            scans.join(".colibri-aB3dE9"),
-            scans.join(".colibri-rename-7-0-0"),
-            scans.join(".colibri-rename-7-0.journal"),
-            scans.join(".colibri-small-DSC09192.JPG"),
+            scans.join(".violetear-aB3dE9"),
+            scans.join(".violetear-rename-7-0-0"),
+            scans.join(".violetear-rename-7-0.journal"),
+            scans.join(".violetear-small-DSC09192.JPG"),
         );
         for path in [&temp, &renamed, &journal, &small] {
             fs::write(path, "x").unwrap();

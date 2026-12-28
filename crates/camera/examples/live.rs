@@ -2,12 +2,12 @@
 //! print its ISO, shutter speed, aperture, exposure compensation and focus mode with their
 //! choices, and write a few live-view frames into a folder with the rate they came at.
 //!
-//! `cargo run -p colibri-camera --example live -- <folder> [frames] [-v]`, 30 frames unless
+//! `cargo run -p violetear-camera --example live -- <folder> [frames] [-v]`, 30 frames unless
 //! given, where `-v` dumps each container on stderr.
 
-use colibri_camera::{Camera, Error, Form, Frame, SETTINGS, find, label};
 use std::path::Path;
 use std::time::{Duration, Instant};
+use violetear_camera::{Camera, Error, Form, Frame, SETTINGS, find, label};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -18,7 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     if args.iter().any(|a| a == "-v") {
         tracing_subscriber::fmt()
-            .with_env_filter("colibri_camera=trace")
+            .with_env_filter("violetear_camera=trace")
             .with_writer(std::io::stderr)
             .init();
     }

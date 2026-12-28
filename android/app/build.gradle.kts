@@ -11,14 +11,14 @@ val bindings = "build/generated/uniffi"
 val licences = "build/generated/licences"
 
 android {
-    namespace = "io.github.stroblme.colibri"
+    namespace = "io.github.stroblme.violetear"
     // compose-foundation 1.13 asks for at least 37.1. What the app may call and where it installs
     // is decided by the two numbers below, so this one only has to be new enough for it.
     compileSdk = 37
     compileSdkMinor = 2
 
     defaultConfig {
-        applicationId = "io.github.stroblme.colibri"
+        applicationId = "io.github.stroblme.violetear"
         // Where Material You reads the system colours, which the app takes its accent from, as
         // the desktop takes GNOME's.
         minSdk = 31
@@ -89,7 +89,7 @@ val uniffiBindgen = tasks.register<Exec>("uniffiBindgen") {
     // Not what it reads, which is a host build since the shipped library is stripped of the
     // symbols uniffi keeps its metadata in, but it moves whenever the bindings can have moved.
     // Without it Gradle calls the task up to date whenever the output directory exists.
-    inputs.file(repo.resolve("android/app/src/main/jniLibs/arm64-v8a/libcolibri_android.so"))
+    inputs.file(repo.resolve("android/app/src/main/jniLibs/arm64-v8a/libvioletear_android.so"))
     outputs.dir(layout.projectDirectory.dir(bindings))
 }
 

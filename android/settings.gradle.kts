@@ -20,5 +20,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "colibri"
+rootProject.name = "violetear"
 include(":app")

@@ -20,7 +20,7 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 /// The class the drop hint is painted with (`css`).
-const ZONE: &str = "colibri-drop-zone";
+const ZONE: &str = "violetear-drop-zone";
 /// The share of a pane's width or height an edge's drop zone takes, which leaves the middle easy
 /// to aim at.
 const EDGE: f64 = 0.25;
@@ -340,8 +340,8 @@ fn tab_menu() -> gtk::gio::Menu {
 /// The panes' CSS: the drop hint in the accent colour, and the tab in front of a pane the
 /// keyboard is not in drawn as an outline, as accent's are.
 pub fn css() -> &'static str {
-    ".colibri-drop-zone { background-color: var(--accent-bg-color); opacity: 0.3; } \
-     tabbar.colibri-idle-pane tabbox:not(.single-tab) tab:selected:not(:hover) { \
+    ".violetear-drop-zone { background-color: var(--accent-bg-color); opacity: 0.3; } \
+     tabbar.violetear-idle-pane tabbox:not(.single-tab) tab:selected:not(:hover) { \
        background-color: transparent; \
        box-shadow: inset 0 0 0 1px color-mix(in srgb, currentColor 25%, transparent); }"
 }
@@ -416,7 +416,7 @@ impl Window {
         self.active.replace(pane.clone());
         for each in self.splits.borrow().iter() {
             let idle = !Rc::ptr_eq(each, pane);
-            crate::tile::set_class(&each.bar, "colibri-idle-pane", idle);
+            crate::tile::set_class(&each.bar, "violetear-idle-pane", idle);
         }
         self.front_changed();
     }

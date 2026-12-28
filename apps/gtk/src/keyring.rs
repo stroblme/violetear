@@ -1,7 +1,7 @@
 //! The Nextcloud app passwords, in the keyring and never in the config, through oo7, a Secret
 //! Service client in pure Rust that goes through the secret portal inside a Flatpak.
 //!
-//! Each password is an item named by colibri's id, the server and the login, so removing an
+//! Each password is an item named by violetear's id, the server and the login, so removing an
 //! account removes exactly its own. It is asked only as a Nextcloud folder opens or an account
 //! signs in, and a call with no Secret Service to answer fails with why, as under the drills'
 //! private bus.
@@ -14,10 +14,10 @@
 //! 2026-12-24), `FTP Transfer` standing for the server, asked as that first goes on.
 //!
 //! A locked keyring is unlocked only where a press just asked for a camera's password
-//! ([`unlock`]), so nothing prompts as colibri starts.
+//! ([`unlock`]), so nothing prompts as violetear starts.
 
-/// What each item is filed under beside the account, so colibri finds only its own.
-const APPLICATION: &str = "io.github.stroblme.Colibri";
+/// What each item is filed under beside the account, so violetear finds only its own.
+const APPLICATION: &str = "io.github.stroblme.Violetear";
 
 fn attributes<'a>(server: &'a str, login: &'a str) -> [(&'static str, &'a str); 3] {
     [
@@ -30,7 +30,7 @@ fn attributes<'a>(server: &'a str, login: &'a str) -> [(&'static str, &'a str); 
 /// Keep `password`, the app password of `login` on `server`, in place of one kept before.
 pub async fn store(server: &str, login: &str, password: &str) -> Result<(), String> {
     let keyring = oo7::Keyring::new().await.map_err(|e| e.to_string())?;
-    let label = format!("Colibri: {login} on {server}");
+    let label = format!("Violetear: {login} on {server}");
     (keyring.create_item(&label, &attributes(server, login), password, true))
         .await
         .map_err(|e| e.to_string())

@@ -1,13 +1,13 @@
 //! The cache of the bytes fetched from a host, photos for the loupe and thumbnails for the grid,
-//! which a library over WebDAV (`colibri-dav`) fills through [`Cache::get`] as well.
+//! which a library over WebDAV (`violetear-dav`) fills through [`Cache::get`] as well.
 //!
 //! Bytes never travel in the protocol, as in accent, since base64 through a JSON parser is
 //! neither fast nor debuggable. They come by `cat` over the master, or a batch of thumbnails by
-//! one `tar`, into `~/.cache/colibri/remote/<host>/`, one flat folder a host, each copy named by a hash of its
-//! path on the host and the etag it was fetched at. A hit is therefore one `exists`, a file that
-//! changed on the host is a new name, and nothing from the wire picks where a copy is written.
-//! The folder is bounded in size, and the copies used least recently go first, by their mtime,
-//! which a hit sets to now.
+//! one `tar`, into `~/.cache/violetear/remote/<host>/`, one flat folder a host, each copy named by
+//! a hash of its path on the host and the etag it was fetched at. A hit is therefore one `exists`,
+//! a file that changed on the host is a new name, and nothing from the wire picks where a copy is
+//! written. The folder is bounded in size, and the copies used least recently go first, by their
+//! mtime, which a hit sets to now.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::SystemTime;
 
-use colibri_core::fs::Etag;
-use colibri_core::paths;
+use violetear_core::fs::Etag;
+use violetear_core::paths;
 
 use crate::ssh::{self, Url};
 use crate::{Error, Result, locked};

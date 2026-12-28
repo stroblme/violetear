@@ -1,13 +1,13 @@
-//! A colibri library on a Nextcloud, or any WebDAV server, through a client of colibri's own.
+//! A violetear library on a Nextcloud, or any WebDAV server, through a client of violetear's own.
 //!
-//! [`DavLibrary`] offers the reads and writes of `colibri_core::Library` and of colibri-api's
+//! [`DavLibrary`] offers the reads and writes of `violetear_core::Library` and of violetear-api's
 //! `RemoteLibrary`, so a window can hold any of them behind one type. The server's files and
 //! sidecars stay the truth, and nothing but the sidecars `set_meta` writes, the journal of a batch
 //! rename and the photos an import sends (`upload`) is ever written there, while `delete` deletes
 //! photos with their sidecars and `rename` gives both new names (`moves`).
-//! The index is the core's own SQLite file in `~/.cache/colibri/index/`, one per address, written
+//! The index is the core's own SQLite file in `~/.cache/violetear/index/`, one per address, written
 //! through the core's rows by a worker that walks the server (`walk`) and asks it again every
-//! [`POLL`]. A photo's or a thumbnail's bytes go into colibri-api's etag cache, so the loupe and
+//! [`POLL`]. A photo's or a thumbnail's bytes go into violetear-api's etag cache, so the loupe and
 //! the editor decode a local copy (`http` speaks to the server).
 
 pub mod download;
@@ -29,12 +29,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use colibri_api::transfer::{self, Cache};
-use colibri_api::{Error, Result, ssh};
-use colibri_core::fs::Etag;
-use colibri_core::index::{Index, Timeline};
-use colibri_core::rename::{self, Plan, Report};
-use colibri_core::{Coming, Event, Kind, Meta, Photo, Query, library, paths, sidecar, thumb};
+use violetear_api::transfer::{self, Cache};
+use violetear_api::{Error, Result, ssh};
+use violetear_core::fs::Etag;
+use violetear_core::index::{Index, Timeline};
+use violetear_core::rename::{self, Plan, Report};
+use violetear_core::{Coming, Event, Kind, Meta, Photo, Query, library, paths, sidecar, thumb};
 
 use crate::http::{PREVIEWS, Server};
 use crate::moves::Moves;
@@ -61,7 +61,7 @@ pub struct DavLibrary {
 impl DavLibrary {
     /// Open the library whose root is at `url`, as `https://cloud.example/remote.php/dav/files/me/Photos`,
     /// logging in as `login` with `password`, a Nextcloud app password. Its index and copies go
-    /// into colibri's cache dir, and its events arrive on the receiver as a local library's do.
+    /// into violetear's cache dir, and its events arrive on the receiver as a local library's do.
     /// An address or a login the server refuses fails here.
     pub fn open(url: &str, login: &str, password: &str) -> Result<(DavLibrary, Receiver<Event>)> {
         DavLibrary::open_at(url, login, password, &paths::cache_dir())
@@ -93,14 +93,14 @@ impl DavLibrary {
         let key = ssh::hash_of(server.base.as_bytes());
         let db = cache.join("index").join(format!("{key}.db"));
         let index = Index::open_at(&db)?;
-        (index.connection().execute_batch(walk::TABLES)).map_err(colibri_core::Error::from)?;
+        (index.connection().execute_batch(walk::TABLES)).map_err(violetear_core::Error::from)?;
         let copies = Cache::open(cache.join("dav").join(&key), transfer::limit())?;
         let trash = server.keeps_deleted();
         let (events, heard) = mpsc::channel();
         let (stop, stopped) = mpsc::channel();
         let coming = Arc::new(Mutex::new(Coming::default()));
         let worker = std::thread::Builder::new()
-            .name("colibri-dav".to_string())
+            .name("violetear-dav".to_string())
             .spawn({
                 let (server, coming) = (server.clone(), coming.clone());
                 move || {
@@ -109,7 +109,7 @@ impl DavLibrary {
                     })
                 }
             })
-            .map_err(|e| colibri_core::Error::io("the library worker", e))?;
+            .map_err(|e| violetear_core::Error::io("the library worker", e))?;
         let library = DavLibrary {
             server,
             coming,
@@ -188,10 +188,10 @@ impl DavLibrary {
     /// Write `meta` into the sidecars of the photo at `rel` on the server and into its row, each
     /// sidecar written only where it is still at the etag it was read at, or where none is there
     /// yet, so one changed on the server meanwhile is refused as
-    /// [`colibri_core::Error::ChangedOnDisk`].
+    /// [`violetear_core::Error::ChangedOnDisk`].
     pub fn set_meta(&self, rel: &str, meta: &Meta) -> Result<()> {
         if self.index().photo_at(rel)?.is_none() {
-            return Err(colibri_core::Error::NotFound(rel.to_string()).into());
+            return Err(violetear_core::Error::NotFound(rel.to_string()).into());
         }
         let sidecars = Sidecars::to_write(&self.server);
         sidecar::write_to(Path::new(rel), meta, &sidecars)?;
@@ -208,7 +208,7 @@ impl DavLibrary {
     /// ([`sidecar::change_in`]). Answers what they and the row then hold.
     pub fn edit_meta(&self, rel: &str, before: &Meta, after: &Meta) -> Result<Meta> {
         if self.index().photo_at(rel)?.is_none() {
-            return Err(colibri_core::Error::NotFound(rel.to_string()).into());
+            return Err(violetear_core::Error::NotFound(rel.to_string()).into());
         }
         let sidecars = Sidecars::to_write(&self.server);
         let meta = sidecar::change_in(Path::new(rel), before, after, &sidecars)?;
@@ -235,7 +235,7 @@ impl DavLibrary {
         let mut done = Vec::new();
         for rel in rels {
             let known = (self.index().photo_at(rel).map_err(Error::from)).and_then(|photo| {
-                photo.ok_or_else(|| colibri_core::Error::NotFound(rel.clone()).into())
+                photo.ok_or_else(|| violetear_core::Error::NotFound(rel.clone()).into())
             });
             // Looked for before the photo goes, as it decides whose the sidecar is.
             let lightroom =
@@ -258,7 +258,7 @@ impl DavLibrary {
                 .into_owned();
             match self.server.delete(&own) {
                 // A photo without a sidecar of its own.
-                Err(Error::Core(colibri_core::Error::NotFound(_))) => {}
+                Err(Error::Core(violetear_core::Error::NotFound(_))) => {}
                 gone => done.push((own, gone)),
             }
             if let Some(lightroom) = lightroom {
@@ -320,13 +320,13 @@ impl DavLibrary {
             };
             match answered {
                 Ok(copy) if copy.extension().is_some_and(|ext| ext != "none") => return Ok(copy),
-                Ok(_) | Err(Error::Core(colibri_core::Error::NotFound(_))) => {}
+                Ok(_) | Err(Error::Core(violetear_core::Error::NotFound(_))) => {}
                 Err(e) => return Err(e),
             }
         }
         if !matches!(Kind::of(Path::new(rel)), Some(Kind::Image)) {
-            return Err(colibri_core::Error::Thumb(format!(
-                "{rel}: the server makes no preview of it, and colibri no thumbnail of a RAW file or a video yet"
+            return Err(violetear_core::Error::Thumb(format!(
+                "{rel}: the server makes no preview of it, and violetear no thumbnail of a RAW file or a video yet"
             ))
             .into());
         }
@@ -334,7 +334,7 @@ impl DavLibrary {
         (self.cache).get(&format!("{}.png", name("thumbnail")), |into| {
             let png = thumb::png(&copy, edge_px)?;
             (into.write_all(&png))
-                .map_err(|e| colibri_core::Error::Thumb(format!("{rel}: {e}")))?;
+                .map_err(|e| violetear_core::Error::Thumb(format!("{rel}: {e}")))?;
             Ok(())
         })
     }
@@ -368,7 +368,7 @@ impl DavLibrary {
     pub fn read(&self, rel: &str) -> Result<(PathBuf, Etag)> {
         let (etag, _) = self.known(rel)?;
         let photo = self.index().photo_at(rel)?;
-        let photo = photo.ok_or_else(|| colibri_core::Error::NotFound(rel.to_string()))?;
+        let photo = photo.ok_or_else(|| violetear_core::Error::NotFound(rel.to_string()))?;
         let name = file_name(rel, &etag);
         let listed = (photo.size, photo.mtime_ns);
         let copy =
@@ -387,7 +387,7 @@ impl DavLibrary {
     /// The etag and Nextcloud's id of the photo at `rel` as the last walk read them.
     fn known(&self, rel: &str) -> Result<(String, Option<i64>)> {
         let known = walk::file(&self.index(), rel)?;
-        known.ok_or_else(|| colibri_core::Error::NotFound(rel.to_string()).into())
+        known.ok_or_else(|| violetear_core::Error::NotFound(rel.to_string()).into())
     }
 
     fn index(&self) -> MutexGuard<'_, Index> {

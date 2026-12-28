@@ -1,11 +1,11 @@
-//! `colibri-cli` run on a generated library in a temp dir, with its index and config in scratch
+//! `violetear-cli` run on a generated library in a temp dir, with its index and config in scratch
 //! XDG folders inside that dir, so nothing outside it is read or written.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
-use colibri_core::{Library, Query};
+use violetear_core::{Library, Query};
 
 /// A temp dir in `/tmp`, the only place the generator writes.
 struct Scratch(tempfile::TempDir);
@@ -19,14 +19,14 @@ impl Scratch {
         self.0.path().join(rel)
     }
 
-    /// `colibri-cli` with `args`, its XDG folders and its holder's inside the temp dir, outside
-    /// any colibri terminal's library.
+    /// `violetear-cli` with `args`, its XDG folders and its holder's inside the temp dir, outside
+    /// any violetear terminal's library.
     fn run(&self, args: &[&str]) -> Output {
         self.command(args).output().unwrap()
     }
 
     fn command(&self, args: &[&str]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_colibri-cli"));
+        let mut command = Command::new(env!("CARGO_BIN_EXE_violetear-cli"));
         for var in [
             "XDG_CACHE_HOME",
             "XDG_CONFIG_HOME",
@@ -35,20 +35,22 @@ impl Scratch {
         ] {
             command.env(var, self.path(var));
         }
-        command.env("COLIBRI_HOLD_DIR", self.path("hold"));
-        command.env_remove("COLIBRI_LIBRARY").args(args);
+        command.env("VIOLETEAR_HOLD_DIR", self.path("hold"));
+        command.env_remove("VIOLETEAR_LIBRARY").args(args);
         command
     }
 
-    /// The JSON lines `colibri-cli --json` prints for `args`, which have to succeed.
+    /// The JSON lines `violetear-cli --json` prints for `args`, which have to succeed.
     fn json(&self, args: &[&str]) -> Vec<serde_json::Value> {
         self.json_of(self.command(&[&["--json"], args].concat()), args)
     }
 
-    /// [`Self::json`] as a colibri terminal at the root of `library` runs it.
+    /// [`Self::json`] as a violetear terminal at the root of `library` runs it.
     fn json_in(&self, library: &str, args: &[&str]) -> Vec<serde_json::Value> {
         let mut command = self.command(&[&["--json"], args].concat());
-        command.env("COLIBRI_LIBRARY", library).current_dir(library);
+        command
+            .env("VIOLETEAR_LIBRARY", library)
+            .current_dir(library);
         self.json_of(command, args)
     }
 
@@ -66,7 +68,7 @@ impl Scratch {
 
 /// The mean of a photo's linear RGB.
 fn brightness(path: &Path) -> f32 {
-    let pixels = colibri_core::decode::decode(path).unwrap().pixels;
+    let pixels = violetear_core::decode::decode(path).unwrap().pixels;
     let rgb = pixels.data.as_chunks::<4>().0.iter().flat_map(|p| &p[..3]);
     rgb.sum::<f32>() / (3 * pixels.width * pixels.height) as f32
 }
@@ -75,7 +77,7 @@ fn brightness(path: &Path) -> f32 {
 fn a_library_is_queried_tagged_and_edited() {
     let scratch = Scratch::new();
     let library = scratch.path("library");
-    if !colibri_core::testing::generate(&library) {
+    if !violetear_core::testing::generate(&library) {
         return;
     }
     let library = library.to_str().unwrap();
@@ -84,7 +86,7 @@ fn a_library_is_queried_tagged_and_edited() {
     assert!(!canons.is_empty());
     assert!(canons.iter().all(|row| row["camera"] == "Canon EOS R6"));
     // A command walks and quits, leaving the analysis pass to the app.
-    let cache = scratch.path("XDG_CACHE_HOME/colibri");
+    let cache = scratch.path("XDG_CACHE_HOME/violetear");
     let index = Library::open_once_at(Path::new(library), &cache).unwrap();
     let rendered = index.photos_under("", &Query::parse("kind:image")).unwrap();
     assert_eq!(index.unanalysed().unwrap(), rendered.len());
@@ -122,7 +124,7 @@ fn a_library_is_queried_tagged_and_edited() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0]["rel"], rel);
 
-    // In a colibri terminal `$COLIBRI_LIBRARY` stands for a library left out, while a folder of
+    // In a violetear terminal `$VIOLETEAR_LIBRARY` stands for a library left out, while a folder of
     // the library is a search word, which no photo's name holds.
     let inside = |args: &[&str]| scratch.json_in(library, args);
     assert_eq!(inside(&["query", "tag:cli", "rating:4"]), found);
@@ -164,13 +166,13 @@ fn a_library_is_queried_tagged_and_edited() {
     assert!(brightness(&edited) < 1.1 * before, "the file is replaced");
 
     // A preset with a turn, which it leaves to the photo it is laid onto.
-    let config = scratch.path("XDG_CONFIG_HOME/colibri");
+    let config = scratch.path("XDG_CONFIG_HOME/violetear");
     std::fs::create_dir_all(&config).unwrap();
     let preset = "[presets.Bright]\nexposure = 1.0\ngeometry = { rotate = 1 }\nnewer = 1\n";
     std::fs::write(config.join("config.toml"), preset).unwrap();
     let presets = scratch.json(&["presets"]);
     assert_eq!(presets, [serde_json::json!({ "name": "Bright" })]);
-    // A key no adjustment has, as a newer colibri may write, is passed over as the app does.
+    // A key no adjustment has, as a newer violetear may write, is passed over as the app does.
     let warned = String::from_utf8(scratch.run(&["presets"]).stderr).unwrap();
     assert!(warned.contains("newer"), "{warned}");
     let out = scratch.path("preset");
@@ -178,7 +180,7 @@ fn a_library_is_queried_tagged_and_edited() {
     scratch.json(&["edit", source_text, "--preset", "Bright", "--out", out_text]);
     let preset = out.join("IMG_0302.jpg");
     assert!(brightness(&preset) > 1.3 * before);
-    let width = |path: &Path| colibri_core::decode::decode(path).unwrap().pixels.width;
+    let width = |path: &Path| violetear_core::decode::decode(path).unwrap().pixels.width;
     assert_eq!(width(&preset), width(&source), "the turn is left out");
 
     let sidecar = std::fs::read(Path::new(library).join(format!("{rel}.xmp"))).unwrap();
@@ -205,7 +207,7 @@ fn an_error_exits_with_1_and_a_usage_error_with_2() {
     let out = scratch.run(&["meta", missing.to_str().unwrap(), "a.jpg"]);
     assert_eq!(out.status.code(), Some(1));
     let stderr = String::from_utf8(out.stderr).unwrap();
-    assert!(stderr.starts_with("colibri-cli: cannot "), "{stderr}");
+    assert!(stderr.starts_with("violetear-cli: cannot "), "{stderr}");
     assert_eq!(stderr.lines().count(), 1, "{stderr}");
 
     // A TOML error's message or a misspelt key, in one line without the snippet of the file.
@@ -259,7 +261,7 @@ fn an_error_exits_with_1_and_a_usage_error_with_2() {
 #[cfg(feature = "content")]
 #[test]
 fn a_query_by_content_answers_from_what_the_app_made() {
-    use colibri_core::{Event, content::Model, testing};
+    use violetear_core::{Event, content::Model, testing};
 
     let scratch = Scratch::new();
     let library = scratch.path("library");
@@ -268,7 +270,7 @@ fn a_query_by_content_answers_from_what_the_app_made() {
     }
     // One folder of it, since a debug build analyses only about nine photos a second.
     let library = library.join("2025/2025-03 Lisbon");
-    let cache = scratch.path("XDG_CACHE_HOME/colibri");
+    let cache = scratch.path("XDG_CACHE_HOME/violetear");
     let files = cache.join("content/model");
     std::fs::create_dir_all(&files).unwrap();
     testing::content_model(&files);
@@ -284,7 +286,7 @@ fn a_query_by_content_answers_from_what_the_app_made() {
         let said = |bytes| String::from_utf8(bytes).unwrap();
         (said(out.stdout), said(out.stderr))
     };
-    let config = scratch.path("XDG_CONFIG_HOME/colibri/config.toml");
+    let config = scratch.path("XDG_CONFIG_HOME/violetear/config.toml");
     std::fs::create_dir_all(config.parent().unwrap()).unwrap();
 
     let (photos, why) = query("shows:blue");
@@ -332,7 +334,7 @@ fn serve_answers_on_stdout_and_ends_with_stdin() {
         .unwrap();
     let root = library.canonicalize().unwrap();
     assert_eq!(answer["result"]["root"], root.to_str().unwrap());
-    assert!(scratch.path("XDG_CACHE_HOME/colibri/index").is_dir());
+    assert!(scratch.path("XDG_CACHE_HOME/violetear/index").is_dir());
     drop(stdin);
     assert!(serve.wait().unwrap().success());
 }
@@ -342,7 +344,7 @@ fn a_held_shell_is_found_by_its_holders_folder_and_not_by_tmpdir() {
     let scratch = Scratch::new();
     let held = |hold: &str, tmp: &str| {
         let mut command = scratch.command(&["held"]);
-        command.env("COLIBRI_HOLD_DIR", scratch.path(hold));
+        command.env("VIOLETEAR_HOLD_DIR", scratch.path(hold));
         command.env("TMPDIR", scratch.path(tmp));
         scratch.json_of(command, &["held"]).len()
     };
@@ -417,7 +419,7 @@ fn a_shell_stays_where_it_is_shown_and_comes_back_in_its_folder() {
     assert_eq!((over.code(), told.code()), (Some(0), Some(253)));
 }
 
-/// An agent's end of `colibri-cli mcp`, one JSON-RPC message a line.
+/// An agent's end of `violetear-cli mcp`, one JSON-RPC message a line.
 #[cfg(feature = "mcp")]
 struct Agent {
     server: std::process::Child,
@@ -447,7 +449,7 @@ impl Agent {
             "clientInfo": { "name": "test", "version": "1" },
         });
         let answer = agent.ask("initialize", hello);
-        assert_eq!(answer["serverInfo"]["name"], "colibri");
+        assert_eq!(answer["serverInfo"]["name"], "violetear");
         let ready = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
         writeln!(agent.requests, "{ready}").unwrap();
         agent
@@ -515,9 +517,9 @@ impl Agent {
 #[cfg(feature = "mcp")]
 #[test]
 fn an_agent_works_on_a_library_and_stays_in_it() {
-    use colibri_core::{Event, sidecar, testing};
     use serde_json::json;
     use std::os::unix::fs::symlink;
+    use violetear_core::{Event, sidecar, testing};
 
     let scratch = Scratch::new();
     let library = scratch.path("library");
@@ -525,7 +527,7 @@ fn an_agent_works_on_a_library_and_stays_in_it() {
         return;
     }
     let library = library.join("2025");
-    let cache = scratch.path("XDG_CACHE_HOME/colibri");
+    let cache = scratch.path("XDG_CACHE_HOME/violetear");
     let (app, events) = Library::open_at(&library, &cache).unwrap();
     testing::wait(&events, |event| *event == Event::Walked);
     let mut agent = Agent::new(&scratch, &[library.to_str().unwrap()]);
@@ -551,7 +553,7 @@ fn an_agent_works_on_a_library_and_stays_in_it() {
 
     // The place is told on request alone, and a search says what its limit left out.
     let photos = app.photos_under("", &Query::default()).unwrap();
-    let placed = |p: &&colibri_core::Photo| p.exif.gps.is_some() && p.meta.rating.is_none();
+    let placed = |p: &&violetear_core::Photo| p.exif.gps.is_some() && p.meta.rating.is_none();
     let rel = photos.iter().find(placed).unwrap().rel.clone();
     let named = json!({ "photos": [rel] });
     let overview = agent.told("library_overview", json!({}));

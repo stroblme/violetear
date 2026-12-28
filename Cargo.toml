@@ -1,11 +1,11 @@
 [workspace]
 resolver = "3"
 members = ["crates/core", "crates/api", "crates/dav", "crates/camera", "crates/tether", "apps/gtk", "apps/cli", "android/ffi"]
-# apps/gtk needs gtk4/libadwaita/vte-2.91-gtk4 dev headers; build it explicitly with `cargo build -p colibri`.
-# apps/cli, crates/api and crates/dav stay out as well, so a plain `cargo test` remains the core's
-# own quick suite; build them with `cargo build -p colibri-cli -p colibri-api -p colibri-dav`, and
-# `make test` tests the whole workspace. android/ffi, the library the Android app loads, is built by
-# `make android` and `make android-check`.
+# apps/gtk needs gtk4/libadwaita/vte-2.91-gtk4 dev headers; build it explicitly with `cargo build -p
+# violetear`. apps/cli, crates/api and crates/dav stay out as well, so a plain `cargo test` remains
+# the core's own quick suite; build them with `cargo build -p violetear-cli -p violetear-api -p
+# violetear-dav`, and `make test` tests the whole workspace. android/ffi, the library the Android
+# app loads, is built by `make android` and `make android-check`.
 default-members = ["crates/core"]
 
 [workspace.package]
@@ -13,14 +13,14 @@ version = "0.2.0"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/stroblme/colibri"
+repository = "https://github.com/stroblme/violetear"
 
 [workspace.dependencies]
-colibri-core = { path = "crates/core", default-features = false }
-colibri-api = { path = "crates/api" }
-colibri-dav = { path = "crates/dav" }
-colibri-camera = { path = "crates/camera" }
-colibri-tether = { path = "crates/tether" }
+violetear-core = { path = "crates/core", default-features = false }
+violetear-api = { path = "crates/api" }
+violetear-dav = { path = "crates/dav" }
+violetear-camera = { path = "crates/camera" }
+violetear-tether = { path = "crates/tether" }
 thiserror = "2"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
@@ -36,16 +36,16 @@ codegen-units = 1
 # What `make install` ships, built with full LTO as accent ships, while every build a developer
 # checks with stays on release, since full LTO lengthened accent's build by about half. No crate is
 # built for size here, as none was worth it (2026-12-26). The crates accent has at "s" took 0.4 %
-# off the app's 47.3 MB. Every crate that touches no photo at "s", colibri's own but the core among
-# them, took 11.9 % off it, but the Edit pane's first render then took 47 % longer and its noise
-# reduction 24 %, at the median of 20 pairs of drill runs. With colibri's own crates left at -O3
-# the renders were as fast as before, but the gain fell to 5.7 %.
+# off the app's 47.3 MB. Every crate that touches no photo at "s", violetear's own but the core
+# among them, took 11.9 % off it, but the Edit pane's first render then took 47 % longer and its
+# noise reduction 24 %, at the median of 20 pairs of drill runs. With violetear's own crates left at
+# -O3 the renders were as fast as before, but the gain fell to 5.7 %.
 [profile.dist]
 inherits = "release"
 lto = "fat"
 
-# The static colibri-cli a remote library uploads to its host (`make server`), built for size where
-# speed does not matter, as accent builds its server. Full LTO with the command line, the RPC
+# The static violetear-cli a remote library uploads to its host (`make server`), built for size
+# where speed does not matter, as accent builds its server. Full LTO with the command line, the RPC
 # layer, the log filter and the parsers of JSON, TOML, arguments and regexes at "s" took the x86_64 binary from 15.1 to
 # 13.6 MB, full LTO alone to 14.7 MB (2026-12-14). The core and the image crates stay at -O3,
 # since the host decodes for thumbnails and the analysis pass. The JSON encoder at "s" was not
@@ -53,9 +53,9 @@ lto = "fat"
 [profile.server]
 inherits = "release"
 lto = "fat"
-[profile.server.package.colibri-cli]
+[profile.server.package.violetear-cli]
 opt-level = "s"
-[profile.server.package.colibri-api]
+[profile.server.package.violetear-api]
 opt-level = "s"
 [profile.server.package.serde_json]
 opt-level = "s"

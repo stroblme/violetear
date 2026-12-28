@@ -1043,7 +1043,7 @@ fn a_watermark_shows_in_its_corner_inside_its_margin() {
     let opts = ExportOptions {
         format: Format::Png,
         watermark: Some(Watermark {
-            text: "colibri".into(),
+            text: "violetear".into(),
             size: 0.1,
             opacity: 1.0,
             corner: Corner::BottomRight,
@@ -1092,15 +1092,15 @@ fn a_watermark_takes_its_colour_over_a_shadow_and_leaves_out_what_its_font_lacks
         watermark(&mut pixels, &mark);
         pixels.data
     };
-    let red = marked("colibri", [255, 0, 0], 0.2);
+    let red = marked("violetear", [255, 0, 0], 0.2);
     assert!(red.chunks(4).any(|p| p[0] > 0.5 && p[1] < 0.1), "red text");
     // White on white reads by its dark shadow, and black on black by its light one.
-    let white = marked("colibri", [255; 3], 1.0);
+    let white = marked("violetear", [255; 3], 1.0);
     assert!(white.chunks(4).any(|p| p[1] < 0.6), "a dark shadow");
-    let black = marked("colibri", [0; 3], 0.0);
+    let black = marked("violetear", [0; 3], 0.0);
     assert!(black.chunks(4).any(|p| p[1] > 0.4), "a light shadow");
     // No box stands in for a glyph DejaVu has none of.
-    assert!(marked("co山libri", [255; 3], 0.2) == marked("colibri", [255; 3], 0.2));
+    assert!(marked("vio山letear", [255; 3], 0.2) == marked("violetear", [255; 3], 0.2));
 }
 
 #[test]
@@ -1156,7 +1156,7 @@ fn stripping_takes_the_place_from_the_exif_and_the_sidecar() {
 }
 
 /// Leaving the place out takes a JPEG's or a PNG's maker note too, a place it may keep among
-/// what colibri does not read, while all the metadata keeps it.
+/// what violetear does not read, while all the metadata keeps it.
 #[test]
 fn leaving_the_place_out_takes_the_maker_note_too() {
     use ::exif::{Field, In, Tag, Value};
@@ -1388,7 +1388,7 @@ fn a_save_in_its_own_space_shows_as_the_edit_did() {
 }
 
 /// A 24 MP JPEG export on the P-cores of a release build:
-/// `nice -n 10 taskset -c 0-7 cargo test --release -p colibri-core -- --ignored --nocapture`.
+/// `nice -n 10 taskset -c 0-7 cargo test --release -p violetear-core -- --ignored --nocapture`.
 #[test]
 #[ignore = "timing, run by hand"]
 fn timings() {

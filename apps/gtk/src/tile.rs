@@ -9,11 +9,11 @@
 use crate::badges::Badges;
 use crate::grid::thumbs::Thumbs;
 use crate::item::Item;
-use colibri_core::Flag;
 use gtk::glib;
 use gtk::prelude::*;
 use std::cell::RefCell;
 use std::rc::Rc;
+use violetear_core::Flag;
 
 /// The thumbnail's square, in logical pixels, smaller than a grid cell's.
 pub const THUMB: i32 = 144;
@@ -46,7 +46,7 @@ impl Square {
             .width_request(edge)
             .height_request(edge)
             .halign(gtk::Align::Center)
-            .css_classes(["colibri-thumb"])
+            .css_classes(["violetear-thumb"])
             .build();
         // The first two overlays, where the grid drill finds them (`Grid::cells`).
         frame.add_overlay(&picture);
@@ -81,7 +81,7 @@ impl Square {
         self.picture.set_margin_top(y / 2);
         self.picture.set_margin_bottom(y - y / 2);
         self.broken.set_visible(item.missing());
-        set_class(&self.frame, "colibri-loading", texture.is_none());
+        set_class(&self.frame, "violetear-loading", texture.is_none());
         (x / 2, y / 2)
     }
 }
@@ -128,7 +128,7 @@ impl Tile {
             .orientation(gtk::Orientation::Vertical)
             .spacing(2)
             .width_request(THUMB + 12)
-            .css_classes(["colibri-tile"])
+            .css_classes(["violetear-tile"])
             .build();
         root.append(&square.frame);
         root.append(&name);
@@ -204,7 +204,7 @@ impl Tile {
             self.chips.append(
                 &gtk::Label::builder()
                     .label(*chip)
-                    .css_classes(["caption", "colibri-chip"])
+                    .css_classes(["caption", "violetear-chip"])
                     .build(),
             );
         }
@@ -213,7 +213,7 @@ impl Tile {
 
     /// Outline the tile as the one the keys act on, or not.
     pub fn set_active(&self, active: bool) {
-        set_class(&self.root, "colibri-active", active);
+        set_class(&self.root, "violetear-active", active);
     }
 
     /// The photo's name, folder, stars, label and flag, and the dimming of a reject.
@@ -231,7 +231,7 @@ impl Tile {
         self.root.set_tooltip_text(Some(&photo.rel));
         self.badges.show(&photo);
         let rejected = photo.meta.flag == Flag::Reject;
-        set_class(&self.square.frame, "colibri-rejected", rejected);
+        set_class(&self.square.frame, "violetear-rejected", rejected);
     }
 
     /// The thumbnail, a placeholder while it is on its way, or the broken-image sign.
@@ -255,10 +255,10 @@ pub fn set_class(widget: &impl IsA<gtk::Widget>, class: &str, on: bool) {
 /// photo may be one to reject, and the gap round each tile of the quality view, as round a grid
 /// cell, so selected neighbours stand apart.
 pub fn css() -> &'static str {
-    ".colibri-thumb, .colibri-thumb > picture { border-radius: 9px; } \
-     .colibri-quality > child { margin: 3px; } \
-     .colibri-loading { background-color: alpha(currentColor, 0.06); } \
-     .colibri-chip { padding: 0 6px; border-radius: 99px; color: var(--warning-color); \
+    ".violetear-thumb, .violetear-thumb > picture { border-radius: 9px; } \
+     .violetear-quality > child { margin: 3px; } \
+     .violetear-loading { background-color: alpha(currentColor, 0.06); } \
+     .violetear-chip { padding: 0 6px; border-radius: 99px; color: var(--warning-color); \
        background-color: alpha(var(--warning-color), 0.12); }"
 }
 

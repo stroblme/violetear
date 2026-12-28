@@ -1,5 +1,5 @@
 [package]
-name = "colibri-core"
+name = "violetear-core"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -11,11 +11,11 @@ default = ["hevc"]
 # HEVC, which a HEIF from a phone or a camera is coded in and which patents cover, so a package for
 # a distribution that ships no such decoder leaves it out. AVIF is read without it.
 hevc = ["heifer/heic", "dep:heifer-hevc-dec"]
-# `testing`, the generated library and the event wait that the tests of colibri-api, colibri-dav
-# and colibri-cli share, turned on by their dev-dependencies alone.
+# `testing`, the generated library and the event wait that the tests of violetear-api, violetear-dav
+# and violetear-cli share, turned on by their dev-dependencies alone.
 test-support = []
-# Content search's model (`content`), which colibri and colibri-cli turn on. `make server` leaves it
-# out, as it took the x86_64 server from 19.7 to 23.8 MB (2026-12-25).
+# Content search's model (`content`), which violetear and violetear-cli turn on. `make server`
+# leaves it out, as it took the x86_64 server from 19.7 to 23.8 MB (2026-12-25).
 content = ["dep:rten", "dep:tokenizers"]
 
 [dependencies]
@@ -42,7 +42,7 @@ libc = "0.2"
 # `config.toml` read into `Config` and written out of it (`config`).
 serde = { version = "1", features = ["derive"] }
 toml = "1"
-# Edits config.toml in place, so colibri's own writes keep the user's comments, order and
+# Edits config.toml in place, so violetear's own writes keep the user's comments, order and
 # formatting (`config`).
 toml_edit = { version = "0.25", default-features = false, features = ["parse", "display"] }
 # Decodes JPEG, PNG, TIFF, WebP and GIF with their ICC profiles and EXIF (`decode`).
@@ -52,7 +52,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png",
 zune-jpeg = "0.5"
 zune-core = "0.5"
 # HEIF and AVIF (`heif`), pure Rust without unsafe code. Pinned with the two crates of its own that
-# colibri asks past it, its container's properties and its HEVC stream's parameters, whose
+# violetear asks past it, its container's properties and its HEVC stream's parameters, whose
 # interfaces it promises less of, as the project is a few months old.
 heifer = { version = "=1.11.0", default-features = false, features = ["avif"] }
 heifer-isobmff = "=1.11.0"

@@ -25,9 +25,6 @@ use crate::item::{Follower, Item};
 use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
-use colibri_core::decode::{Decoded, Rgba32F};
-use colibri_core::fs::Etag;
-use colibri_core::{Kind, color, decode, thumb};
 use gtk::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
@@ -36,6 +33,9 @@ use std::path::Path;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use violetear_core::decode::{Decoded, Rgba32F};
+use violetear_core::fs::Etag;
+use violetear_core::{Kind, color, decode, thumb};
 
 /// A photo as a view holds it.
 #[derive(Clone)]
@@ -506,14 +506,14 @@ impl Decodes {
         });
     }
 
-    /// How many photos are held, for `COLIBRI_BENCH_SURVEY_FOLLOW`.
+    /// How many photos are held, for `VIOLETEAR_BENCH_SURVEY_FOLLOW`.
     #[cfg(feature = "bench")]
     pub fn held(&self) -> usize {
         self.held.borrow().len()
     }
 
     /// The paths of the photos held and how many decodes are on their way, for
-    /// `COLIBRI_BENCH_LOADING`.
+    /// `VIOLETEAR_BENCH_LOADING`.
     #[cfg(feature = "bench")]
     pub fn wanted(&self) -> (Vec<String>, usize) {
         let held = self
@@ -555,12 +555,12 @@ fn let_go() {
 }
 
 /// How long each decode, and each render of an edit, waits before it starts, in milliseconds,
-/// which `COLIBRI_BENCH_LOADING` sets to see one that takes a moment, one waiting going on as soon
-/// as a drill lowers it.
+/// which `VIOLETEAR_BENCH_LOADING` sets to see one that takes a moment, one waiting going on as
+/// soon as a drill lowers it.
 #[cfg(feature = "bench")]
 pub static DELAY_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-/// How many decodes were let go of before they started, for `COLIBRI_BENCH_LOADING`.
+/// How many decodes were let go of before they started, for `VIOLETEAR_BENCH_LOADING`.
 #[cfg(feature = "bench")]
 pub static DROPPED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
@@ -647,7 +647,7 @@ pub fn srgb_texture(w: u32, h: u32, bytes: Vec<u8>) -> gdk::Texture {
 }
 
 /// The photo's upright size as its EXIF or header gives it, `None` where neither does.
-pub fn upright(exif: &colibri_core::Exif) -> Option<(i32, i32)> {
+pub fn upright(exif: &violetear_core::Exif) -> Option<(i32, i32)> {
     let (w, h) = (exif.width as i32, exif.height as i32);
     match (w, h, exif.orientation) {
         (0, _, _) | (_, 0, _) => None,
@@ -694,7 +694,7 @@ mod tests {
             "a thumbnail's size"
         );
         assert_eq!(full_size((1400, 933), 1400, None), (1400, 933));
-        let turned = colibri_core::Exif {
+        let turned = violetear_core::Exif {
             width: 600,
             height: 400,
             orientation: 6,

@@ -17,12 +17,12 @@ use crate::views::Front;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_core::quality::Reason;
-use colibri_core::{Flag, Query};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::{Rc, Weak};
+use violetear_core::quality::Reason;
+use violetear_core::{Flag, Query};
 
 /// Each suspect's reasons, by its item, so a rename keeps them, which the cells read as they bind.
 type Reasons = Rc<RefCell<HashMap<Item, Vec<Reason>>>>;
@@ -84,7 +84,7 @@ impl Quality {
             .factory(&factory(&thumbs, &reasons, &tiles, menu))
             .enable_rubberband(true)
             .max_columns(12)
-            .css_classes(["colibri-quality"])
+            .css_classes(["violetear-quality"])
             .build();
         let scroller = gtk::ScrolledWindow::builder()
             .child(&view)
@@ -312,7 +312,7 @@ impl Quality {
     /// already takes in what the scan read, unless a write landed after the grid's query `asked`,
     /// and only the runs that changed are spliced, keeping the selection. The suspects' partners
     /// are kept for a cull here.
-    fn show(&self, window: &Window, suspects: Vec<colibri_core::quality::Suspect>, asked: u64) {
+    fn show(&self, window: &Window, suspects: Vec<violetear_core::quality::Suspect>, asked: u64) {
         let old = self.suspects();
         let shared = window.shared();
         let mut reasons = HashMap::new();

@@ -2,8 +2,8 @@
 //! the first move and removed once they have landed or been put back, which the next open plays
 //! back where the run's process stopped on its way.
 //!
-//! Its name tags the run, `.colibri-rename-<pid>-<n>.journal`, and it holds the start of the
-//! run's process beside its pid, so a run still going in another window or in `colibri-cli` is
+//! Its name tags the run, `.violetear-rename-<pid>-<n>.journal`, and it holds the start of the
+//! run's process beside its pid, so a run still going in another window or in `violetear-cli` is
 //! told from one whose pid a later process took, and the machine, boot and pid namespace it ran
 //! in, the first two as hashes, since only there does `/proc` know its pid. Each move keeps its
 //! file's etag, which tells its file under its new name, while a parked name is its move's own by
@@ -26,7 +26,7 @@ use crate::fs::Etag;
 use crate::photo::Kind;
 use crate::sidecar;
 
-const PREFIX: &str = ".colibri-rename-";
+const PREFIX: &str = ".violetear-rename-";
 
 /// What the journals say that a run or a playing back of this process left to be played back, which
 /// are not going any more though the process is, each with the walks it lies for between two tries
@@ -185,8 +185,8 @@ pub fn recover_in<F: Files>(root: &Path, files: &F) -> usize {
         let (back, home) = put_back(root, tag, &journal.moves, files);
         photos += back;
         // One that waits for a taken name is this process's own from here on, so a server's next
-        // walks let it lie until colibri starts anew. On the disk it still says what its run wrote,
-        // and the next open plays it back.
+        // walks let it lie until violetear starts anew. On the disk it still says what its run
+        // wrote, and the next open plays it back.
         if !(home && kept.forget(files)) && files.again() {
             leave(kept.text, walks);
         }
@@ -208,8 +208,8 @@ struct Journal {
 
 /// Where a run ran: the machine, its boot and the pid namespace, which together say whether this
 /// process's `/proc` knows the run's pid. Each is empty where it does not read, and the first two are
-/// hashes keyed for colibri, since a journal may lie on a server and machine-id(5) has the id kept
-/// from any network.
+/// hashes keyed for violetear, since a journal may lie on a server and machine-id(5) has the id
+/// kept from any network.
 #[derive(Clone, Debug, PartialEq)]
 struct Host {
     machine: String,
@@ -224,7 +224,7 @@ impl Host {
             "" => String::new(),
             id => {
                 let key =
-                    blake3::derive_key("colibri 2026-12-27 rename journal host", id.as_bytes());
+                    blake3::derive_key("violetear 2026-12-27 rename journal host", id.as_bytes());
                 blake3::Hash::from_bytes(key).to_string()
             }
         };
@@ -547,7 +547,7 @@ mod tests {
     /// The journal of a run whose process has gone, a pid above the kernel's largest, with the
     /// moves `from`, `to` and etag fields of `moves`.
     fn stopped(root: &Path, moves: &[&str]) -> PathBuf {
-        let path = root.join(".colibri-rename-7-0.journal");
+        let path = root.join(".violetear-rename-7-0.journal");
         std::fs::write(&path, format!("4194304\x000\x00{}", moves.join("\0"))).unwrap();
         path
     }
@@ -557,8 +557,8 @@ mod tests {
         let lib = tempfile::tempdir().unwrap();
         let dir = lib.path();
         // A swap parked whole, whose inodes a remount has changed since.
-        std::fs::write(dir.join(".colibri-rename-7-0-0"), "a").unwrap();
-        std::fs::write(dir.join(".colibri-rename-7-0-1"), "b").unwrap();
+        std::fs::write(dir.join(".violetear-rename-7-0-0"), "a").unwrap();
+        std::fs::write(dir.join(".violetear-rename-7-0-1"), "b").unwrap();
         let journal = stopped(
             dir,
             &[
@@ -592,7 +592,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(dir.join("d.jpg")).unwrap(), "c");
         assert!(journal.exists());
         let parked = names(dir).into_iter().filter(|n| n.starts_with(PREFIX));
-        assert_eq!(parked.collect::<Vec<_>>(), [".colibri-rename-7-0.journal"]);
+        assert_eq!(
+            parked.collect::<Vec<_>>(),
+            [".violetear-rename-7-0.journal"]
+        );
     }
 
     /// This machine's run in this boot and pid namespace goes while its process does, an earlier

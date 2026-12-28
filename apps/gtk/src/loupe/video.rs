@@ -28,7 +28,7 @@ thread_local! {
     /// Whether videos play muted and the volume they play at, kept from each video for the next.
     static SOUND: Cell<(bool, f64)> = const { Cell::new((true, 1.0)) };
     /// Where each video seen was left, in microseconds.
-    // ponytail: an entry for every video seen until colibri quits, a few bytes each.
+    // ponytail: an entry for every video seen until violetear quits, a few bytes each.
     static LEFT: RefCell<HashMap<PathBuf, i64>> = RefCell::default();
 }
 
@@ -168,7 +168,7 @@ impl Video {
     }
 
     /// Whether the stream is prepared, its duration and position in microseconds and whether it
-    /// plays, `None` while no file is open, for `COLIBRI_BENCH_VIDEO`.
+    /// plays, `None` while no file is open, for `VIOLETEAR_BENCH_VIDEO`.
     #[cfg(feature = "bench")]
     pub(super) fn state(&self) -> Option<(bool, i64, i64, bool)> {
         let stream = self.video.media_stream()?;
@@ -180,13 +180,13 @@ impl Video {
         ))
     }
 
-    /// The stream of the file open, for `COLIBRI_BENCH_VIDEO`.
+    /// The stream of the file open, for `VIOLETEAR_BENCH_VIDEO`.
     #[cfg(feature = "bench")]
     pub(super) fn stream(&self) -> Option<gtk::MediaStream> {
         self.video.media_stream()
     }
 
-    /// Why the stream failed, as the status page in its place says, for `COLIBRI_BENCH_VIDEO`.
+    /// Why the stream failed, as the status page in its place says, for `VIOLETEAR_BENCH_VIDEO`.
     #[cfg(feature = "bench")]
     pub(super) fn error(&self) -> Option<String> {
         if self.page.visible_child_name().as_deref() != Some("failed") {

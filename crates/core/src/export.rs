@@ -57,7 +57,7 @@ impl Format {
         }
     }
 
-    /// The format a file named `path` is saved in, a JPEG at `quality`, `None` for one colibri
+    /// The format a file named `path` is saved in, a JPEG at `quality`, `None` for one violetear
     /// cannot encode.
     pub fn of(path: &Path, quality: u8) -> Option<Format> {
         let ext = path.extension()?.to_str()?.to_ascii_lowercase();
@@ -66,7 +66,7 @@ impl Format {
             .find(|f| f.extensions().contains(&ext.as_str()))
     }
 
-    /// The format a save writes over the file at `path` in, `None` for one colibri cannot encode.
+    /// The format a save writes over the file at `path` in, `None` for one violetear cannot encode.
     pub fn over(path: &Path) -> Option<Format> {
         // A JPEG written over keeps as much as it can, since each save loses a little.
         Format::of(path, 95)
@@ -902,7 +902,7 @@ pub fn own_space(path: &Path) -> bool {
 }
 
 /// The colour profile a photo embeds as it is stored, `None` for one with none or that does not
-/// read, which a save of colibri's always tags with one.
+/// read, which a save of violetear's always tags with one.
 pub(crate) fn profile(photo: &[u8]) -> Option<Vec<u8>> {
     let reader = image::ImageReader::new(Cursor::new(photo)).with_guessed_format();
     let mut decoder = reader.ok()?.into_decoder().ok()?;
@@ -1102,7 +1102,7 @@ fn encode_tiff<C: ColorType<Inner = u16>>(
 /// WebDAV reads its first 1 MiB, finds the directory and the EXIF it points at. Everything after
 /// the strips moves in front of them, and the offsets into what moved are changed to match.
 ///
-/// The crate writes in this machine's byte order, little-endian wherever colibri builds.
+/// The crate writes in this machine's byte order, little-endian wherever violetear builds.
 fn directory_first(tiff: &mut Vec<u8>) {
     let u16_at = |t: &[u8], at: usize| usize::from(u16::from_le_bytes([t[at], t[at + 1]]));
     let u32_at =

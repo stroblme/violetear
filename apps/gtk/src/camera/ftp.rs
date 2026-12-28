@@ -10,13 +10,13 @@ use crate::keyring;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_camera::ftp::{self, Receiver, Sent, Transfer};
-use colibri_tether::{Landing, News, Waiting, photo, take};
 use gtk::{gio, glib};
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{OnceLock, mpsc};
+use violetear_camera::ftp::{self, Receiver, Sent, Transfer};
+use violetear_tether::{Landing, News, Waiting, photo, take};
 
 /// How wide the page's column is at most.
 const COLUMN: i32 = 420;
@@ -280,7 +280,7 @@ pub(crate) fn land_left(window: &Rc<Window>) {
         drop(library);
         let say = |news| _ = tell.unbounded_send(news);
         for folder in folders.into_iter().filter(|f| !receiving.contains(f)) {
-            colibri_tether::land_left(folder, template.clone(), crate::trash::small_copy, &say);
+            violetear_tether::land_left(folder, template.clone(), crate::trash::small_copy, &say);
         }
     }));
     let weak = Rc::downgrade(window);

@@ -1,9 +1,9 @@
-//! The shared library the Android app loads, colibri's core behind UniFFI, as much of it as the
+//! The shared library the Android app loads, violetear's core behind UniFFI, as much of it as the
 //! phone shows. Every call blocks, so Kotlin makes each off its main thread.
 //!
 //! A panic in a call does not take the app down unseen. UniFFI catches it at the boundary and
 //! Kotlin throws it as an `InternalException` carrying the panic's message, which the app says
-//! as it says a [`ColibriError`]. One on the library's worker ends the worker, which says why in
+//! as it says a [`VioletearError`]. One on the library's worker ends the worker, which says why in
 //! [`Event::WorkerGone`].
 
 mod camera;
@@ -17,9 +17,9 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use colibri_core::photo::{Flag, Kind, Meta, Photo};
-use colibri_core::query::{self, Query};
-use colibri_core::{index, library, motion, share, stack, thumb, trash};
+use violetear_core::photo::{Flag, Kind, Meta, Photo};
+use violetear_core::query::{self, Query};
+use violetear_core::{index, library, motion, share, stack, thumb, trash};
 
 use crate::content::{ContentCount, ContentModel};
 
@@ -45,7 +45,7 @@ fn log_to_logcat() {
             let text = String::from_utf8_lossy(line).trim_end().replace('\0', "");
             if let Ok(text) = std::ffi::CString::new(text) {
                 // SAFETY: both strings are NUL-terminated and outlive the call.
-                unsafe { __android_log_write(WARN, c"colibri".as_ptr(), text.as_ptr()) };
+                unsafe { __android_log_write(WARN, c"violetear".as_ptr(), text.as_ptr()) };
             }
             Ok(line.len())
         }
@@ -63,7 +63,7 @@ fn log_to_logcat() {
 
 /// Why a call failed, in the core's words, which read as the end of "Cannot <what>: <why>".
 #[derive(Debug, thiserror::Error, uniffi::Error)]
-pub enum ColibriError {
+pub enum VioletearError {
     #[error("{reason}")]
     Failed { reason: String },
     /// A `shows:` was asked of a library that has no [`ContentModel`].
@@ -71,26 +71,26 @@ pub enum ColibriError {
     ContentOff,
 }
 
-impl From<colibri_camera::Error> for ColibriError {
-    fn from(e: colibri_camera::Error) -> Self {
-        ColibriError::Failed {
+impl From<violetear_camera::Error> for VioletearError {
+    fn from(e: violetear_camera::Error) -> Self {
+        VioletearError::Failed {
             reason: e.to_string(),
         }
     }
 }
 
-impl From<colibri_core::Error> for ColibriError {
-    fn from(e: colibri_core::Error) -> Self {
+impl From<violetear_core::Error> for VioletearError {
+    fn from(e: violetear_core::Error) -> Self {
         match e {
-            colibri_core::Error::ContentOff => ColibriError::ContentOff,
-            e => ColibriError::Failed {
+            violetear_core::Error::ContentOff => VioletearError::ContentOff,
+            e => VioletearError::Failed {
                 reason: e.to_string(),
             },
         }
     }
 }
 
-type Answer<T> = Result<T, ColibriError>;
+type Answer<T> = Result<T, VioletearError>;
 
 /// What the library's worker says, narrowed to what the phone acts on.
 #[derive(Debug, PartialEq, Eq, uniffi::Enum)]
@@ -324,7 +324,7 @@ impl PhotoLibrary {
     /// The photos `query` finds in the whole library, in the desktop's query language, every one
     /// for `""`, newest first, those with no capture time last. A pair is found whole as soon as one
     /// of its files is. A query that [`ranks`](content::ranks) comes with the closest match first,
-    /// whatever the days, and fails as [`ColibriError::ContentOff`] without a model.
+    /// whatever the days, and fails as [`VioletearError::ContentOff`] without a model.
     pub fn photos(&self, query: String) -> Answer<Vec<PhotoRow>> {
         let query = Query::parse(&query);
         let mut pairs = self.inner.pairs(&query)?;
@@ -377,7 +377,7 @@ impl PhotoLibrary {
     pub fn details(&self, rel: String) -> Answer<Details> {
         let photo = self.inner.photo_at(&rel)?;
         Ok(Details::of(
-            photo.ok_or(colibri_core::Error::NotFound(rel))?,
+            photo.ok_or(violetear_core::Error::NotFound(rel))?,
         ))
     }
 
@@ -402,7 +402,7 @@ impl PhotoLibrary {
     /// which a JPEG alone can give.
     pub fn copy_without_place(&self, rel: String, dest: String) -> Answer<()> {
         let copy = share::without_place(&self.inner.root().join(&rel))?;
-        std::fs::write(&dest, copy).map_err(|e| ColibriError::Failed {
+        std::fs::write(&dest, copy).map_err(|e| VioletearError::Failed {
             reason: format!("{dest}: {e}"),
         })
     }
@@ -420,7 +420,7 @@ impl PhotoLibrary {
     fn edit(&self, rels: Vec<String>, change: impl Fn(&mut Meta)) -> Answer<()> {
         for rel in rels {
             let Some(photo) = self.inner.photo_at(&rel)? else {
-                return Err(colibri_core::Error::NotFound(rel).into());
+                return Err(violetear_core::Error::NotFound(rel).into());
             };
             let mut after = photo.meta.clone();
             change(&mut after);
@@ -455,7 +455,7 @@ mod tests {
     fn a_library_lists_newest_first_and_takes_in_a_photo_at_a_rescan() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("library");
-        if !colibri_core::testing::generate(&root) {
+        if !violetear_core::testing::generate(&root) {
             return;
         }
         let library = PhotoLibrary::open(text(&root), text(&dir.path().join("cache"))).unwrap();
@@ -483,7 +483,7 @@ mod tests {
     fn a_pair_is_one_photo_whose_rating_reaches_both_sidecars() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("library");
-        if !colibri_core::testing::generate(&root) {
+        if !violetear_core::testing::generate(&root) {
             return;
         }
         let library = PhotoLibrary::open(text(&root), text(&dir.path().join("cache"))).unwrap();
@@ -507,7 +507,7 @@ mod tests {
         let files = vec![jpeg.to_string(), raw.to_string()];
         library.rate(files.clone(), 4).unwrap();
         for file in [jpeg, raw] {
-            let meta = colibri_core::sidecar::read(&root.join(file)).unwrap();
+            let meta = violetear_core::sidecar::read(&root.join(file)).unwrap();
             assert_eq!(meta.rating, Some(4), "{file}");
         }
         assert_eq!(
@@ -529,7 +529,7 @@ mod tests {
     fn a_search_one_file_of_a_pair_matches_shows_the_pair() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("library");
-        if !colibri_core::testing::generate(&root) {
+        if !violetear_core::testing::generate(&root) {
             return;
         }
         let library = PhotoLibrary::open(text(&root), text(&dir.path().join("cache"))).unwrap();
@@ -574,7 +574,7 @@ mod tests {
         let library = PhotoLibrary::open(text(&root), text(&dir.path().join("cache"))).unwrap();
         walked(&library);
         let meta = Meta {
-            gps: Some(colibri_core::photo::Gps {
+            gps: Some(violetear_core::photo::Gps {
                 lat: -16.5,
                 lon: 179.5,
                 ele: None,
@@ -623,7 +623,7 @@ mod tests {
     /// day, also where a search finds the RAW alone.
     #[test]
     fn each_day_comes_once_and_the_undated_last() {
-        use colibri_core::testing::{cr3, mp4};
+        use violetear_core::testing::{cr3, mp4};
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("library");
         std::fs::create_dir(&root).unwrap();
@@ -653,7 +653,7 @@ mod tests {
         let refused = PhotoLibrary::open(text(&missing), text(dir.path())).err();
         let reason = format!("{} does not exist", missing.display());
         assert!(
-            matches!(&refused, Some(ColibriError::Failed { reason: r }) if *r == reason),
+            matches!(&refused, Some(VioletearError::Failed { reason: r }) if *r == reason),
             "{refused:?}"
         );
     }

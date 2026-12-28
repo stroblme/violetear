@@ -16,13 +16,13 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use colibri_api::transfer::SESSIONS;
-use colibri_api::{Error, Result, to_core};
-use colibri_core::index::{self, File, Index, Stat};
-use colibri_core::rename::{self, Move};
-use colibri_core::sidecar::{self, Store};
-use colibri_core::{Coming, Event, Exif, Kind, Meta, exif, video};
 use rusqlite::{Connection, OptionalExtension, params};
+use violetear_api::transfer::SESSIONS;
+use violetear_api::{Error, Result, to_core};
+use violetear_core::index::{self, File, Index, Stat};
+use violetear_core::rename::{self, Move};
+use violetear_core::sidecar::{self, Store};
+use violetear_core::{Coming, Event, Exif, Kind, Meta, exif, video};
 
 use crate::http::{Entry, Server};
 use crate::lock;
@@ -85,7 +85,7 @@ struct Found<'a> {
 /// [`Event::Changed`] or [`Event::Removed`] once its row is in or gone. What an upload that broke
 /// off left is taken back first, and what a batch rename cut short left is put back, which `tell`
 /// hears as [`Event::PutBack`], and a listing that a rename here crossed is let go of as
-/// [`colibri_core::Error::Cancelled`].
+/// [`violetear_core::Error::Cancelled`].
 pub(crate) fn walk(
     server: &Server,
     index: &mut Index,
@@ -140,7 +140,7 @@ pub(crate) fn walk(
     }
 
     if *lock(&server.renames) != before {
-        return Err(colibri_core::Error::Cancelled.into());
+        return Err(violetear_core::Error::Cancelled.into());
     }
 
     // What an upload left whose window ended before it could take it back.
@@ -227,7 +227,7 @@ pub(crate) fn walk(
         index::remove(&tx, rel)?;
         sql(tx.execute("DELETE FROM dav_files WHERE rel = ?1", [rel]))?;
     }
-    tx.commit().map_err(colibri_core::Error::from)?;
+    tx.commit().map_err(violetear_core::Error::from)?;
     for rel in &removed {
         tell(Event::Removed(rel.clone()));
     }
@@ -286,7 +286,7 @@ pub(crate) fn walk(
             index::put(&tx, &file, &exif, &meta)?;
             put_file(&tx, &entry.rel, &entry.tag(), photo.xmp, entry.fileid)?;
         }
-        tx.commit().map_err(colibri_core::Error::from)?;
+        tx.commit().map_err(violetear_core::Error::from)?;
         // After the commit, so a read of the index after one of `coming` finds each photo in
         // either. The batch is the head of what is coming, read and unread alike.
         let mut left = lock(coming);
@@ -318,7 +318,7 @@ pub(crate) fn walk(
             ))?;
         }
     }
-    tx.commit().map_err(colibri_core::Error::from)?;
+    tx.commit().map_err(violetear_core::Error::from)?;
     Ok(true)
 }
 
@@ -424,7 +424,7 @@ pub(crate) fn follow(index: &mut Index, moves: &[Move]) -> Result<()> {
         index::put(&tx, &file, &photo.exif, &photo.meta)?;
         put_file(&tx, &m.to, etag, *xmp, *fileid)?;
     }
-    tx.commit().map_err(colibri_core::Error::from)?;
+    tx.commit().map_err(violetear_core::Error::from)?;
     Ok(())
 }
 
@@ -462,7 +462,7 @@ fn read(server: &Server, photo: &Found) -> Result<Option<(Exif, Meta)>> {
             let sidecars = Sidecars::new(server, Some(photo.names.clone()));
             match sidecar::read_from(Path::new(rel), &sidecars) {
                 Ok(meta) => meta,
-                Err(colibri_core::Error::Sidecar(e)) => {
+                Err(violetear_core::Error::Sidecar(e)) => {
                     tracing::warn!("{rel}'s sidecar: {e}");
                     Meta::default()
                 }
@@ -619,7 +619,7 @@ impl<'a> Sidecars<'a> {
 impl Store for Sidecars<'_> {
     type Tag = String;
 
-    fn load(&self, path: &Path) -> colibri_core::Result<Option<(Vec<u8>, String)>> {
+    fn load(&self, path: &Path) -> violetear_core::Result<Option<(Vec<u8>, String)>> {
         let listed = self.names.get().map(|names| {
             let name = path.file_name().unwrap_or_default();
             names.iter().any(|n| n == name)
@@ -640,7 +640,7 @@ impl Store for Sidecars<'_> {
         Ok(loaded)
     }
 
-    fn save(&self, path: &Path, bytes: &[u8], tag: Option<String>) -> colibri_core::Result<()> {
+    fn save(&self, path: &Path, bytes: &[u8], tag: Option<String>) -> violetear_core::Result<()> {
         let etag = (self.server.put(&rel(path), bytes, tag.as_deref())).map_err(to_core)?;
         let mut tags = self.tags.borrow_mut();
         match etag {
@@ -650,7 +650,7 @@ impl Store for Sidecars<'_> {
         Ok(())
     }
 
-    fn names(&self, dir: &Path) -> colibri_core::Result<Arc<[OsString]>> {
+    fn names(&self, dir: &Path) -> violetear_core::Result<Arc<[OsString]>> {
         if let Some(names) = self.names.get() {
             return Ok(names.clone());
         }
@@ -669,7 +669,7 @@ pub(crate) fn rel(path: &Path) -> String {
 }
 
 fn sql<T>(r: rusqlite::Result<T>) -> Result<T> {
-    r.map_err(|e| colibri_core::Error::from(e).into())
+    r.map_err(|e| violetear_core::Error::from(e).into())
 }
 
 /// The stamp of a photo's sidecars, a hash of the etags of `<name>.<ext>.xmp` and of a RAW's

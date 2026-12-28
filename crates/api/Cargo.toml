@@ -1,17 +1,17 @@
 [package]
-name = "colibri-api"
+name = "violetear-api"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
 [features]
-# `RemoteLibrary::on_pipe`, a library served by `colibri-cli serve` here, which the window's drills
-# open, since neither machine logs into itself over ssh without a prompt.
+# `RemoteLibrary::on_pipe`, a library served by `violetear-cli serve` here, which the window's
+# drills open, since neither machine logs into itself over ssh without a prompt.
 test-server = []
 
 [dependencies]
-colibri-core.workspace = true
+violetear-core.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
 serde = { version = "1", features = ["derive"] }
@@ -33,4 +33,4 @@ tempfile.workspace = true
 tar = { version = "0.4", default-features = false }
 
 [dev-dependencies]
-colibri-core = { workspace = true, features = ["test-support"] }
+violetear-core = { workspace = true, features = ["test-support"] }

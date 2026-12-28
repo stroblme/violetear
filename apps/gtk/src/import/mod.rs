@@ -17,7 +17,6 @@ use crate::source::Source as Library;
 use crate::window::{Window, name_of, photos};
 use crate::work::{Later, off_thread};
 use adw::prelude::*;
-use colibri_core::import::{Action, Options, Plan, Report, Scan};
 use gtk::{gio, glib};
 use sources::{Candidate, Kind, Source, probe};
 use std::cell::{Cell, RefCell};
@@ -26,6 +25,7 @@ use std::rc::{Rc, Weak};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
+use violetear_core::import::{Action, Options, Plan, Report, Scan};
 
 /// How long typing pauses before the template is planned again.
 const SETTLE: Duration = Duration::from_millis(300);
@@ -718,7 +718,7 @@ impl Import {
     /// Say what a run did in a toast, then close the dialog, or list what failed. Stop Import
     /// closes it all the same, and Stop and Close the window after it, while a run that failed
     /// whole otherwise leaves it up to try again.
-    fn done(&self, ran: Option<colibri_api::Result<Report>>, moved: bool) {
+    fn done(&self, ran: Option<violetear_api::Result<Report>>, moved: bool) {
         let Some(window) = self.window.upgrade() else {
             return;
         };
@@ -783,14 +783,14 @@ impl Import {
         self.show_stage();
     }
 
-    /// Press Cancel, as `COLIBRI_BENCH_IMPORT_STOP` does.
+    /// Press Cancel, as `VIOLETEAR_BENCH_IMPORT_STOP` does.
     #[cfg(feature = "bench")]
     pub fn cancel(&self) {
         self.dismiss.emit_clicked();
     }
 
     /// What the plan shown copies and skips as duplicates, once it has landed, as
-    /// `COLIBRI_BENCH_IMPORT` waits for.
+    /// `VIOLETEAR_BENCH_IMPORT` waits for.
     #[cfg(feature = "bench")]
     pub fn planned(&self) -> Option<(usize, usize)> {
         let plan = self.plan.borrow();

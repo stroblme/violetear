@@ -164,13 +164,13 @@ pub struct Library {
 }
 
 impl Library {
-    /// Open the library at `root`, its index in colibri's cache dir, and start its worker, whose
+    /// Open the library at `root`, its index in violetear's cache dir, and start its worker, whose
     /// events arrive on the receiver.
     pub fn open(root: &Path) -> Result<(Library, Receiver<Event>)> {
         Library::open_at(root, &paths::cache_dir())
     }
 
-    /// [`open`](Self::open) with the index under `cache` in place of colibri's cache dir, as a
+    /// [`open`](Self::open) with the index under `cache` in place of violetear's cache dir, as a
     /// test or a drill keeps it.
     pub fn open_at(root: &Path, cache: &Path) -> Result<(Library, Receiver<Event>)> {
         Library::open_with(root, cache, How::Watched)
@@ -203,7 +203,7 @@ impl Library {
         let stop = Arc::new(AtomicBool::new(false));
         let stopped = stop.clone();
         std::thread::Builder::new()
-            .name("colibri-library".to_string())
+            .name("violetear-library".to_string())
             .spawn(move || {
                 report_end(&events, || {
                     match work(&worker_root, &db, news, &asked, &events, &stopped, how) {
@@ -281,7 +281,7 @@ impl Library {
         let mut links = walked.links.unwrap_or_default();
         let (root, shared) = (dir.to_path_buf(), index.clone());
         std::thread::Builder::new()
-            .name("colibri-loose".to_string())
+            .name("violetear-loose".to_string())
             .spawn(move || {
                 let _watching = watcher;
                 // Until the library's `Stop`, as the watcher holds a sender too. A rescan lists the
@@ -701,7 +701,7 @@ fn work(
             .then(|| {
                 rayon::ThreadPoolBuilder::new()
                     .num_threads(analysis::ANALYSE_THREADS)
-                    .thread_name(|i| format!("colibri-analyse-{i}"))
+                    .thread_name(|i| format!("violetear-analyse-{i}"))
                     .build()
             })
             .transpose()
@@ -918,7 +918,7 @@ impl Worker<'_> {
         }
         let mut walked = walk::sync(&mut self.index, self.root, &photos, self.stop)?;
         // A row may be up to date already, brought there by another process that shares the index, as
-        // `colibri-cli` does, of which the window hears here alone.
+        // `violetear-cli` does, of which the window hears here alone.
         let told: HashSet<String> = walked.changed.iter().cloned().collect();
         for photo in photos {
             if let Some(stat) = self.index.stat(&photo)?
@@ -1201,13 +1201,19 @@ mod tests {
         let left = || {
             let names = fs::read_dir(&alps).unwrap().flatten();
             let names = names.map(|e| e.file_name().to_string_lossy().into_owned());
-            names.filter(|n| n.starts_with(".colibri-rename-")).count()
+            names
+                .filter(|n| n.starts_with(".violetear-rename-"))
+                .count()
         };
         // One photo parked and one that has landed.
         let stop = || {
             let mut text = "4194304\x000".to_string();
             for (from, at, to) in [
-                ("IMG_0101.JPG", ".colibri-rename-4194304-0-0", "trip-01.JPG"),
+                (
+                    "IMG_0101.JPG",
+                    ".violetear-rename-4194304-0-0",
+                    "trip-01.JPG",
+                ),
                 ("IMG_0102.JPG", "trip-02.JPG", "trip-02.JPG"),
             ] {
                 fs::rename(alps.join(from), alps.join(at)).unwrap();
@@ -1219,7 +1225,7 @@ mod tests {
                 text.push_str(&format!("\0{mtime_ns}\0{size}\0{ino}\0{from}\0{to}"));
             }
             // A pid above the kernel's largest, which no process has.
-            fs::write(alps.join(".colibri-rename-4194304-0.journal"), text).unwrap();
+            fs::write(alps.join(".violetear-rename-4194304-0.journal"), text).unwrap();
         };
         stop();
         let (loose, events) = Library::loose(&alps).unwrap();
@@ -1430,8 +1436,9 @@ mod tests {
         );
     }
 
-    /// A write of another process, as `colibri-cli` makes one, brings the row they share up to date
-    /// itself, so only the watcher's news tells the window, while a write of its own stays silent.
+    /// A write of another process, as `violetear-cli` makes one, brings the row they share up to
+    /// date itself, so only the watcher's news tells the window, while a write of its own stays
+    /// silent.
     #[test]
     fn the_window_hears_of_another_process_write_and_not_of_its_own() {
         let root = library();

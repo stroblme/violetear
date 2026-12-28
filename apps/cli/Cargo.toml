@@ -1,5 +1,5 @@
 [package]
-name = "colibri-cli"
+name = "violetear-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,17 +8,17 @@ license.workspace = true
 [features]
 # Content search's model, which `make server` builds without for its size.
 default = ["content", "hevc", "mcp"]
-content = ["colibri-core/content"]
-# HEVC, for a HEIF (colibri-core's feature of the name).
-hevc = ["colibri-core/hevc"]
+content = ["violetear-core/content"]
+# HEVC, for a HEIF (violetear-core's feature of the name).
+hevc = ["violetear-core/hevc"]
 # The tools for an AI agent (`mcp`), which `make server` leaves out as well, since a window never asks
 # its host for them.
 mcp = ["dep:rmcp", "dep:tokio", "dep:base64", "dep:jpeg-encoder"]
 
 [dependencies]
-colibri-core.workspace = true
+violetear-core.workspace = true
 # `serve`, the server a remote library uploads to its host.
-colibri-api.workspace = true
+violetear-api.workspace = true
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 # The rows `--json` prints, one object a line.
@@ -41,5 +41,5 @@ jpeg-encoder = { version = "0.7", optional = true }
 base64 = { version = "0.23", optional = true }
 
 [dev-dependencies]
-colibri-core = { workspace = true, features = ["test-support"] }
+violetear-core = { workspace = true, features = ["test-support"] }
 tempfile.workspace = true

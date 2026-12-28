@@ -1,4 +1,4 @@
-//! `colibri-cli`, colibri without its window, for scripts and agents in a terminal.
+//! `violetear-cli`, violetear without its window, for scripts and agents in a terminal.
 //!
 //! `query` and `meta` read a library's index once a walk has brought it up to date, `meta set`
 //! writes sidecars through `Library::set_meta` as the app does, and `edit` renders photos with a
@@ -21,17 +21,17 @@ use std::process::ExitCode;
 
 use anyhow::{Context, Result, bail};
 use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
-use colibri_core::develop::{Params, looks};
-use colibri_core::{Flag, Label, Library, Meta, Photo, Query};
 #[cfg(feature = "mcp")]
 use rmcp::schemars;
 use serde::Serialize;
+use violetear_core::develop::{Params, looks};
+use violetear_core::{Flag, Label, Library, Meta, Photo, Query};
 
 #[derive(Parser)]
 #[command(
-    name = "colibri-cli",
+    name = "violetear-cli",
     version,
-    about = "Search, cull and edit a colibri library without the window"
+    about = "Search, cull and edit a violetear library without the window"
 )]
 struct Cli {
     /// Print one JSON object a line in place of a table, which leaves out the columns no row
@@ -48,7 +48,8 @@ enum Cmd {
     Query {
         /// The library's root folder, then words and qualifiers as the app's search reads them,
         /// such as `rating:>=4 tag:beach taken:2026 -flag:reject`, quoted for the shell. The
-        /// library may be left out where `$COLIBRI_LIBRARY` names one, as in a colibri terminal.
+        /// library may be left out where `$VIOLETEAR_LIBRARY` names one, as in a violetear
+        /// terminal.
         #[arg(value_name = "[LIBRARY] QUERY")]
         args: Vec<OsString>,
         /// Search only this folder and those below it, named from the library root.
@@ -85,8 +86,8 @@ enum Cmd {
     /// stdout. It ends when stdin closes, and logs to stderr only.
     #[cfg(feature = "mcp")]
     Mcp {
-        /// The library's root folder, which may be left out where `$COLIBRI_LIBRARY` names one, as
-        /// in a colibri terminal.
+        /// The library's root folder, which may be left out where `$VIOLETEAR_LIBRARY` names one,
+        /// as in a violetear terminal.
         library: Option<PathBuf>,
         /// Leave out every tool that writes.
         #[arg(long)]
@@ -120,7 +121,7 @@ enum Cmd {
 #[derive(clap::Args)]
 struct Photos {
     /// The library's root folder, then photos by their paths from it. The library may be left out
-    /// where `$COLIBRI_LIBRARY` names one, as in a colibri terminal.
+    /// where `$VIOLETEAR_LIBRARY` names one, as in a violetear terminal.
     #[arg(required = true, value_name = "[LIBRARY] PATH")]
     args: Vec<OsString>,
 }
@@ -258,7 +259,7 @@ fn main() -> ExitCode {
         .init();
     let cli = Cli::parse();
     run(cli.cmd, cli.json).unwrap_or_else(|e| {
-        eprintln!("colibri-cli: {e:#}");
+        eprintln!("violetear-cli: {e:#}");
         ExitCode::FAILURE
     })
 }
@@ -306,13 +307,13 @@ fn run(cmd: Cmd, json: bool) -> Result<ExitCode> {
         Cmd::Looks => print_names(json, looks().iter().map(|look| look.name))?,
         Cmd::Presets => print_names(json, edit::presets()?.keys().map(String::as_str))?,
         Cmd::Serve { library } => {
-            colibri_api::rpc::serve(&library, std::io::stdin(), std::io::stdout())
+            violetear_api::rpc::serve(&library, std::io::stdin(), std::io::stdout())
                 .with_context(|| format!("cannot serve the library {}", library.display()))?
         }
         #[cfg(feature = "mcp")]
         Cmd::Mcp { library, read_only } => {
             let library = (library.or_else(|| env_library().map(PathBuf::from)))
-                .unwrap_or_else(|| usage("no library given, and $COLIBRI_LIBRARY names none"));
+                .unwrap_or_else(|| usage("no library given, and $VIOLETEAR_LIBRARY names none"));
             mcp::run(&library, read_only)
                 .with_context(|| format!("cannot serve the library {}", library.display()))?
         }
@@ -343,8 +344,8 @@ impl Photos {
     }
 }
 
-/// The library `args` start with and the words after it. Where `$COLIBRI_LIBRARY` names one, as
-/// in a colibri terminal, the library may be left out: the first argument then names the library
+/// The library `args` start with and the words after it. Where `$VIOLETEAR_LIBRARY` names one, as
+/// in a violetear terminal, the library may be left out: the first argument then names the library
 /// only where it is that library or a folder outside it, so neither a search word nor a folder of
 /// the library reads as one.
 fn library_and(mut args: Vec<OsString>) -> (PathBuf, Vec<String>) {
@@ -357,18 +358,18 @@ fn library_and(mut args: Vec<OsString>) -> (PathBuf, Vec<String>) {
     let library = match (named, env) {
         (true, _) => PathBuf::from(args.remove(0)),
         (false, Some(env)) => PathBuf::from(env),
-        (false, None) => usage("no library given, and $COLIBRI_LIBRARY names none"),
+        (false, None) => usage("no library given, and $VIOLETEAR_LIBRARY names none"),
     };
     let words = args.iter().map(|a| a.to_string_lossy().into_owned());
     (library, words.collect())
 }
 
-/// The library `$COLIBRI_LIBRARY` names, as a colibri terminal sets it.
+/// The library `$VIOLETEAR_LIBRARY` names, as a violetear terminal sets it.
 fn env_library() -> Option<OsString> {
-    std::env::var_os("COLIBRI_LIBRARY").filter(|env| !env.is_empty())
+    std::env::var_os("VIOLETEAR_LIBRARY").filter(|env| !env.is_empty())
 }
 
-/// Whether `arg` names a library beside `$COLIBRI_LIBRARY`'s `env`: that library itself, or a
+/// Whether `arg` names a library beside `$VIOLETEAR_LIBRARY`'s `env`: that library itself, or a
 /// folder outside it.
 fn names_library(arg: &Path, env: &Path) -> bool {
     match (arg.canonicalize(), env.canonicalize()) {
@@ -395,8 +396,8 @@ fn search(library: &Library, folder: &str, query: &Query) -> Result<Vec<Photo>> 
     #[cfg(feature = "content")]
     search_by_content(library, query)?;
     match library.photos_under(folder, query) {
-        Err(colibri_core::Error::ContentOff) => {
-            bail!("cannot search by content until it is switched on in colibri's Preferences")
+        Err(violetear_core::Error::ContentOff) => {
+            bail!("cannot search by content until it is switched on in violetear's Preferences")
         }
         photos => photos.context("cannot search the library"),
     }
@@ -406,7 +407,7 @@ fn search(library: &Library, folder: &str, query: &Query) -> Result<Vec<Photo>> 
 /// search is on and its model is there.
 #[cfg(feature = "content")]
 fn search_by_content(library: &Library, query: &Query) -> Result<()> {
-    use colibri_core::{content, query::Term};
+    use violetear_core::{content, query::Term};
     let shows = (query.filters.iter()).any(|filter| matches!(filter.term, Term::Shows(_)));
     if shows && edit::config("content_search")?.0.content_search && content::there() {
         library.set_content(Some(content::Model::open(&content::dir())?.into()))?;
@@ -418,9 +419,9 @@ fn search_by_content(library: &Library, query: &Query) -> Result<()> {
 fn found(library: &Library, rels: &[String]) -> Result<Vec<Photo>> {
     (rels.iter())
         .map(|rel| {
-            (library.photo_at(rel)?).ok_or_else(|| colibri_core::Error::NotFound(rel.clone()))
+            (library.photo_at(rel)?).ok_or_else(|| violetear_core::Error::NotFound(rel.clone()))
         })
-        .collect::<colibri_core::Result<_>>()
+        .collect::<violetear_core::Result<_>>()
         .context("cannot read the metadata")
 }
 

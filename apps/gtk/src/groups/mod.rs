@@ -21,13 +21,13 @@ use crate::views::Front;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_core::{Flag, Photo, Query};
 use gtk::{gdk, gio, glib};
 use rows::{Found, Row, all_but_best, details, fingerprint, row, with_photos};
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
 use std::sync::Arc;
+use violetear_core::{Flag, Photo, Query};
 
 /// The photos a group's row shows at first, and how many more each press of its Show More button
 /// shows, so a timelapse of thousands of alike frames stays one row of tiles.
@@ -339,7 +339,7 @@ impl Groups {
         let last = self.last.borrow().clone();
         let weak = Rc::downgrade(self);
         glib::spawn_future_local(async move {
-            let found = off_thread("find", move || -> colibri_api::Result<_> {
+            let found = off_thread("find", move || -> violetear_api::Result<_> {
                 let photos = library.photos_under("", &Query::default())?;
                 let read = fingerprint(&photos, salt);
                 let groups = match last {

@@ -7,13 +7,13 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::Path;
 use std::sync::{Arc, Mutex, Weak};
 
-use colibri_core::Error;
-use colibri_core::content::{MODEL, Model};
-use colibri_core::library::{Owed, VectorPass};
-use colibri_core::query::{self, Query};
-use colibri_tether::lock;
+use violetear_core::Error;
+use violetear_core::content::{MODEL, Model};
+use violetear_core::library::{Owed, VectorPass};
+use violetear_core::query::{self, Query};
+use violetear_tether::lock;
 
-use crate::{Answer, ColibriError};
+use crate::{Answer, VioletearError};
 
 /// A file of the model.
 #[derive(Debug, PartialEq, Eq, uniffi::Record)]
@@ -181,7 +181,7 @@ impl ContentPass {
         let owed = self.owed(path)?;
         if u64::from(width) * u64::from(height) * 4 != room {
             let reason = format!("{width} × {height} pixels do not take {room} bytes");
-            return Err(ColibriError::Failed { reason });
+            return Err(VioletearError::Failed { reason });
         }
         // SAFETY: the caller lends `room` bytes at `pixels` for the length of this call and writes
         // none of them meanwhile.
@@ -215,10 +215,10 @@ impl ContentPass {
 mod tests {
     use super::*;
     use crate::{Event, PhotoLibrary};
-    use colibri_core::photo::Meta;
-    use colibri_core::testing;
     use std::time::{Duration, SystemTime};
     use tempfile::TempDir;
+    use violetear_core::photo::Meta;
+    use violetear_core::testing;
 
     const RED: [u8; 3] = [230, 20, 20];
     const ROSE: [u8; 3] = [200, 90, 90];
@@ -335,7 +335,7 @@ mod tests {
             library.photos("shows:red".to_string()).err(),
             library.content_count().err(),
         ] {
-            let off = matches!(refused, Some(ColibriError::ContentOff));
+            let off = matches!(refused, Some(VioletearError::ContentOff));
             assert!(off, "{refused:?}");
         }
         library.set_content(Some(phone.model.clone())).unwrap();

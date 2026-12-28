@@ -1,16 +1,16 @@
-//! The Folders pane's drill, `COLIBRI_BENCH_TREE`, which adds an empty folder and a folder of a
+//! The Folders pane's drill, `VIOLETEAR_BENCH_TREE`, which adds an empty folder and a folder of a
 //! few thousand photos to the library, opens the latter in the tree and picks photos through the
 //! tree's own code and by clicks on its rows.
 
 use super::{NEVER, WALKED, fail, ms, only_in_tmp, quit, soon, until};
 use crate::window::Window;
 use adw::prelude::*;
-use colibri_core::Query;
 use gtk::glib;
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use violetear_core::Query;
 
 /// The folder of many photos the drill adds, and how many.
 const BURST: &str = "Burst";
@@ -27,7 +27,7 @@ const LISBON: &str = "2025/2025-03 Lisbon";
 /// The empty folder the drill makes first, which no photo's news tells the tree of.
 const EMPTY: &str = "Empty";
 
-/// `COLIBRI_BENCH_TREE`: makes the empty `Empty/` and prints `bench tree empty listed` once the
+/// `VIOLETEAR_BENCH_TREE`: makes the empty `Empty/` and prints `bench tree empty listed` once the
 /// tree shows it, then adds `Burst/` with 3000 photos, links to one, waits for the watcher to bring
 /// them into the index and the folder into the tree, then opens it and prints `bench tree expanded
 /// rows=<n> photos=<m> <ms> longest-stall <ms>`, from opening it to the first frame with its rows,
@@ -274,7 +274,7 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
             glib::timeout_future(Duration::from_millis(400)).await;
             next_frame(&window).await;
             super::shot(&window.window, &shot);
-            crate::theme::apply(colibri_core::config::Theme::Dark);
+            crate::theme::apply(violetear_core::config::Theme::Dark);
             glib::timeout_future(Duration::from_millis(300)).await;
             next_frame(&window).await;
             super::shot(&window.window, &shot.with_extension("dark.png"));

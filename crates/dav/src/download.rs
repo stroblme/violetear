@@ -12,8 +12,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
-use colibri_api::{Error, Result};
 use ureq::http::Uri;
+use violetear_api::{Error, Result};
 
 use crate::http::{agent, is_here};
 
@@ -41,7 +41,7 @@ pub struct File<'a> {
 ///
 /// It is written beside `to` and takes its name only once its hash fits, so nothing stays of one
 /// that broke off, was stopped or is another than it should be. `stop` ends it as
-/// [`colibri_core::Error::Cancelled`] within a second, whatever the server does. Each error
+/// [`violetear_core::Error::Cancelled`] within a second, whatever the server does. Each error
 /// completes "Cannot download <what>: <why>" in plain words, a link that fails as
 /// [`Error::Lost`] and a wrong file as [`Error::Protocol`].
 // ponytail: a file broken off starts again from its first byte, a ranged request once the files
@@ -174,7 +174,7 @@ fn request(url: &str, tx: &SyncSender<Result<Vec<u8>>>) -> Result<()> {
 /// Fail as cancelled once `stop` is set.
 fn go_on(stop: &AtomicBool) -> Result<()> {
     match stop.load(Ordering::Relaxed) {
-        true => Err(colibri_core::Error::Cancelled.into()),
+        true => Err(violetear_core::Error::Cancelled.into()),
         false => Ok(()),
     }
 }
@@ -183,9 +183,9 @@ fn go_on(stop: &AtomicBool) -> Result<()> {
 fn disk(path: &Path, e: std::io::Error) -> Error {
     Error::Core(match e.kind() {
         ErrorKind::StorageFull | ErrorKind::QuotaExceeded => {
-            colibri_core::Error::Io("there is not enough space on the disk".to_string())
+            violetear_core::Error::Io("there is not enough space on the disk".to_string())
         }
-        _ => colibri_core::Error::io(path.display(), e),
+        _ => violetear_core::Error::io(path.display(), e),
     })
 }
 
@@ -306,7 +306,7 @@ mod tests {
         std::os::unix::fs::symlink("/dev/full", part).unwrap();
         let fetched = release.fetch("model", &AtomicBool::new(false));
         let why = "there is not enough space on the disk".to_string();
-        assert_eq!(fetched, Err(Error::Core(colibri_core::Error::Io(why))));
+        assert_eq!(fetched, Err(Error::Core(violetear_core::Error::Io(why))));
         assert!(release.there().is_empty());
     }
 
@@ -330,7 +330,7 @@ mod tests {
                 stop.store(true, Ordering::Relaxed);
                 (fetching.join().unwrap(), stopped.elapsed())
             });
-            let cancelled = Error::Core(colibri_core::Error::Cancelled);
+            let cancelled = Error::Core(violetear_core::Error::Cancelled);
             assert_eq!(fetched, Err(cancelled));
             assert!(took < Duration::from_secs(1), "{took:?}");
             assert!(release.there().is_empty());

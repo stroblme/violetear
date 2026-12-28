@@ -6,9 +6,9 @@ use crate::views::Front;
 use crate::window::Window;
 use crate::{cull, edit, palette};
 use adw::prelude::*;
-use colibri_core::{Flag, Label, decode};
 use gtk::{gio, glib};
 use std::rc::Rc;
+use violetear_core::{Flag, Label, decode};
 
 /// Every action's name, label and accelerators, which the menus, the palette and Keyboard
 /// Shortcuts all read, so they cannot disagree. A name with a target, as `win.rate(3)`, is one
@@ -119,7 +119,7 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
         "Keyboard Shortcuts",
         &["<Primary>question"],
     ),
-    ("win.about", "About Colibri", &[]),
+    ("win.about", "About Violetear", &[]),
     ("app.quit", "Quit", &["<Primary>q"]),
 ];
 
@@ -693,7 +693,7 @@ impl Window {
 
     /// Open the folder `rel` in the file manager, for a library here. The file manager itself is
     /// asked on the session bus (`org.freedesktop.FileManager1`), as the default app for a folder
-    /// may be colibri, which offers to open folders as libraries, and that default only where
+    /// may be violetear, which offers to open folders as libraries, and that default only where
     /// nothing answers to the name.
     fn open_in_files(self: &Rc<Self>, rel: &str) {
         let Some(root) = (self.library()).and_then(|l| Some(l.local()?.root().to_path_buf()))
@@ -969,12 +969,12 @@ fn shortcuts(window: &adw::ApplicationWindow) {
 
 fn about(window: &adw::ApplicationWindow) {
     let about = adw::AboutDialog::builder()
-        .application_name("Colibri")
+        .application_name("Violetear")
         .application_icon(crate::APP_ID)
         .version(env!("CARGO_PKG_VERSION"))
         .developer_name("stroblme")
         .license_type(gtk::License::Gpl30)
-        .website("https://github.com/stroblme/colibri")
+        .website("https://github.com/stroblme/violetear")
         .comments("Photo manager and light editor.")
         .build();
     for (title, copyright, license, text) in LEGAL {
@@ -1127,9 +1127,9 @@ mod tests {
     #[test]
     fn show_in_files_is_offered_here_only() {
         let photo = || {
-            Item::new(colibri_core::Photo {
+            Item::new(violetear_core::Photo {
                 rel: "2025/a.jpg".to_string(),
-                kind: colibri_core::Kind::Image,
+                kind: violetear_core::Kind::Image,
                 size: 0,
                 mtime_ns: 0,
                 exif: Default::default(),
@@ -1145,9 +1145,9 @@ mod tests {
     /// which takes a whole folder's photos, is not.
     #[test]
     fn a_file_with_no_library_is_renamed_and_trashed() {
-        let photo = Item::new(colibri_core::Photo {
+        let photo = Item::new(violetear_core::Photo {
             rel: "a.jpg".to_string(),
-            kind: colibri_core::Kind::Image,
+            kind: violetear_core::Kind::Image,
             size: 0,
             mtime_ns: 0,
             exif: Default::default(),
@@ -1167,9 +1167,9 @@ mod tests {
     /// names a file here, is not.
     #[test]
     fn move_to_trash_is_offered_here_and_elsewhere() {
-        let photo = Item::new(colibri_core::Photo {
+        let photo = Item::new(violetear_core::Photo {
             rel: "2025/a.jpg".to_string(),
-            kind: colibri_core::Kind::Image,
+            kind: violetear_core::Kind::Image,
             size: 0,
             mtime_ns: 0,
             exif: Default::default(),

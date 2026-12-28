@@ -847,8 +847,8 @@ fn read<T>(
     }
 }
 
-/// colibri's fields of rawler's `meta`, where the camera comes under the name rawler cleans it to,
-/// which [`named`] sets right, and the size is left to the file's header.
+/// violetear's fields of rawler's `meta`, where the camera comes under the name rawler cleans it
+/// to, which [`named`] sets right, and the size is left to the file's header.
 fn fill(meta: &RawMetadata) -> Exif {
     let exif = &meta.exif;
     let real = |r: Option<Rational>| r.filter(|r| r.d != 0).map(|r| r.n as f32 / r.d as f32);
@@ -911,7 +911,7 @@ mod tests {
     use rawler::exif::ExifGPS;
 
     #[test]
-    fn rawlers_fields_map_onto_colibris() {
+    fn rawlers_fields_map_onto_violetears() {
         let r = |n, d| Rational { n, d };
         let meta = RawMetadata {
             exif: rawler::exif::Exif {

@@ -16,14 +16,14 @@ use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_core::develop::{LensInfo, Params, Pipeline};
-use colibri_core::{Kind, decode};
 use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
+use violetear_core::develop::{LensInfo, Params, Pipeline};
+use violetear_core::{Kind, decode};
 
 /// How long the pointer and the close button stay once the pointer stops.
 const POINTER: Duration = Duration::from_secs(2);
@@ -141,7 +141,7 @@ impl Slideshow {
             .margin_bottom(24)
             .visible(false)
             .can_target(false)
-            .css_classes(["osd", "colibri-badge", "heading"])
+            .css_classes(["osd", "violetear-badge", "heading"])
             .build();
         // Never the keyboard's, so Space pauses rather than press it.
         let button = gtk::Button::builder()
@@ -167,7 +167,7 @@ impl Slideshow {
             .destroy_with_parent(true)
             .child(&overlay)
             .build();
-        win.add_css_class("colibri-slideshow");
+        win.add_css_class("violetear-slideshow");
         // Sized to the monitor too, where no window manager makes it fullscreen.
         let display = WidgetExt::display(&window.window);
         let monitor = (window.window.surface()).and_then(|s| display.monitor_at_surface(&s));
@@ -388,28 +388,28 @@ impl Slideshow {
         self.close.set_reveal_child(false);
     }
 
-    /// The window, for `COLIBRI_BENCH_SLIDESHOW`'s picture.
+    /// The window, for `VIOLETEAR_BENCH_SLIDESHOW`'s picture.
     #[cfg(feature = "bench")]
     pub fn window(&self) -> &gtk::Window {
         &self.window
     }
 
     /// Crossfade over three seconds, so a picture taken meanwhile catches one, for
-    /// `COLIBRI_BENCH_SLIDESHOW=hold`.
+    /// `VIOLETEAR_BENCH_SLIDESHOW=hold`.
     #[cfg(feature = "bench")]
     pub fn slow_fade(&self) {
         self.stack.set_transition_duration(3000);
     }
 
     /// When each photo was put up and whether its decode was ready by its turn, for
-    /// `COLIBRI_BENCH_SLIDESHOW`.
+    /// `VIOLETEAR_BENCH_SLIDESHOW`.
     #[cfg(feature = "bench")]
     pub fn transitions(&self) -> Vec<(std::time::Instant, bool)> {
         self.transitions.borrow().clone()
     }
 }
 
-/// The slideshow showing, for `COLIBRI_BENCH_SLIDESHOW`.
+/// The slideshow showing, for `VIOLETEAR_BENCH_SLIDESHOW`.
 #[cfg(feature = "bench")]
 pub fn showing() -> Option<Rc<Slideshow>> {
     SHOWING.with_borrow(Clone::clone)
@@ -452,13 +452,13 @@ fn interval(seconds: f64) -> Duration {
 
 /// The slideshow's black.
 pub fn css() -> &'static str {
-    ".colibri-slideshow { background-color: black; }"
+    ".violetear-slideshow { background-color: black; }"
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use colibri_core::Library;
+    use violetear_core::Library;
 
     #[test]
     fn an_interval_stays_within_a_tenth_and_a_minute() {
@@ -520,7 +520,7 @@ mod tests {
         let grey = image::RgbImage::from_pixel(48, 32, image::Rgb([100; 3]));
         let mut jpeg = std::io::Cursor::new(Vec::new());
         grey.write_to(&mut jpeg, image::ImageFormat::Jpeg).unwrap();
-        let dng = colibri_core::testing::dng(jpeg.get_ref(), 1, "2025:08:03 06:43:56");
+        let dng = violetear_core::testing::dng(jpeg.get_ref(), 1, "2025:08:03 06:43:56");
         std::fs::write(photos.path().join("a.dng"), dng).unwrap();
         let library = Library::open_once_at(photos.path(), cache.path()).unwrap();
         let mut slide = Slide {

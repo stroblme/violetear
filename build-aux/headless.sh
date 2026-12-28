@@ -1,20 +1,20 @@
 #!/bin/sh
-# Runs a command the way the headless checks launch colibri, on the Xvfb `make xvfb` starts.
+# Runs a command the way the headless checks launch violetear, on the Xvfb `make xvfb` starts.
 #
-# A private session bus per run: colibri is a single-instance GApplication, so without one a second
-# invocation forwards its arguments to whatever instance is already up and exits 0, which makes a
-# check pass while proving nothing. It starts no services, for the reasons headless-bus.conf gives.
-# The XDG dirs point at a scratch directory, so a check neither reads the user's config nor writes
-# a session, an index or thumbnails. TMPDIR too, and COLIBRI_HOLD_DIR, the folder of the terminal's
-# holder, which a run without it would share with the user's own shells. A caller's value of either
-# is replaced.
+# A private session bus per run: violetear is a single-instance GApplication, so without one a
+# second invocation forwards its arguments to whatever instance is already up and exits 0, which
+# makes a check pass while proving nothing. It starts no services, for the reasons headless-bus.conf
+# gives. The XDG dirs point at a scratch directory, so a check neither reads the user's config nor
+# writes a session, an index or thumbnails. TMPDIR too, and VIOLETEAR_HOLD_DIR, the folder of the
+# terminal's holder, which a run without it would share with the user's own shells. A caller's value
+# of either is replaced.
 #
 # Usage: build-aux/headless.sh [VAR=value…] <command> [args…]
 # The command finds the scratch directory, which holds an empty library, in $HEADLESS_DIR.
 set -eu
 repo=$(cd "$(dirname "$0")/.." && pwd)
 # Under /tmp whatever the caller's TMPDIR is, because a unix socket path is at most 108 bytes.
-dir=$(mktemp -d /tmp/colibri-headless-XXXXXX)
+dir=$(mktemp -d /tmp/violetear-headless-XXXXXX)
 # The folder goes once every process of the launch has ended, or after ten seconds, as a server still
 # making the thumbnails it was asked for would make it anew. Each inherits a lock on it through
 # descriptor 9. What the command exits with stays the answer, and a signal removes the folder too.
@@ -41,7 +41,7 @@ printf "[Default Applications]\nx-scheme-handler/http=opened.desktop\nx-scheme-h
 	>"$dir/config/mimeapps.list"
 export HEADLESS_DIR="$dir" XDG_CONFIG_HOME="$dir/config" XDG_CACHE_HOME="$dir/cache" \
 	XDG_STATE_HOME="$dir/state" XDG_DATA_HOME="$dir/data" TMPDIR="$dir/tmp" \
-	COLIBRI_HOLD_DIR="$dir/hold" \
+	VIOLETEAR_HOLD_DIR="$dir/hold" \
 	GSETTINGS_BACKEND=keyfile ADW_DISABLE_PORTAL=1 GVFS_REMOTE_VOLUME_MONITOR_IGNORE=1
 # GDK_BACKEND=x11 because DISPLAY alone leaves GTK on a Wayland session; cairo because llvmpipe,
 # Xvfb's GL, costs more CPU and memory; no a11y because the private bus has no registry;

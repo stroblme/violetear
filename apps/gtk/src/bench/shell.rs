@@ -1,10 +1,10 @@
-//! `COLIBRI_BENCH_SHELL`, a held shell across three launches on one scratch state, as accent's
+//! `VIOLETEAR_BENCH_SHELL`, a held shell across three launches on one scratch state, as accent's
 //! `ACCENT_BENCH_HOLD` drills it.
 //!
-//! `open` opens a terminal at the library root, runs `colibri-cli query 'rating:>=4'` in it
-//! through the pty, which proves the shell's `PATH` and `COLIBRI_LIBRARY`, checks that the photo's
-//! path in the answer lights under the pointer and that F10 reaches a program in the shell, opens
-//! a link to a photo copied in the moment before, which the index has yet to list, then
+//! `open` opens a terminal at the library root, runs `violetear-cli query 'rating:>=4'` in it
+//! through the pty, which proves the shell's `PATH` and `VIOLETEAR_LIBRARY`, checks that the
+//! photo's path in the answer lights under the pointer and that F10 reaches a program in the shell,
+//! opens a link to a photo copied in the moment before, which the index has yet to list, then
 //! moves the shell into `2025`, which it reports by OSC 7, prints the times and closes the
 //! window. `back` finds the shell attached again behind the grid, shows it, checks its screen and
 //! folder came back and closes the window. Between it and `lost` `build-aux/drills.sh` ends the
@@ -17,8 +17,8 @@
 //! `shows` and `beside` are two processes on one library. `build-aux/drills.sh` says how they
 //! are launched.
 //!
-//! The holder lives in `$COLIBRI_HOLD_DIR`, so the drill refuses one that is not the scratch folder
-//! `build-aux/headless.sh` gives, and with it the user's own holder and shells.
+//! The holder lives in `$VIOLETEAR_HOLD_DIR`, so the drill refuses one that is not the scratch
+//! folder `build-aux/headless.sh` gives, and with it the user's own holder and shells.
 
 use super::{WALKED, ms, only_in_tmp, quit};
 use crate::source::{Detached, Source};
@@ -26,12 +26,12 @@ use crate::terminal::Term;
 use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
-use colibri_dav::DavLibrary;
-use colibri_dav::test_server::Dav;
 use gtk::glib;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
+use violetear_dav::DavLibrary;
+use violetear_dav::test_server::Dav;
 use vte4::TerminalExt;
 
 /// What the query prints and the command line typed does not hold: a photo rated 4.
@@ -67,9 +67,9 @@ pub fn drill(window: &Rc<Window>, step: String) {
     });
 }
 
-/// The holder's lock in `$COLIBRI_HOLD_DIR`, or `None` where that is not inside `$HEADLESS_DIR`.
+/// The holder's lock in `$VIOLETEAR_HOLD_DIR`, or `None` where that is not inside `$HEADLESS_DIR`.
 fn scratch_lock() -> Option<PathBuf> {
-    let hold = PathBuf::from(std::env::var_os("COLIBRI_HOLD_DIR")?);
+    let hold = PathBuf::from(std::env::var_os("VIOLETEAR_HOLD_DIR")?);
     hold.starts_with(std::env::var_os("HEADLESS_DIR")?)
         .then(|| hold.join("hold-1.lock"))
 }
@@ -82,7 +82,7 @@ async fn open(window: &Rc<Window>, hold: bool) {
     })
     .await
     else {
-        return fail(window, "the terminal never ran colibri-cli attach");
+        return fail(window, "the terminal never ran violetear-cli attach");
     };
     let opened = ms(start);
     let prompt = until(Duration::from_secs(10), || {
@@ -93,7 +93,7 @@ async fn open(window: &Rc<Window>, hold: bool) {
     }
     let prompted = ms(start);
     let asked = Instant::now();
-    term.view.feed_child(b"colibri-cli query 'rating:>=4'\n");
+    term.view.feed_child(b"violetear-cli query 'rating:>=4'\n");
     let answer = until(Duration::from_secs(30), || {
         term.text().contains(RATED).then_some(())
     });
@@ -357,7 +357,7 @@ async fn end(window: &Rc<Window>, term: &Rc<Term>, lock: &Path) {
     // The holder hangs up, and kills what is left after a second.
     glib::timeout_future(Duration::from_millis(1500)).await;
     let held = crate::terminal::held_listing().lines().count();
-    let records = colibri_core::paths::state_dir().join("terminals");
+    let records = violetear_core::paths::state_dir().join("terminals");
     let recorded = std::fs::read_dir(records).map_or(0, |files| files.count());
     let _ = std::process::Command::new("fuser")
         .arg("-k")
@@ -435,7 +435,7 @@ async fn settled(window: &Window) -> Option<()> {
 }
 
 /// Shells of no library with a program in each, kept as Cancel answers the window closing, a
-/// library elsewhere landing and one opening, and ended as Close answers. Without `colibri-cli` a
+/// library elsewhere landing and one opening, and ended as Close answers. Without `violetear-cli` a
 /// library's shell ends with the window too, and Cancel then keeps the edits not saved beside it,
 /// as the window closes and as a library elsewhere lands in place of the one open.
 async fn leave(window: &Rc<Window>) {
@@ -516,12 +516,13 @@ async fn leave(window: &Rc<Window>) {
     if !right {
         return fail(window, "a shell of no library ended unasked or never ended");
     }
-    let held = std::env::current_exe().is_ok_and(|app| app.with_file_name("colibri-cli").exists());
+    let held =
+        std::env::current_exe().is_ok_and(|app| app.with_file_name("violetear-cli").exists());
     if !held {
         let listed = until(Duration::from_secs(10), || {
             let grid = window.grid()?;
             let mut items = grid.items();
-            items.position(|item| item.photo().kind == colibri_core::Kind::Image)
+            items.position(|item| item.photo().kind == violetear_core::Kind::Image)
         });
         let Some(at) = listed.await else {
             return fail(window, "the grid never listed the library's photos");
@@ -662,7 +663,7 @@ async fn give_up(window: &Rc<Window>, root: &Path) {
     // A plain file where the shots' folder would be made.
     (window.shell).update(|c| c.import_template = "waited/shot_{seq:3}".into());
     let photo = std::fs::read(root.join("2025/2025-08 Alps/IMG_0105.JPG")).unwrap_or_default();
-    let fake = colibri_camera::Fake::new(photo);
+    let fake = violetear_camera::Fake::new(photo);
     let opened = std::fs::write(root.join("waited"), "")
         .ok()
         .and_then(|()| crate::camera::open_with(window, Box::new(fake.clone())));
@@ -748,7 +749,7 @@ async fn shows(window: &Rc<Window>) {
         return fail(window, "the second window never went");
     }
     let kept = !term.text().trim().is_empty() && window.terminals().len() == 2;
-    let cli = std::env::current_exe().map(|app| app.with_file_name("colibri-cli"));
+    let cli = std::env::current_exe().map(|app| app.with_file_name("violetear-cli"));
     let taken = cli.and_then(|cli| {
         (std::process::Command::new(cli).args(["attach", &term.id]))
             .stdin(std::process::Stdio::piped())
@@ -759,7 +760,7 @@ async fn shows(window: &Rc<Window>) {
         (window.terminals().len() == 1).then_some(())
     });
     let gone = gone.await.is_some();
-    let record = colibri_core::paths::state_dir().join("terminals");
+    let record = violetear_core::paths::state_dir().join("terminals");
     let recorded = record.join(&term.id).exists();
     // The end of its stdin ends the attach.
     if let Ok(mut taken) = taken {

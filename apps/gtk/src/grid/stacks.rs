@@ -13,13 +13,13 @@
 use super::Grid;
 use crate::cull;
 use crate::item::Item;
-use colibri_core::Photo;
-use colibri_core::stack::Stack;
 use gtk::gdk;
 use gtk::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
+use violetear_core::Photo;
+use violetear_core::stack::Stack;
 
 /// One cell of the grid as an answer lays it out: the photo, how many photos the stack it heads
 /// holds (0 for none) and whether it lies in a stack shown open.
@@ -224,7 +224,7 @@ pub fn burst_gap(seconds: f64) -> Duration {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use colibri_core::Kind;
+    use violetear_core::Kind;
 
     fn photo(rel: &str) -> Photo {
         Photo {
