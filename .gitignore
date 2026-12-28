@@ -20,3 +20,4 @@ docs/research
 /android/build/
 /android/local.properties
 *.jks
+__pycache__/
