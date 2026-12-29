@@ -2,6 +2,7 @@ package io.github.stroblme.violetear.ui
 
 import android.content.Context
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -171,8 +172,10 @@ fun LibraryScreen(model: LibraryModel, settings: Boolean, onSettings: (Boolean) 
     val shown = over.photo?.takeIf { listed.isNotEmpty() && !over.mapInFront }
     val ground = if (settings) Ground.Settings else if (over.map) Ground.Map else if (camera) Ground.Camera else Ground.Grid
     val remoteShown = ground == Ground.Camera && shown == null
+    // Over a selection's bar or a photo's, and moving with it.
+    val room by animateDpAsState(if (shown != null || ground == Ground.Grid && selected.isNotEmpty()) BarRoom else 0.dp, moves())
     Scaffold(
-        snackbarHost = { if (!remoteShown) SnackbarHost(snackbar, Modifier.navigationBarsPadding().padding(bottom = BarRoom)) },
+        snackbarHost = { if (!remoteShown) SnackbarHost(snackbar, Modifier.navigationBarsPadding().padding(bottom = room)) },
         contentWindowInsets = WindowInsets(0),
     ) { padding ->
         Box(Modifier.fillMaxSize().padding(padding)) {

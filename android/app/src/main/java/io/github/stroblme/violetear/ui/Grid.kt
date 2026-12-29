@@ -37,6 +37,7 @@ import androidx.compose.material3.TriStateCheckbox
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -81,6 +82,7 @@ import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 /** Tiles in a row, as a pinch leaves them on this phone. */
@@ -112,7 +114,8 @@ internal fun Grid(
 ) {
     val columns = rememberGridColumns()
     KeepPlace(state, grid)
-    Days(state.cells, state.photos, { it.rel }, grid, grow, columns, BarRoom, selected, onSelect) { photo, edge, rest ->
+    val room = if (selected.isEmpty()) Gap else BarRoom
+    Days(state.cells, state.photos, { it.rel }, grid, grow, columns, room, selected, onSelect) { photo, edge, rest ->
         Tile(
             photo,
             state.root.orEmpty(),
@@ -142,6 +145,7 @@ internal fun rememberGridColumns() = rememberColumns(KEY, COLUMNS)
 /**
  * [photos], each known by its [id], under their days as [cells] has them, [columns] of them, with
  * [room] below them for what floats there, a [scroller][Scroller] beside them and [tail] after them.
+ * Room no longer asked for goes once the grid is scrolled out of it, so nothing moves as a bar goes.
  * While any is [selected], a check on each day selects those of it that it [selects] or lets go of
  * them. A [tile] is told its edge in pixels and what to call as a finger rests on it.
  */
@@ -165,11 +169,17 @@ internal fun <T, K : Any> Days(
     BoxWithConstraints(Modifier.fillMaxSize().clipToBounds().padding(horizontal = Gap).onPlaced { grow.area = it }.pointerInput(columns) { with(columns) { follow() } }) {
         val across = columns.across(columns.count)
         val edge = constraints.maxWidth / across
-        val foot = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding() + room
+        val bar = WindowInsets.navigationBarsIgnoringVisibility.asPaddingValues().calculateBottomPadding()
         val (header, gap) = with(LocalDensity.current) { MaterialTheme.typography.labelMedium.lineHeight.roundToPx() + 32.dp.roundToPx() to Gap.roundToPx() }
         // The grid gives what a row's width leaves over to its first tiles, so its height is rounded up.
         fun lay(across: Int) = tops(cells, across, header, (constraints.maxWidth - gap * (across - 1) + across - 1) / across, gap)
         val tops = remember(cells, across, constraints.maxWidth, header) { lay(across) }
+        // As far down as the grid goes with the room asked for.
+        val end = max(0, tops.last() - constraints.maxHeight + with(LocalDensity.current) { (bar + room).roundToPx() })
+        val past by remember(grid, tops, end) { derivedStateOf { grid.top(tops) > end } }
+        val had = remember(grid) { arrayOf(room) }
+        if (room > had[0] || !past) had[0] = room
+        val foot = bar + had[0]
         columns.onStep = { from, to, at ->
             val (old, new) = lay(from) to lay(to)
             val top = kept(old, new, grid.top(old), at.y.roundToInt(), (at.x * from / constraints.maxWidth).toInt())
