@@ -35,16 +35,19 @@ import kotlinx.coroutines.withContext
  * tiles made are kept in [made], which Android may empty.
  */
 class Pictures(private val cache: File, private val made: File) {
-    /** The tiles the grid showed last, bounded so a long scroll holds no more than a short one. */
-    private val tiles = object : LruCache<String, Bitmap>(TILE_BYTES) {
-        override fun sizeOf(key: String, value: Bitmap) = value.allocationByteCount
+    /** The tiles the grid showed last, each with the edge it was made for, bounded so a long scroll holds no more than a short one. */
+    private val tiles = object : LruCache<String, Pair<Bitmap, Int>>(TILE_BYTES) {
+        override fun sizeOf(key: String, value: Pair<Bitmap, Int>) = value.first.allocationByteCount
     }
 
     /** A few at once leave the other cores to the screen and hold few files' pixels. */
     private val making = Dispatchers.IO.limitedParallelism(4)
 
     /** The tile kept of the file [key] names, of whatever size it was made at. */
-    fun kept(key: String): Bitmap? = tiles[key]
+    fun kept(key: String): Bitmap? = tiles[key]?.first
+
+    /** Whether the tile kept is large enough for one [edge] wide, or was made for that and is all its file gives. */
+    fun fills(key: String, edge: Int): Boolean = tiles[key]?.let { (tile, made) -> made == edge || tile.fills(edge) } == true
 
     /** Writes the tiles made, one after the other, which nothing waits for. */
     private val writing = CoroutineScope(Dispatchers.IO.limitedParallelism(1))
@@ -58,14 +61,17 @@ class Pictures(private val cache: File, private val made: File) {
      */
     suspend fun tile(key: String, file: File, edge: Int): Bitmap? = withContext(making) {
         val scale = { width: Int, height: Int -> edge.toFloat() / minOf(width, height) }
-        val kept = File(made, "${UUID.nameUUIDFromBytes("${file.path} ${file.length()} ${file.lastModified()}".toByteArray())}")
-        val tile = decode(kept, scale = scale)?.takeIf { it.fills(edge) }?.also { kept.setLastModified(System.currentTimeMillis()) }
-            ?: picture(file, edge, software = true, scale)?.let {
-                if (it.fills(edge)) writing.launch { write(it, kept) }
-                // In the memory it is drawn from, which it would have to be read back from to be written.
-                it.copy(Bitmap.Config.HARDWARE, false) ?: it
-            }
-        tile?.also { tiles.put(key, it) }
+        val name = UUID.nameUUIDFromBytes("${file.path} ${file.length()} ${file.lastModified()}".toByteArray())
+        // One that falls short is all its file gives for this edge, and so is kept for this edge alone.
+        val (full, short) = File(made, "$name") to File(made, "$name $edge")
+        val tile = listOf(full, short).firstNotNullOfOrNull { kept ->
+            decode(kept, scale = scale)?.takeIf { kept == short || it.fills(edge) }?.also { kept.setLastModified(System.currentTimeMillis()) }
+        } ?: picture(file, edge, software = true, scale)?.let {
+            writing.launch { write(it, if (it.fills(edge)) full else short) }
+            // In the memory it is drawn from, which it would have to be read back from to be written.
+            it.copy(Bitmap.Config.HARDWARE, false) ?: it
+        }
+        tile?.also { tiles.put(key, it to edge) }
     }
 
     /** Keep [tile] as [file], whole or not at all. */
@@ -93,14 +99,19 @@ class Pictures(private val cache: File, private val made: File) {
 
     /** [decode], or where Android reads none the first frame of a video or the core's thumbnail, about [edge] long. */
     private fun picture(file: File, edge: Int, software: Boolean = false, scale: (Int, Int) -> Float): Bitmap? = decode(file, software, scale)
-        ?: frame(file, edge)
+        ?: frame(file, scale)
         ?: runCatching { thumbnail(file.path, cache.path, edge.toUInt()) }.getOrNull()?.let { decode(File(it), software, scale) }
 
-    /** The frame the video [file] starts from as it plays, where Android's own thumbnail is one from its middle. */
-    private fun frame(file: File, edge: Int): Bitmap? = runCatching {
+    /** The frame the video [file] starts from as it plays, where Android's own thumbnail is one from its middle, at the scale [decode] takes. */
+    private fun frame(file: File, scale: (Int, Int) -> Float): Bitmap? = runCatching {
         MediaMetadataRetriever().use {
             it.setDataSource(file.path)
-            it.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, edge, edge)
+            fun number(key: Int) = it.extractMetadata(key)?.toInt() ?: 0
+            val (wide, high) = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH) to number(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            val turned = number(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION) % 180 != 0
+            val (width, height) = if (turned) high to wide else wide to high
+            val by = min(1f, scale(width, height))
+            it.getScaledFrameAtTime(0, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, (width * by).roundToInt(), (height * by).roundToInt())
         }
     }.getOrNull()
 
@@ -124,7 +135,7 @@ class Pictures(private val cache: File, private val made: File) {
 }
 
 /** This is large enough for a tile [edge] wide. */
-internal fun Bitmap.fills(edge: Int) = minOf(width, height) >= edge * 0.8f
+private fun Bitmap.fills(edge: Int) = minOf(width, height) >= edge * 0.8f
 
 /** Let go of the files in this folder used longest ago, until the rest takes [bytes] at most. */
 internal fun File.trim(bytes: Long) {

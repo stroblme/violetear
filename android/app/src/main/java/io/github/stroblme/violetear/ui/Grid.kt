@@ -77,7 +77,6 @@ import io.github.stroblme.violetear.R
 import io.github.stroblme.violetear.ffi.Flag
 import io.github.stroblme.violetear.ffi.Mark
 import io.github.stroblme.violetear.ffi.PhotoRow
-import io.github.stroblme.violetear.fills
 import java.io.File
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -274,9 +273,8 @@ internal fun moved(old: LibraryState, now: LibraryState, at: Int): Int? {
 internal fun rememberPicture(photo: PhotoRow, root: String, edge: Int, pictures: Pictures): State<Bitmap?> {
     val key = "${photo.rel} ${photo.stamp}"
     return produceState(pictures.kept(key), key, edge) {
-        val kept = pictures.kept(key)
-        value = kept
-        if (kept?.fills(edge) != true) pictures.tile(key, File(root, photo.rel), edge)?.let { value = it }
+        value = pictures.kept(key)
+        if (!pictures.fills(key, edge)) pictures.tile(key, File(root, photo.rel), edge)?.let { value = it }
     }
 }
 
