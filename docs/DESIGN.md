@@ -42,6 +42,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   That sum moves when either file changes or goes, while the newer of the two would miss the older one deleted or synced in with its old mtime.
   The others are read on a thread per core and written by the worker in transactions of 256 photos in walk order.
   Each stat is taken before its file is read, so a file changed meanwhile keeps a stale stat and is read again on the watcher's news of it.
+  Another walk of the library may write rows after the listing, as the phone's job does beside the app, so the disk is asked once more about each row the listing lacks, and of folders that went only about the topmost.
+  A row stays only where its folder holds just that name, since the phone's storage finds a file by its name in another case too and one renamed in case alone would never go.
   A link is followed as accent follows one, never into the library, a folder above the link, a kernel tree or a FUSE mount, and only once to each target.
   A photo shows once whatever file links to it lie in the library (user decision 2026-12-26), so a file link is left out where the walk lists its file itself or another link to that file comes first by its path, told by the file's device and inode, while a hard link stays a photo of its own.
   That takes the whole library to tell, so a walk of a folder that holds a link and the watcher's news of one walk all of it, which a library without links never does.
@@ -225,6 +227,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Gorilla and monkey are left out for good, since image models are known to put them on people.
 - **The analysis pass makes the words' vectors once a model**, a few between its batches of photos, and keeps them in a table beside the photos'.
   A library with no photo left gets them too, the photos said to be left do not count them, and once all are there no pass loads the text part for them again.
+  The first time after content search goes on that neither a photo nor a word is left, the pass says so (`Event::AllVectors`).
   The sums of the tags' photos are kept between calls until anything is written to the index or the store, as reading them for 300 tags on 10,000 of 50,000 photos takes about 170 ms (at a load of 25, 2026-12-25).
 - **The phone makes its own vectors** while it charges, since nothing carries the desktop's over and the photos taken from the camera may never reach the desktop.
   Android keeps such work on the four small cores, where a Pixel 8 takes about 220 ms a photo beside decoding it, and the first search there takes about two seconds.
@@ -1295,7 +1298,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The words among them come in the first of the desktop's languages, and in English where it names none.
 - A photo's suggestions go at once as another one is shown, while the room they took stays until the new ones are known.
   The details under them therefore stand still while the photos are stepped through and move once at most after the last step.
-- They are asked for on a worker once a photo has been shown for 150 ms, and again as its tags change, as vectors land while it has none or as content search goes on or off, but only with the pane in front, since the index may be held for 170 ms.
+- They are asked for on a worker once a photo has been shown for 150 ms, and again as its tags change, as vectors land while it has none, once the pass has made them all or as content search goes on or off, but only with the pane in front, since the index may be held for 170 ms.
   Each question waits for the sidecar writes before it, as the index has the photo's new tags only then.
   In a library of 50,000 photos they show about 160 ms after a step and 310 ms after the first one behind a write (AMCOMP at a load of 7, 2026-12-25).
 - With several photos current it shows what they share, says Mixed where a text differs and writes an edit to all of them, a tag added or removed going onto or off each, so the tags they do not share stay.

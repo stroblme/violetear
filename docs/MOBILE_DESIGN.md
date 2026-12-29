@@ -44,6 +44,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
   Once they lift, the grid goes on to the number that is nearer.
 - A RAW+JPEG pair is one tile, its JPEG, as the desktop's closed stack is, so its rating and its flag reach both sidecars, a share sends the JPEG and Delete takes both files.
   A search shows the whole pair as soon as one of its files matches, so all of this reaches there what it reaches without a search (user decision 2026-12-26).
+  Where that is not the JPEG, the tile has the stars and the flag of the file found, as the desktop lists that file on its own.
   The shots of a burst stay apart, since the phone has nothing yet to open a burst with.
 - Stars, a flag and a RAW or video mark show on a tile only where they are set, in white on a veil of black that reads over any photo, and a rejected photo is dimmed too.
 - A thumb at the right edge shows while the grid scrolls and for a moment after, and a drag takes it through the whole library with the day it is at beside it (user request 2026-12-23).
@@ -97,6 +98,8 @@ Around that sit a gallery over a library folder, a remote control for the camera
   A finger that moves on from there without lifting selects every photo up to the one it is at and lets go of them again as it comes back, while what was selected before stays so.
   Near the top and the foot the grid scrolls on by itself, faster the nearer the finger is to the edge.
 - The bar at the foot says how many are selected and offers Share, Rate and Delete, in the same row a photo full screen has (user request 2026-12-24).
+  The grid has room for it below its last row while anything is selected and keeps its place as the bar comes and goes.
+  Without a selection the last row ends above the navigation bar with the gap between two tiles, and the `Snackbar` sits there too.
 - Rate is one star, filled and in the accent where the photo or every photo selected has a rating or a flag, and a tap opens the stars and the flags above the row, where the ones every photo has are lit.
   They stay open after a choice, so a wrong star is put right at once, and another tap on Rate closes them.
 - While photos are selected, each day's header bears a check on 48 dp that selects all of its photos, or lets go of them where all are selected.
@@ -313,7 +316,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
   Tiles are made four at a time off the main thread, one that left the screen before its turn is dropped, and 96 MB of them are kept in memory.
   They are kept in the app's cache folder too, which Android may empty, by the photo's path, size and time, 200 MB at most with the longest unused going first, and nothing waits for them to be written.
   A 33 MP JPEG's tile was back from there in 36 to 64 ms where the whole photo took 340 to 520 ms, medians on the emulator with the host at a load of 20 to 50 (2026-12-26).
-  Those of videos and of photos smaller than a tile are made again each time.
+  The tile of a video or a photo smaller than a tile is kept as large as its file gives, and is made again only for tiles of another size.
   The rows half a screen ahead are made while a frame has time left, and a picture that lands is only drawn, with nothing composed or laid out again.
 - **The map** is drawn by the app itself (`ui/World.kt`, `ui/Names.kt`), from the same `world.tiles` the desktop has and in the same style, while the markers, the fit and the farthest zoom out are the desktop's own code in the core (`cluster`).
   The core reads a tile's shapes out of it (`android/ffi/src/map.rs`), and Android's canvas paints them once into a bitmap of 256 dp off the main thread, so a frame draws a few pictures and the names.
