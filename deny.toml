@@ -1,0 +1,11 @@
+# `cargo deny check advisories` names only what is new. Each advisory here is one that no version
+# bump solved, with why it is no risk in what ships, and goes once a bump does.
+[advisories]
+ignore = [
+    { id = "RUSTSEC-2024-0436", reason = "paste is unmaintained, and only the generator of the test library builds it, through little_exif" },
+    { id = "RUSTSEC-2025-0057", reason = "fxhash is unmaintained with no flaw known, and hashes words for the search model's tokenizer" },
+    { id = "RUSTSEC-2026-0192", reason = "ttf-parser is unmaintained with no flaw known, and reads the bundled font alone, through ab_glyph" },
+    { id = "RUSTSEC-2026-0194", reason = "only the generator of the test library builds this quick-xml, through little_exif, for files it made itself" },
+    { id = "RUSTSEC-2026-0195", reason = "only the generator of the test library builds this quick-xml, through little_exif, for files it made itself" },
+    { id = "RUSTSEC-2026-0543", reason = "chrono is unmaintained with no flaw known, and rawler and rmcp need it as well" },
+]
