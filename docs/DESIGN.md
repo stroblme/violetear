@@ -726,7 +726,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - Its adjustments are a preset from the config, then a TOML file of `Params` laid over it key by key, then a built-in look, then each `--set` by a dotted path such as `color.mixer.0.hue=0.1`, in that order, and `params` prints every key there is.
   A preset is laid onto the defaults as the Edit pane lays one onto a photo, so its spots and geometry stay out, and `presets` lists the config's.
   `--set` refuses a misspelt key and a number outside its slider's range, sets an unset crop whole and unsets it with `geometry.crop=none`.
-  The ranges are a copy of the Edit pane's, since the CLI links no GTK.
+  The ranges are one table in the core (`develop::range`), which the Edit pane's sliders read as well.
   A file's misspelt key is refused as well, while a preset's unknown key is passed over with a warning, as the app passes it over, since a newer violetear may have written it.
 - `mcp` serves a library to an AI agent as tools over the Model Context Protocol, on stdin and stdout with its log on stderr, through `rmcp` as accent's server does.
   The tools are `library_overview`, `search_photos`, `read_metadata`, `view_photo`, `list_adjustments`, `change_metadata` and `edit_photos`, each calling what the command of its kind calls, and `--read-only` leaves out the last two.
