@@ -272,13 +272,10 @@ async fn legs(window: &Rc<Window>, shots: Option<PathBuf>) {
         }
         println!("bench tags listed={now} entry={said}");
     };
-    // From beside it, as a press where the pointer rested as the list came up went to the button
-    // under the list now and then.
+    // From beside it and pressed at once, as a frame of the window between a move and its press
+    // sent the press to the button under the list now and then.
     let over = || match window.info.completion.first() {
-        Some((x, y)) => format!(
-            "move {} {y:.0}; sleep 0.1; move {x:.0} {y:.0}; sleep 0.2",
-            x - 9.0
-        ),
+        Some((x, y)) => format!("move {} {y:.0}; sleep 0.1; move {x:.0} {y:.0}", x - 9.0),
         None => fail("tags", "no tag is listed"),
     };
     listed("type hus", place, "hus").await;
