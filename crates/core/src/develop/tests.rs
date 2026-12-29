@@ -1,6 +1,7 @@
 use super::*;
 use crate::decode;
 use std::path::Path;
+use std::time::Instant;
 
 /// The generated library's Alps photo, a real camera JPEG turned by Orientation 6.
 fn photo() -> Rgba32F {
@@ -792,34 +793,29 @@ fn params_round_trip_through_toml() {
     assert_eq!(old.curves, Curves::default());
 }
 
+/// A photo of gradients and noise, for the timings.
+fn synthetic(width: u32, height: u32) -> Rgba32F {
+    paint(width, height, |x, y| {
+        let n = ((y * width + x).wrapping_mul(2_654_435_761) >> 24) as f32 / 2550.0;
+        let (x, y) = (x as f32 / width as f32, y as f32 / height as f32);
+        [x * x + n, y * 0.8 + n, 0.5 * x + 0.2 + n]
+    })
+}
+
+fn median(mut runs: Vec<f64>) -> f64 {
+    runs.sort_by(f64::total_cmp);
+    runs[runs.len() / 2]
+}
+
+fn ms(start: Instant) -> f64 {
+    start.elapsed().as_secs_f64() * 1e3
+}
+
 /// The engine's timings on a synthetic photo, run on the P-cores of a release build:
-/// `nice -n 10 taskset -c 0-7 cargo test --release -p violetear-core -- --ignored --nocapture`.
+/// `nice -n 10 taskset -c 0-7 cargo test --release -p violetear-core -- --ignored --nocapture --exact develop::tests::timings`.
 #[test]
 #[ignore = "timing, run by hand"]
 fn timings() {
-    use std::time::Instant;
-    let synthetic = |width: u32, height: u32| Rgba32F {
-        width,
-        height,
-        data: (0..width * height)
-            .flat_map(|i| {
-                let (x, y) = ((i % width) as f32 / width as f32, (i / width) as f32);
-                let n = ((i.wrapping_mul(2_654_435_761)) >> 24) as f32 / 2550.0;
-                [
-                    x * x + n,
-                    (y / height as f32) * 0.8 + n,
-                    0.5 * x + 0.2 + n,
-                    1.0,
-                ]
-            })
-            .collect(),
-    };
-    let median = |mut runs: Vec<f64>| {
-        runs.sort_by(f64::total_cmp);
-        runs[runs.len() / 2]
-    };
-    let ms = |start: Instant| start.elapsed().as_secs_f64() * 1e3;
-
     let mut pipeline = Pipeline::new(synthetic(2048, 1365));
     // Without retouching, detail or geometry, so the colour sliders time only their own
     // stages.
@@ -1007,10 +1003,30 @@ fn timings() {
         apply(&mut pixels, params, &lens);
         println!("bench full-24mp {name} in place {:.0} ms", ms(start));
     }
+}
 
-    // The part a 1400 × 900 view shows at 1:1, as a zoom past the preview renders it: made
-    // and first rendered, and rendered again as exposure moves, which keeps the stages
-    // before it.
+/// The timings of the part of a 24 MP photo a 1400 × 900 view shows at 1:1, as a zoom past the
+/// preview renders it: made and first rendered, and rendered again as exposure moves, which keeps
+/// the stages before it. In a process of its own, since what other renders leave with the allocator
+/// moves the first one by up to half:
+/// `nice -n 10 taskset -c 0-7 cargo test --release -p violetear-core -- --ignored --nocapture --exact develop::tests::part_timings`.
+#[test]
+#[ignore = "timing, run by hand"]
+fn part_timings() {
+    let canon = lens::tests::canon();
+    let full = synthetic(6000, 4000);
+    let without = Params {
+        lens: Lens::default(),
+        detail: Detail::default(),
+        ..busy()
+    };
+    let everything = Params {
+        lens: Lens {
+            enabled: true,
+            ..Lens::default()
+        },
+        ..busy()
+    };
     for (name, params) in [("colour", &without), ("lens and detail", &everything)] {
         let out = [2000, 1300, 1400, 900];
         let start = Instant::now();
@@ -1198,7 +1214,7 @@ fn memory() {
     let before = peak();
     let mut params = busy();
     params.lens.enabled = true;
-    let start = std::time::Instant::now();
+    let start = Instant::now();
     apply(&mut pixels, &params, &canon);
     let ms = start.elapsed().as_secs_f64() * 1e3;
     println!(
