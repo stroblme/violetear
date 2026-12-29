@@ -270,8 +270,8 @@ fn let_go(words: &Weak<Mutex<Words>>, idle: Duration) {
 }
 
 /// Hand the memory of a part let go of back to the system, of which glibc would keep some 200 MB of
-/// the tokenizer's many small pieces and 100 MB of the image part's for the process. What Android's
-/// allocator would keep is unmeasured.
+/// the tokenizer's many small pieces and 100 MB of the image part's for the process, and Android's
+/// allocator some 16 MB of the text part's.
 fn trim() {
     // SAFETY: it takes no pointer and only hands unused pages back.
     #[cfg(target_env = "gnu")]

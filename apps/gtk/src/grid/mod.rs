@@ -1123,8 +1123,9 @@ impl Grid {
         (columns.len(), self.view.width() / cell)
     }
 
-    /// The cells GTK keeps bound, each as whether it lies on screen and whether it shows its
-    /// thumbnail or the broken-image sign, as the grid drill watches a jump load.
+    /// The cells GTK maps, those on screen and next to it alone of the thirty rows it keeps bound,
+    /// each as whether it lies on screen and whether it shows its thumbnail or the broken-image
+    /// sign, as the grid drill watches a jump load.
     #[cfg(feature = "bench")]
     pub fn cells(&self) -> Vec<(bool, bool)> {
         let mut cells = Vec::new();
