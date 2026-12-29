@@ -10,7 +10,7 @@
 //! until news that may change their names, so a write to a photo's sidecar keeps it. Commands lists the action table's commands that apply to the window
 //! as it stands (`Window::sync_front`), those picked lately first.
 
-use crate::actions::{ACTIONS, accels_of, label_of};
+use crate::actions::{ACTIONS, label_of, shown_key};
 use crate::source;
 use crate::window::Window;
 use crate::work::{Later, off_thread};
@@ -133,7 +133,7 @@ fn photo_rows(photos: Option<&[String]>, recent: &[String], query: &str) -> Vec<
 enum Row {
     /// A photo by its path in the library.
     Photo(String),
-    /// A command of the action table, with its label and its first chord.
+    /// A command of the action table, with its label and the key shown beside it.
     Command {
         action: &'static str,
         label: &'static str,
@@ -277,7 +277,7 @@ pub struct Palette {
     selection: gtk::SingleSelection,
     list: gtk::ListView,
     stack: gtk::Stack,
-    /// The commands that applied as it opened, with their labels and first chords.
+    /// The commands that applied as it opened, with their labels and the keys shown beside them.
     commands: Vec<(&'static str, &'static str, &'static str)>,
     /// The recent libraries but the one open, by their addresses, less those forgotten here.
     libraries: RefCell<Vec<String>>,
@@ -302,7 +302,7 @@ pub fn open(window: &Rc<Window>, mode: Mode) -> Rc<Palette> {
     window.sync_front();
     let commands = (ACTIONS.iter())
         .filter(|(action, _, _)| window.listed(action))
-        .map(|(action, label, accels)| (*action, *label, accels.first().copied().unwrap_or("")))
+        .map(|(action, label, _)| (*action, *label, shown_key(action)))
         .collect();
     let here = window.library().map(|l| l.address());
     let libraries = (window.shell.config.borrow().recent_libraries.iter())
@@ -538,7 +538,7 @@ impl Palette {
         let opener = |action: &'static str| Row::Command {
             action,
             label: label_of(action),
-            accel: accels_of(action).first().copied().unwrap_or(""),
+            accel: shown_key(action),
         };
         let named = |action: &&str| {
             !query.trim().is_empty()

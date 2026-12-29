@@ -124,6 +124,24 @@ pub const ACTIONS: &[(&str, &str, &[&str])] = &[
     ("app.quit", "Quit", &["<Primary>q"]),
 ];
 
+/// The culling keys, which the photo menu and the palette show beside their commands. Each view hears
+/// them itself (`cull::key`), as an accelerator would take one from a text being typed into.
+const CULLING_KEYS: &[(&str, &str)] = &[
+    ("win.rate(0)", "0"),
+    ("win.rate(1)", "1"),
+    ("win.rate(2)", "2"),
+    ("win.rate(3)", "3"),
+    ("win.rate(4)", "4"),
+    ("win.rate(5)", "5"),
+    ("win.flag('pick')", "p"),
+    ("win.flag('reject')", "x"),
+    ("win.flag('none')", "u"),
+    ("win.label('red')", "6"),
+    ("win.label('yellow')", "7"),
+    ("win.label('green')", "8"),
+    ("win.label('blue')", "9"),
+];
+
 /// The actions whose own sync enables them, the Edit pane's for Overwrite Original.
 const OWN_SYNC: &[&str] = &["win.overwrite"];
 
@@ -946,10 +964,17 @@ const SHORTCUTS: &[(&str, &[Shortcut])] = &[
 ];
 
 /// The chords [`ACTIONS`] gives `action`.
-pub(crate) fn accels_of(action: &str) -> &'static [&'static str] {
+fn accels_of(action: &str) -> &'static [&'static str] {
     (ACTIONS.iter())
         .find(|(name, _, _)| *name == action)
         .map_or(&[], |(_, _, accels)| *accels)
+}
+
+/// What a menu and the palette show beside `action`: its first chord, or its culling key, or nothing.
+pub(crate) fn shown_key(action: &str) -> &'static str {
+    let culling = CULLING_KEYS.iter().find(|(name, _)| *name == action);
+    let chord = accels_of(action).first().copied();
+    chord.or(culling.map(|(_, key)| *key)).unwrap_or("")
 }
 
 /// Keyboard Shortcuts: every chord and key, in [`SHORTCUTS`]' sections.
@@ -1102,6 +1127,21 @@ mod tests {
             .collect();
         for (action, _, accels) in ACTIONS {
             assert!(accels.is_empty() || listed.contains(action), "{action}");
+        }
+    }
+
+    /// The key shown beside a culling command is the one the views hear for it, and no accelerator.
+    #[test]
+    fn a_culling_command_shows_the_key_the_views_hear() {
+        let commands = (ACTIONS.iter().map(|(action, _, _)| *action))
+            .filter(|action| ["win.rate", "win.flag", "win.label"].contains(&base(action)));
+        for action in commands {
+            let key = gtk::gdk::Key::from_name(shown_key(action)).expect(action);
+            let heard = cull::Edit::of(key, gtk::gdk::ModifierType::empty());
+            let detailed = action.strip_prefix("win.").unwrap_or(action);
+            let (name, target) = gio::Action::parse_detailed_name(detailed).expect(action);
+            assert_eq!(heard, target.and_then(|t| culling(&name, &t)), "{action}");
+            assert!(heard.is_some() && accels_of(action).is_empty(), "{action}");
         }
     }
 

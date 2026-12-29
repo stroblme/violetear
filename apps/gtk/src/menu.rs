@@ -3,7 +3,7 @@
 //! it. Its items are the action table's commands on [`Window::current`], each hidden while it
 //! does not apply (`Window::sync_front`), and the popover every menu of violetear's opens in.
 
-use crate::actions::label_of;
+use crate::actions::{label_of, shown_key};
 use gtk::prelude::*;
 use gtk::{gdk, gio, glib};
 
@@ -56,9 +56,11 @@ const CULLING: [(&str, &[&str]); 3] = [
     ),
 ];
 
-/// An item for `action` with the table's label, hidden while the action is disabled.
+/// An item for `action` with the table's label and key, hidden while the action is disabled.
 fn item(action: &str) -> gio::MenuItem {
     let item = gio::MenuItem::new(Some(label_of(action)), Some(action));
+    let key = shown_key(action);
+    item.set_attribute_value("accel", (!key.is_empty()).then_some(&key.to_variant()));
     item.set_attribute_value("hidden-when", Some(&"action-disabled".to_variant()));
     item
 }
