@@ -29,7 +29,7 @@ use std::rc::{Rc, Weak};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
-use violetear_camera::{Form, Prop, SETTINGS, Transport, Value};
+use violetear_camera::{Prop, SETTINGS, Transport, Value};
 use violetear_tether::{Command, Landing, News, Slot, Waiting, lock};
 
 /// How long a setting asked of the camera shows as asked before the strip goes back to what the
@@ -83,11 +83,8 @@ impl Dial {
     /// Take the camera's description of the setting: its choices, its value and whether it can be
     /// set from here, which a mode can forbid.
     fn describe(&self, prop: &Prop) {
-        let mut values = match &prop.form {
-            Form::Choices(values) => values.clone(),
-            _ => Vec::new(),
-        };
-        let settable = prop.get_set == 1 && prop.enabled == 1 && !values.is_empty();
+        let (values, settable) = prop.choices();
+        let mut values = values.to_vec();
         if !values.contains(&prop.current) {
             values.push(prop.current.clone());
         }

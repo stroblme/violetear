@@ -428,6 +428,19 @@ pub struct Prop {
     pub form: Form,
 }
 
+impl Prop {
+    /// The values it lists to choose from, and whether it can be set to one from here, which a mode
+    /// can forbid.
+    pub fn choices(&self) -> (&[Value], bool) {
+        let values = match &self.form {
+            Form::Choices(values) => values.as_slice(),
+            _ => &[],
+        };
+        let settable = (self.get_set, self.enabled) == (1, 1) && !values.is_empty();
+        (values, settable)
+    }
+}
+
 /// What a property may be set to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Form {
@@ -546,11 +559,15 @@ mod tests {
         assert_eq!(number(&props, OBJECT_IN_MEMORY), Some(0));
         assert_eq!(number(&props, 0xd21e), Some(0x1000_0040));
         let iso = props.iter().find(|p| p.code == 0xd21e).unwrap();
-        let Form::Choices(iso) = &iso.form else {
-            panic!("ISO has no choices");
+        let (listed, settable) = iso.choices();
+        assert_eq!((listed.len(), settable), (38, true));
+        assert_eq!(listed[4], Value::Int(100));
+        // Greyed out by a mode it still lists them.
+        let grey = Prop {
+            enabled: 0,
+            ..iso.clone()
         };
-        assert_eq!(iso.len(), 38);
-        assert_eq!(iso[4], Value::Int(100));
+        assert_eq!(grey.choices(), (listed, false));
         let shutter = props.iter().find(|p| p.code == 0xd20d).unwrap();
         assert!(matches!(&shutter.form, Form::Choices(c) if c.len() == 52));
     }

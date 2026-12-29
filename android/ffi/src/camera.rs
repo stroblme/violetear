@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use violetear_camera::card::{JPEG, Shot};
 use violetear_camera::ssh::{self, Trust};
-use violetear_camera::{AfFrame, Form, Prop, SETTINGS, Transport, Value, login, mac};
+use violetear_camera::{AfFrame, Prop, SETTINGS, Transport, Value, login, mac};
 use violetear_core::config::Config;
 use violetear_tether::card::{CardCommand, CardNews, shown};
 use violetear_tether::{Command, Landing, News, Point, Slot, lock};
@@ -207,10 +207,8 @@ impl Setting {
             }),
             _ => None,
         };
-        let choices = match &prop.form {
-            Form::Choices(values) if (prop.get_set, prop.enabled) == (1, 1) => {
-                values.iter().filter_map(choice).collect()
-            }
+        let choices = match prop.choices() {
+            (values, true) => values.iter().filter_map(choice).collect(),
             _ => Vec::new(),
         };
         Some(Setting {
