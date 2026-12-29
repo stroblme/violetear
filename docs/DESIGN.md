@@ -226,7 +226,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **The analysis pass makes the words' vectors once a model**, a few between its batches of photos, and keeps them in a table beside the photos'.
   A library with no photo left gets them too, the photos said to be left do not count them, and once all are there no pass loads the text part for them again.
   The sums of the tags' photos are kept between calls until anything is written to the index or the store, as reading them for 300 tags on 10,000 of 50,000 photos takes about 170 ms (at a load of 25, 2026-12-25).
-- **The phone makes its own vectors** while it charges and lies idle, since nothing carries the desktop's over and the photos taken from the camera may never reach the desktop.
+- **The phone makes its own vectors** while it charges, since nothing carries the desktop's over and the photos taken from the camera may never reach the desktop.
   Android keeps such work on the four small cores, where a Pixel 8 takes about 220 ms a photo beside decoding it, and the first search there takes about two seconds.
   The model's download is the one connection the phone opens beside those to the camera.
 - **The phone's job runs a pass of its own** (`library::VectorPass`), which walks the library itself and needs none that is open, while one open beside it finds each new vector at its next search.

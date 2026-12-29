@@ -80,7 +80,7 @@
         <!-- In the foreground while the camera is controlled from the phone or its photos wait to be saved. -->
         <service android:name=".remote.RemoteService" android:exported="false" android:foregroundServiceType="connectedDevice" />
 
-        <!-- Called by Android while the phone charges and lies idle, once Search by Content is on. -->
+        <!-- Called by Android while the phone charges, once Search by Content is on. -->
         <service android:name=".content.IndexJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
 
         <!-- What a photo is shared through, each by a grant of its own (Copies.kt). -->

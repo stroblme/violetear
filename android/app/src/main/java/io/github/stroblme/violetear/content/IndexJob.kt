@@ -26,9 +26,9 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Makes the photos' vectors for Search by Content in every library used before, while the phone charges
- * and lies idle. Android calls it once a [period][Content] and again after it cut one short, which goes
- * on where that ended, as each vector is kept as it is made.
+ * Makes the photos' vectors for Search by Content in every library used before, while the phone charges.
+ * Android calls it once a [period][Content] and again after it cut one short, which goes on where that
+ * ended, as each vector is kept as it is made.
  */
 class IndexJob : JobService() {
     private var run: Run? = null

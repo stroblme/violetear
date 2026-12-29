@@ -183,6 +183,11 @@ object Content {
             !on -> _standing.value = Standing.Off(left.sumOf { it.size.toLong() }, prefs.getString(WHY, null))
             files.isNotEmpty() && left.isEmpty() -> {
                 if (_model.value == null) runCatching { _model.value = ContentModel.open(folder!!.path) }.onFailure { return end(it) }
+                // The job may have found no model and be waiting to look again, so it is set anew to start now.
+                if (_standing.value is Standing.Coming) {
+                    jobs.cancel(JOB)
+                    schedule()
+                }
                 _standing.value = Standing.On
             }
             // Its notification has a Cancel of its own, and what was cleared is not downloaded unasked.
@@ -201,11 +206,13 @@ object Content {
     /** Have Android call the job for as long as the search is on. */
     private fun schedule() {
         // It outlives a restart of the phone but no forced stop, and set anew it would end a run under way.
-        if (jobs.getPendingJob(JOB) != null) return
+        // 1.0.0's outlives the update too, and it waits for the phone to lie idle, which one in use hardly does.
+        if (jobs.getPendingJob(JOB)?.isRequireDeviceIdle == false) return
         jobs.schedule(
             JobInfo.Builder(JOB, ComponentName(app, IndexJob::class.java))
-                .setPeriodic(PERIOD).setPersisted(true)
-                .setRequiresCharging(true).setRequiresDeviceIdle(true)
+                .setPeriodic(PERIOD).setPersisted(true).setRequiresCharging(true)
+                // Android's own wait doubles each time, up to five hours for a model that waits for a Wi-Fi.
+                .setBackoffCriteria(JobInfo.DEFAULT_INITIAL_BACKOFF_MILLIS, JobInfo.BACKOFF_POLICY_LINEAR)
                 .build(),
         )
     }
@@ -225,8 +232,8 @@ object Content {
 
     private const val JOB = 1
 
-    /** How often new photos are looked for, so a night's charge has a run whenever the last one was. */
-    private const val PERIOD = 6 * 60 * 60 * 1000L
+    /** How often new photos are looked for while the phone charges, which costs a walk where there are none. */
+    private const val PERIOD = 60 * 60 * 1000L
 
     private const val ON = "on"
     private const val WHY = "why"

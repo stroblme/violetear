@@ -332,11 +332,13 @@ Around that sit a gallery over a library folder, a remote control for the camera
   One `ContentModel` serves the job, the screens and every library, and it goes with the switch.
   Its text part loads as the search field takes the focus and goes as the app leaves the front.
   On the emulator that took the app's native memory from 31 MB to between 316 and 395 and back to 42, which was 58 without asking Android's allocator for what it holds back (2026-12-26).
-- **The photos are indexed** by a job of Android's `JobScheduler` (`content/IndexJob.kt`) while the phone charges and lies idle, in each library used before, the last opened first.
-  It is called once in six hours for the photos that came meanwhile, and one with nothing to do loads no part of the model.
-  Android may end it after ten minutes and ends it as the phone is used, and it calls it again half a minute later or once the phone lies idle again.
+- **The photos are indexed** by a job of Android's `JobScheduler` (`content/IndexJob.kt`) while the phone charges, in each library used before, the last opened first.
+  With the app in front it starts as the charger is connected, and otherwise once Android counts the phone as charging, which below 90 % comes about a quarter of an hour after the level first rose.
+  It does not wait for the phone to lie idle, as that takes half an hour with the screen off and starts over each time it lights up, so on a phone in use 1.0.0's job was never called (2026-12-29).
+  It is called once an hour for the photos that came meanwhile, and one with nothing to do loads no part of the model.
+  Android may end it after ten minutes and calls it again half a minute later, which grows by as much each time, and every third time the charger was pulled counts as one of them.
   It goes on where it was, as each photo's vector is kept at once.
-  The job is still there after a restart of the phone, where one that was cut off may wait for the next six hours, while a forced stop of the app ends it until the app is opened again.
+  The job is still there after a restart of the phone, where one that was cut off may wait for the next hour, while a forced stop of the app ends it until the app is opened again.
   Four threads at the priority of background work share one `ContentPass` over the pictures `ImageDecoder` makes, 512 pixels long or up to twice that, in sRGB and not multiplied by their alpha.
   The vectors made from them had a median cosine of 0.99 with those of the core's own decoder, for a turned JPEG, a HEIC, a PNG and a photo in a wide gamut alike, and of 0.96 for a half transparent PNG (2026-12-26).
   A photo whose data that decoder refuses, as a JPEG XL, is looked at with the core's, and one that refuses it too is not tried again until its file changes, while one that did not fit the memory waits for the next run.
