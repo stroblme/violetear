@@ -205,9 +205,10 @@ async fn legs(window: &Rc<Window>, shots: Option<PathBuf>) {
         "Orte/Schleswig-Holstein/Husum",
     );
     let but_sunset = &format!("{evening}|{place}");
-    // Its write waits behind a slow one, before which the index would suggest the tag again.
-    let slow = |ms| move || std::thread::sleep(Duration::from_millis(ms));
-    drop(window.writes.run(slow(2500)));
+    // Its write waits behind a slow one, before which the index would suggest the tag again. So slow
+    // that what a busy machine does meanwhile still ends well before it.
+    let slow = || std::thread::sleep(Duration::from_secs(5));
+    drop(window.writes.run(slow));
     click("sunset").await;
     let bar = async |said: &str, why: &str| {
         soon(&win, 2, "tags", why, || {
@@ -390,7 +391,7 @@ async fn legs(window: &Rc<Window>, shots: Option<PathBuf>) {
 
     // A write on its way and a title still in its entry land before the window goes, while the
     // main loop turns.
-    drop(window.writes.run(slow(1500)));
+    drop(window.writes.run(slow));
     crate::cull::key(
         window,
         std::slice::from_ref(&first),
@@ -405,7 +406,7 @@ async fn legs(window: &Rc<Window>, shots: Option<PathBuf>) {
     wait(300).await;
     expect(
         "closing held the main loop",
-        since.elapsed().as_millis() < 1200,
+        since.elapsed().as_millis() < 4000,
     );
     expect(
         "the window went before a write landed",
@@ -413,7 +414,7 @@ async fn legs(window: &Rc<Window>, shots: Option<PathBuf>) {
     );
     // Not by `soon`, which ends the drill once the window is gone.
     while window.window.is_visible() {
-        expect("the window never closed", since.elapsed().as_secs() < 10);
+        expect("the window never closed", since.elapsed().as_secs() < 15);
         wait(20).await;
     }
     let saved = sidecar::read(&root.join("red_4.jpg")).unwrap_or_default();

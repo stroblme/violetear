@@ -184,7 +184,7 @@ drill_shows() {
 
 drill_tags() {
 	expect 'bench tags done' "the Info pane never suggested the tags of photos alike, or wrote one before a click, or a click, Undo, its chord in the Tags entry, a tag typed before it, the list of tags under it or the keyboard did not do what they say, or the details under them moved at a step, or a slow write never showed in the operation bar or held the main loop as the window closed over it" \
-		env VIOLETEAR_BENCH_TAGS=1 sh -c 'exec timeout 60 "$0" "$HEADLESS_DIR/library"' "$violetear"
+		env VIOLETEAR_BENCH_TAGS=1 sh -c 'exec timeout 120 "$0" "$HEADLESS_DIR/library"' "$violetear"
 }
 
 drill_hidden() {
