@@ -19,8 +19,6 @@ login = ["dep:russh", "dep:tokio"]
 [dependencies]
 thiserror.workspace = true
 tracing.workspace = true
-# USB without libusb, in pure Rust, MIT or Apache-2.0 (user decision 2026-12-17).
-nusb = "0.2.9"
 # The fingerprint of the camera's SSH key, as ssh shows it.
 sha2 = "0.11"
 base64 = "0.23"
@@ -29,6 +27,11 @@ tempfile.workspace = true
 # The SSH of `login`, Apache-2.0. Its default features would bring aws-lc-rs and the RSA crate.
 russh = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
+
+# USB without libusb, in pure Rust, MIT or Apache-2.0 (user decision 2026-12-17), but for the phone,
+# which reaches the camera over Wi-Fi alone.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+nusb = "0.2.9"
 
 # To read nusb's watch for cameras plugged in, a stream that nusb has for no phone.
 [target.'cfg(target_os = "linux")'.dependencies]
