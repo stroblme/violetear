@@ -13,7 +13,6 @@ mod screen;
 use std::ffi::OsString;
 use std::io;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
@@ -32,16 +31,7 @@ const LOCK: &str = "hold-1.lock";
 fn dir() -> io::Result<PathBuf> {
     // SAFETY: `getuid` takes nothing and cannot fail.
     let uid = unsafe { libc::getuid() };
-    let chosen = std::env::var_os("VIOLETEAR_HOLD_DIR");
-    // ponytail: up to 0.2 the folder followed `TMPDIR`, so a holder still running there keeps its
-    // shells until the last one ends. This goes once no such holder can be left.
-    if chosen.is_none() {
-        let before = std::env::temp_dir().join(format!("violetear-{uid}"));
-        if private(&before, uid).is_ok() && UnixStream::connect(before.join(SOCKET)).is_ok() {
-            return Ok(before);
-        }
-    }
-    let dir = place(chosen, uid);
+    let dir = place(std::env::var_os("VIOLETEAR_HOLD_DIR"), uid);
     match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
         Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
         _ => {}
