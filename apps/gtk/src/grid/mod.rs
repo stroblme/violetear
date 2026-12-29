@@ -126,6 +126,9 @@ pub struct Grid {
     /// waits for it.
     finding: Cell<bool>,
     again: Cell<bool>,
+    /// Whether the answers wait to land, as `VIOLETEAR_BENCH_DELETE` holds one back.
+    #[cfg(feature = "bench")]
+    pub held: Cell<bool>,
     /// How many photos the analysis pass had yet to look at as the last search by content found
     /// none.
     unlooked: Cell<usize>,
@@ -277,6 +280,8 @@ impl Grid {
             shown: RefCell::default(),
             finding: Cell::new(false),
             again: Cell::new(false),
+            #[cfg(feature = "bench")]
+            held: Cell::new(false),
             unlooked: Cell::new(0),
             busy: RefCell::default(),
             opened: RefCell::default(),
@@ -594,6 +599,10 @@ impl Grid {
             let Some(grid) = grid.upgrade() else {
                 return;
             };
+            #[cfg(feature = "bench")]
+            while grid.held.get() {
+                glib::timeout_future(Duration::from_millis(5)).await;
+            }
             // Another library's grid has taken its place.
             let window = grid.window.upgrade();
             let Some(window) = window.filter(|w| w.grid().is_some_and(|g| Rc::ptr_eq(&g, &grid)))

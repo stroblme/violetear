@@ -2,7 +2,7 @@
 //! photo in the loupe by Delete through `build-aux/xtest.py`, answering each question as a click
 //! would, since an `AdwAlertDialog` takes none under Xvfb.
 
-use super::loupe::xtest;
+use super::loupe::{caught_up, xtest};
 use super::tree::next_frame;
 use super::{fail, quit, ready, soon, until};
 use crate::item::Item;
@@ -35,8 +35,8 @@ const XMP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="htt
 /// to the photo then shown, split into a second loupe, `bench delete split left=<rel>
 /// right=<rel>` once both show the photo after it, and to compare's candidate, `bench delete
 /// compare candidate=<rel>` once the photo after it is the candidate. Last it deletes a loupe's
-/// photo that compare and survey show behind it, with the grid on another folder, and prints
-/// `bench delete behind candidate=<rel> survey=3` once both let go of it.
+/// photo that compare and survey show behind it, brought back as the grid turned to another folder,
+/// and prints `bench delete behind candidate=<rel> survey=3` once both let go of it.
 /// A `shot` that is no `1` gets pictures of the two questions as `<shot>` and
 /// `<shot>.permanent.png`, and of the loupe's as `<shot>.edits.png`. It deletes, so it refuses a
 /// library outside `/tmp` and a trash outside the launch's scratch data directory.
@@ -190,6 +190,11 @@ pub fn delete(window: &Rc<Window>, shot: Option<PathBuf>) {
         })
         .await;
         println!("bench delete compare candidate={}", next.rel());
+        let why = "the grid never let go of the candidate deleted";
+        soon(&win, 10, "delete", why, || {
+            grid.store.find(candidate).is_none().then_some(())
+        })
+        .await;
         // A loupe's photo that compare and survey show behind it and no cell of the grid does.
         window.grid_with(None);
         grid.select_images(4);
@@ -197,22 +202,45 @@ pub fn delete(window: &Rc<Window>, shot: Option<PathBuf>) {
         crate::survey::open(&window);
         window.grid_with(None);
         crate::compare::open(&window);
-        let ([select, shown, next, last], Some(at)) = (&pool[..], grid.store.find(&pool[1])) else {
+        let [select, shown, next, last] = &pool[..] else {
             fail("delete", "the grid has no four photos to select");
         };
-        window.open_loupe(at);
-        window.show_folder(OTHER);
-        let why = "the grid never turned to another folder";
-        soon(&win, 10, "delete", why, || {
-            grid.store.find(shown).is_none().then_some(())
-        })
-        .await;
-        window.bring_child(&loupe.page);
-        let why = "the loupe never took the keyboard again";
-        soon(&win, 10, "delete", why, || {
-            (loupe.page.has_focus() && loupe.item().as_ref() == Some(shown)).then_some(())
-        })
-        .await;
+        // The grid turns to another folder, its answer held back until the loupe's turn on idle to
+        // take the keyboard has passed, and the loupe comes back as the answer has just taken the
+        // cell with the keyboard away and then a frame later, once another cell has it. Each time
+        // it is a new loupe, as libadwaita gives a tab brought back what had the keyboard in it.
+        for frame in [false, true] {
+            window.show_folder("");
+            if let Some(loupe) = window.loupe() {
+                window.close_tab(&loupe.page);
+            }
+            let why = "the grid never listed the loupe's photo";
+            let at = soon(&win, 10, "delete", why, || {
+                grid.store.find(shown).filter(|_| grid.settled())
+            })
+            .await;
+            window.open_loupe(at);
+            let Some(loupe) = window.loupe() else {
+                fail("delete", "the photo opened no loupe");
+            };
+            grid.held.set(true);
+            window.show_folder(OTHER);
+            caught_up().await;
+            let answer = glib::future_with_timeout(Duration::from_secs(10), grid.next_answer());
+            grid.held.set(false);
+            if answer.await.is_err() || grid.store.find(shown).is_some() {
+                fail("delete", "the grid never turned to another folder");
+            }
+            if frame {
+                next_frame(&window).await;
+            }
+            window.bring_child(&loupe.page);
+            let why = "the loupe never took the keyboard again";
+            soon(&win, 10, "delete", why, || {
+                (loupe.page.has_focus() && loupe.item().as_ref() == Some(shown)).then_some(())
+            })
+            .await;
+        }
         let path = root.join(shown.rel());
         let mut files = vec![path.clone()];
         files.extend(Some(sidecar::path_for(&path)).filter(|s| s.is_file()));

@@ -549,7 +549,8 @@
 //!   which go with it, `bench delete split left=<rel> right=<rel>` once two loupes on one photo
 //!   have both stepped on from it, `bench delete compare candidate=<rel>` once compare's
 //!   candidate has stepped on, and `bench delete behind candidate=<rel> survey=3` once compare and
-//!   survey behind a loupe let go of its photo, which the grid does not list (`trash.rs`).
+//!   survey behind a loupe let go of its photo, which the grid does not list, the loupe having had
+//!   the keyboard again as its tab came back while the grid turned to another folder (`trash.rs`).
 //! - `VIOLETEAR_BENCH_SPLIT=1` (or `<file.png>` for a picture of the split view) with a folder:
 //!   opens `DSCF0401.JPG` in the loupe with the Edit pane in front, turns the wheel over a slider
 //!   and over the crop's aspect with every section open and prints `bench sidebar scroll

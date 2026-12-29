@@ -636,10 +636,16 @@ impl Window {
             // A tab come to the front of a pane the keyboard is not in leaves the pane in front
             // where it is.
             let focus = gtk::prelude::GtkWindowExt::focus(&window.window);
+            let gone = focus.as_ref().is_some_and(|f| f.root().is_none());
             let elsewhere =
                 focus.is_some_and(|f| f.is_ancestor(&window.root) && !f.is_ancestor(pane.widget()));
             if !elsewhere {
                 window.set_active(&pane);
+            }
+            // The grid has just let go of the cell the keyboard was on, which libadwaita leaves at that
+            // and GTK would answer with the window's first button.
+            if gone && let Some(page) = pane.tabs.selected_page() {
+                page.child().grab_focus();
             }
             if Rc::ptr_eq(&window.active.borrow(), &pane) {
                 window.front_changed();

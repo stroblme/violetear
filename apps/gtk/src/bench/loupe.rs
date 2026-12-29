@@ -47,7 +47,7 @@ async fn send(steps: &str) {
 
 /// Wait until the app has handled the input sent to it and drawn what it was told to, however far
 /// behind a busy machine leaves it.
-async fn caught_up() {
+pub(super) async fn caught_up() {
     if let Some(display) = gtk::gdk::Display::default() {
         display.sync();
     }

@@ -506,7 +506,10 @@ impl Window {
     /// Bring `tab` to the front and give its page the keyboard.
     fn select_tab(&self, tab: &adw::TabPage) {
         self.bring_page(tab);
-        // On idle, as a double-click's cell or a click on the key's way may take the keyboard
+        // At once, as libadwaita gives the keyboard to the first widget of the page that takes it,
+        // and again as the tab comes back where another came in front before the idle below.
+        tab.child().grab_focus();
+        // And on idle, as a double-click's cell or a click on the key's way may take the keyboard
         // back after it.
         focus_later(tab);
     }
