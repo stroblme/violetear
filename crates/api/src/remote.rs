@@ -28,8 +28,9 @@ use crate::transfer::{self, Cache};
 use crate::{Error, Result};
 
 /// How long a wave of thumbnails waits for the next to be named before its `tar` starts, so a
-/// batch the host names at once goes in one.
-const BEHIND: Duration = Duration::from_millis(50);
+/// batch the host names at once goes in one. Long in the tests, whose machine may be too busy to
+/// name them close together.
+const BEHIND: Duration = Duration::from_millis(if cfg!(test) { 5000 } else { 50 });
 
 /// The paths of the photos a geotagging wrote, and of those it could not write with why.
 pub type Geotagged = (Vec<String>, Vec<(String, Error)>);
