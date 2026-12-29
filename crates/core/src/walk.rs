@@ -18,6 +18,7 @@ use crate::index::{self, Index};
 use crate::library::Event;
 use crate::photo::{Exif, Kind, Meta};
 use crate::sidecar::Listed;
+use crate::stack::folder;
 use crate::{Error, Result, exif, sidecar};
 
 /// Photos per write transaction, enough to spread a commit's cost, few enough that the window's
@@ -67,6 +68,9 @@ pub(crate) struct Walked {
 /// their folders are in ([`Event::Coming`]), the oldest first, and of each once its row is. `stop`
 /// ends it as [`Error::Cancelled`] at the next file, a listing cut short writing nothing, so no
 /// photo it missed reads as removed.
+///
+/// Another walk of the library may have written rows since the listing, so the disk is asked once
+/// more about each row the listing lacks.
 pub(crate) fn walk(
     index: &mut Index,
     root: &Path,
@@ -121,8 +125,34 @@ fn walk_in(
     if stop.load(Ordering::Relaxed) {
         return Err(Error::Cancelled);
     }
+    let known = index.stats_under(dir)?;
+    let mut had = index.folders_under(dir)?;
+    // Each folder after the one it lies in, so the disk is asked about the top one alone of those
+    // that went.
+    had.sort_unstable();
+    let mut folders: HashSet<String> = std::mem::take(&mut listing.folders).into_iter().collect();
+    // Whether the folder of `rel` holds just that name, each folder listed once. The phone's storage
+    // finds a file by its name in another case too, so one renamed in case alone would never go.
+    let mut names = HashMap::new();
+    let mut named = |rel: &str| {
+        let held = names.entry(folder(rel).to_string()).or_insert_with(|| {
+            let entries = std::fs::read_dir(root.join(folder(rel)));
+            let entries = entries.into_iter().flatten().flatten();
+            entries.map(|e| e.file_name()).collect::<HashSet<_>>()
+        });
+        Path::new(rel).file_name().is_some_and(|n| held.contains(n))
+    };
+    for rel in &had {
+        if !folders.contains(rel)
+            && (rel.as_str() == dir || folders.contains(folder(rel)) && named(rel))
+        {
+            let path = root.join(rel);
+            if (!path.is_symlink() || listing.admit(&path)) && std::fs::read_dir(&path).is_ok() {
+                folders.insert(rel.clone());
+            }
+        }
+    }
     let Listing {
-        folders,
         mut files,
         links,
         unnamed,
@@ -136,10 +166,17 @@ fn walk_in(
     }
     let links = (dir.is_empty()).then(|| once(root, &mut files, &links));
 
-    let known = index.stats_under(dir)?;
     let found: HashSet<&str> = files.iter().map(|f| f.rel.as_str()).collect();
+    // A link listed and not found is one [`once`] left out, whatever lies there.
+    let listed: HashSet<&str> = links.iter().flatten().map(String::as_str).collect();
+    let mut landed = |rel: &str| {
+        folders.contains(folder(rel))
+            && !listed.contains(rel)
+            && named(rel)
+            && stat(root, rel).is_some()
+    };
     let mut removed: Vec<String> = (known.keys())
-        .filter(|rel| !found.contains(rel.as_str()))
+        .filter(|rel| !found.contains(rel.as_str()) && !landed(rel))
         .cloned()
         .collect();
     removed.sort_unstable();
@@ -147,10 +184,8 @@ fn walk_in(
         .filter(|f| known.get(&f.rel) != Some(&f.stat))
         .collect();
 
-    let had = index.folders_under(dir)?;
-    let kept: HashSet<&str> = folders.iter().map(String::as_str).collect();
     let gone: Vec<String> = (had.iter())
-        .filter(|rel| !kept.contains(rel.as_str()))
+        .filter(|rel| !folders.contains(*rel))
         .cloned()
         .collect();
     let had: HashSet<&str> = had.iter().map(String::as_str).collect();
@@ -697,6 +732,62 @@ pub(crate) mod tests {
         let walked = walk_all(&mut index, root.path());
         assert_eq!(walked.changed.len(), 9, "{:?}", walked.changed);
         assert!(walked.changed.contains(&"linked/IMG_1.jpg".to_string()));
+    }
+
+    /// What lands once a walk has listed its folder has its row from another walk of the library,
+    /// as the phone's job walks beside the app, and the first one leaves that row alone.
+    #[test]
+    fn a_walk_keeps_the_rows_another_one_wrote_since_its_listing() {
+        let root = library();
+        let cache = tempfile::tempdir().unwrap();
+        let db = cache.path().join("i.db");
+        let mut index = Index::open_at(&db).unwrap();
+        walk_all(&mut index, root.path());
+        let outside = tempfile::tempdir_in("/tmp").unwrap();
+        for name in ["IMG_1.jpg", "original"] {
+            fs::write(outside.path().join(name), "x").unwrap();
+        }
+        fs::remove_file(root.path().join("2025/2025-08 Alps/IMG_0101.JPG")).unwrap();
+        fs::remove_dir_all(root.path().join("2025/2025-08 Alps/Panoramas")).unwrap();
+        let landed = [
+            "PXL_6.jpg",
+            "2026/link.jpg",
+            "2026/2026-01 Family/PXL_3.jpg",
+            "2026/2026-02 Snow/Deep/PXL_4.jpg",
+            "2026/linked/IMG_1.jpg",
+            "2027/PXL_5.jpg",
+        ];
+        let watch = &mut |path: &Path| {
+            if !path.ends_with("Scans") {
+                return;
+            }
+            fs::create_dir_all(root.path().join("2026/2026-02 Snow/Deep")).unwrap();
+            symlink(outside.path().join("original"), root.path().join(landed[1])).unwrap();
+            fs::create_dir(root.path().join("2027")).unwrap();
+            for rel in [landed[0], landed[2], landed[3], landed[5]] {
+                fs::write(root.path().join(rel), "x").unwrap();
+            }
+            symlink(outside.path(), root.path().join("2026/linked")).unwrap();
+            let other = walk_all(&mut Index::open_at(&db).unwrap(), root.path());
+            assert_eq!(other.changed, landed);
+        };
+        let stop = AtomicBool::new(false);
+        let walked = walk(&mut index, root.path(), "", watch, None, &stop).unwrap();
+        assert_eq!((walked.removed, walked.gone), (Vec::new(), Vec::new()));
+        let photos = index.photos("", true, &crate::Query::default()).unwrap();
+        for rel in landed {
+            assert!(photos.iter().any(|p| p.rel == rel), "{rel} lost its row");
+        }
+        assert_eq!(photos.len(), 12);
+        let folders = [
+            "2026/2026-02 Snow",
+            "2026/2026-02 Snow/Deep",
+            "2026/linked",
+            "2027",
+        ];
+        for rel in folders {
+            assert!(index.has_folder(rel).unwrap(), "{rel} lost its row");
+        }
     }
 
     /// A photo shows once whatever file links to it lie in the library: its own file where that

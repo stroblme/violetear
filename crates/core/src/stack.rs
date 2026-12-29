@@ -126,7 +126,7 @@ pub(crate) fn bursts(photos: &[Photo], burst_gap: Duration) -> Vec<Vec<Vec<usize
 }
 
 /// The folder of the photo at `rel`, `""` for the root.
-fn folder(rel: &str) -> &str {
+pub(crate) fn folder(rel: &str) -> &str {
     rel.rsplit_once('/').map_or("", |(folder, _)| folder)
 }
 
