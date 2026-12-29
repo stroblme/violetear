@@ -74,7 +74,8 @@ pub struct Fetching {
 /// The files to fetch from the card. The landing holds them, as those left when the camera goes away
 /// are fetched in the next session.
 // ponytail: in memory alone, so they go with the process, which Android ends at will while no
-// camera is connected. Write down the names, sizes and times of those lost if that is missed.
+// camera is connected. Write down the names, sizes and times of those lost if that is missed, and
+// connect again without a tap on Reconnect.
 #[derive(Default)]
 pub(crate) struct Fetch {
     /// The files with their shots by the numbers this session knows them by, the first under way.

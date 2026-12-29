@@ -88,8 +88,9 @@ struct Shared {
 
 impl Shared {
     /// The library with its index brought up to date.
-    // ponytail: a walk for each call, a stat a photo. One library kept open with a watcher, as the
-    // app keeps it, once a library is so large or its disk so slow that agents wait for it.
+    // ponytail: a walk for each call, a stat a photo, about 0.5 s at 20,000 of them. One library
+    // kept open with a watcher, as the app keeps it, once a library is so large or its disk so slow
+    // that agents wait for it.
     fn library(&self) -> Result<Library, String> {
         crate::open(&self.root).map_err(said)
     }

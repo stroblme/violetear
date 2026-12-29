@@ -652,7 +652,9 @@ fn squared((width, height): (u32, u32), [across, down]: [[u32; 2]; 2]) -> (u32, 
 /// record at the file's end repeats, so the head's answer holds where it named one lens and the
 /// EXIF's focal length and aperture are that lens's.
 // ponytail: another lens has a walk read the CR3 whole, and a RAF, ORF or RW2 is read for 8 MiB,
-// each once a file. rawler reading a CR3's metadata without its CTMD is the upgrade.
+// each once a file. rawler reading a CR3's metadata without its CTMD is the upgrade. The first
+// 64 KiB did for the other three on 68 samples, but a field of an ORF past them would read as
+// missing.
 pub(crate) fn exif(path: &Path) -> Result<Exif> {
     let mut start = Vec::new();
     File::open(path)

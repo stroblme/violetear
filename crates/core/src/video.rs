@@ -36,7 +36,8 @@ const MOST: usize = 1024;
 /// write one or without as an AVI does, else its movie box's creation time or a Matroska's date,
 /// which count in UTC, on this machine's clock.
 // ponytail: some cameras write their own clock there, which then moves by the zone, and nothing in
-// the file tells them apart. A list of their makers is the upgrade.
+// the file tells them apart. digiKam takes it for the camera's clock unless the file names an
+// Android version, so a list of makers is the upgrade, to suit both.
 pub fn read(file: &mut (impl Read + Seek)) -> Exif {
     read_in(file, &Local)
 }
