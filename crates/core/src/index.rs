@@ -314,8 +314,10 @@ impl Index {
     /// The photos of the whole library that `q` matches, each once with all its partners, whether
     /// `q` matches those too or not, its rendered file on top. They come by the capture time of their
     /// tops, the undated first, or with a `shows:` where [`photos`](Self::photos) has the closest file
-    /// of each. A file holds its path, kind, size, times, stars, flag and place alone, all a tile and the
-    /// phone's map show, since whole rows of the files a search did not match took longer than the search.
+    /// of each. A top that `q` does not match has the stars and the flag of the first of its files that
+    /// it does, as the desktop lists that file on its own. A file holds its path, kind, size, times,
+    /// stars, flag and place alone, all a tile and the phone's map show, since whole rows of the files
+    /// a search did not match took longer than the search.
     pub fn pairs(&self, q: &Query) -> Result<Vec<Stack>> {
         // One transaction, as each statement outside of one locks the file anew, which takes twice
         // as long as looking up a pair.
@@ -325,6 +327,7 @@ impl Index {
             "SELECT rel, kind, size, mtime_ns, taken, rating, flag, IFNULL(xmp_lat, lat),
                  IFNULL(xmp_lon, lon) FROM photos WHERE {OF_STEM}"
         ))?;
+        let matched: HashSet<&str> = found.iter().map(String::as_str).collect();
         let mut seen = HashSet::new();
         let mut pairs = Vec::new();
         for rel in &found {
@@ -354,6 +357,11 @@ impl Index {
             let mut photos: Vec<Photo> = files.collect::<rusqlite::Result<_>>()?;
             let first = photos.iter().filter_map(|p| p.exif.taken).min();
             photos.sort_by_key(|p| (p.kind != Kind::Image, p.exif.taken.or(first)));
+            if !matched.contains(photos[0].rel.as_str())
+                && let Some(found) = photos.iter().find(|p| p.rel == *rel)
+            {
+                photos[0].meta = found.meta.clone();
+            }
             pairs.push(Stack { photos });
         }
         if !crate::query::ranks(q) {

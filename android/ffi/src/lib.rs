@@ -524,7 +524,8 @@ mod tests {
     }
 
     /// A search that one file of a pair matches lists the pair as the library does, so what is done to
-    /// it there reaches both files.
+    /// it there reaches both files, with the stars and the flag of the file found, whose own the
+    /// desktop shows.
     #[test]
     fn a_search_one_file_of_a_pair_matches_shows_the_pair() {
         let dir = tempfile::tempdir().unwrap();
@@ -543,20 +544,27 @@ mod tests {
         library.rate(vec![raw.clone()], 5).unwrap();
         library.flag(vec![raw.clone()], Flag::Pick).unwrap();
         let all = library.photos(String::new()).unwrap();
-        for query in [
-            "kind:raw",
-            "-kind:raw",
-            "rating:5 path:0106",
-            "-rating:5",
-            "flag:pick",
-            "-flag:pick",
-            "tag:\"one sidecar\"",
-            "-tag:\"one sidecar\"",
-            "0106.CR3",
+        let (raws, jpegs) = ((5, Flag::Pick), (0, Flag::None));
+        for (query, shown) in [
+            ("path:0106", jpegs),
+            ("kind:raw", raws),
+            ("-kind:raw", jpegs),
+            ("rating:5 path:0106", raws),
+            ("-rating:5", jpegs),
+            ("flag:pick", raws),
+            ("-flag:pick", jpegs),
+            ("tag:\"one sidecar\"", raws),
+            ("-tag:\"one sidecar\"", jpegs),
+            ("0106.CR3", raws),
         ] {
-            let found = library.photos(query.to_string()).unwrap();
+            let mut found = library.photos(query.to_string()).unwrap();
             let pair = found.iter().find(|row| row.partners.contains(&raw));
-            assert!(pair.is_some(), "{query}: {found:?}");
+            let pair = pair.unwrap_or_else(|| panic!("{query}: {found:?}"));
+            assert_eq!((pair.stars, pair.flag), shown, "{query}");
+            // The rest of a pair's row is as the library lists it, neither JPEG being rated.
+            for row in found.iter_mut().filter(|row| !row.partners.is_empty()) {
+                (row.stars, row.flag) = jpegs;
+            }
             let listed: Vec<_> = all.iter().filter(|row| found.contains(row)).collect();
             assert_eq!(found.iter().collect::<Vec<_>>(), listed, "{query}");
         }
