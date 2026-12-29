@@ -78,6 +78,8 @@ impl Window {
                 left,
                 vectors_only,
             } => self.analysed(measured, left, vectors_only),
+            // A photo shown meanwhile may have only some of its tags.
+            Event::AllVectors => self.info.suggested.ask(),
             Event::PutBack(n) => {
                 let photos = crate::window::photos(n);
                 self.toast(&format!("Undid a stopped rename of {photos}"))

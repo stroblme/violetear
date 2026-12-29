@@ -117,6 +117,7 @@ impl Event {
             | library::Event::Walking(_)
             | library::Event::Coming(_)
             | library::Event::Analysed { .. }
+            | library::Event::AllVectors
             | library::Event::PutBack(_)
             | library::Event::Unnamed(_) => None,
         }

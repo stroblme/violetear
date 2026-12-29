@@ -147,8 +147,9 @@ impl Worker<'_> {
     }
 
     /// Make the vectors of a few of the words tags are suggested by, on the pass's own threads.
-    /// Whether more may wait. No [`Event`] tells of them, and with none lacking the model is not
-    /// asked, so its text part stays unloaded.
+    /// Whether more may wait. No [`Event`] tells of a batch, but one once all are made
+    /// ([`Event::AllVectors`]), and with none lacking the model is not asked, so its text part stays
+    /// unloaded.
     ///
     /// A word the model fails on is skipped for good, while a model that fails on the whole batch
     /// ends the words until content search is set again.
@@ -669,15 +670,9 @@ mod tests {
                 "Reise/Abend"
             );
             assert_eq!(state(), before);
-            // The worker goes on to the words by itself.
-            let started = std::time::Instant::now();
-            while !library.index().lacking_words().unwrap().is_empty() {
-                assert!(
-                    started.elapsed() < Duration::from_secs(60),
-                    "words are left"
-                );
-                std::thread::sleep(Duration::from_millis(20));
-            }
+            // The worker goes on to the words by itself, and says so once none is left.
+            testing::wait(&events, |e| matches!(e, Event::AllVectors));
+            assert!(library.index().lacking_words().unwrap().is_empty());
         }
     }
 }

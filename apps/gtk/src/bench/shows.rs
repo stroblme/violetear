@@ -10,13 +10,13 @@ use crate::window::Window;
 use crate::work::off_thread;
 use adw::prelude::*;
 use gtk::glib;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use violetear_core::config::Theme;
 use violetear_core::index::{Index, content_path_in, path_in};
-use violetear_core::{Library, Query, content, paths, testing};
+use violetear_core::{Library, Meta, Query, content, paths, sidecar, testing};
 use violetear_dav::DavLibrary;
 use violetear_dav::test_server::Dav;
 
@@ -392,6 +392,8 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
     write("shot_4.dng", testing::dng(&plain([230, 28, 25]), 1, taken));
     let closer = "red.jpg,scarlet.jpg,shot_4.dng×4,shot_1.dng,shot_2.dng,shot_3.dng,rose.jpg";
     order("closer", closer).await;
+    listing("").await;
+    word_lands(window, &root).await;
 
     // A library elsewhere, in a window of its own, offers nothing and says why it finds nothing.
     let served = std::env::temp_dir().join("release/red.jpg");
@@ -488,6 +490,96 @@ async fn legs(window: &Rc<Window>, dav: &Dav, shots: Option<PathBuf>) {
     let why = "the command never opened Preferences";
     soon(&win, 5, "shows", why, || window.window.visible_dialog()).await;
     println!("bench shows preferences");
+}
+
+/// Take the word for a green photo from the store, as before the pass has come to it, show such a
+/// photo with the tag of three others alone, and print `bench shows word changes=1` once the pass
+/// has made the word and the photo's tags have it too, in one go.
+async fn word_lands(window: &Rc<Window>, root: &Path) {
+    let win = window.window.downgrade();
+    let Some((grid, library)) = window.grid().zip(window.library()) else {
+        return;
+    };
+    let put = |nth: u8| -> Result<(), String> {
+        let path = root.join(format!("Meadow/{nth}.jpg"));
+        let _ = std::fs::create_dir(root.join("Meadow"));
+        let meta = Meta {
+            tags: vec!["Meadow".to_string()],
+            ..Meta::default()
+        };
+        if nth < 4 {
+            sidecar::write(&path, &meta).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&path, plain([20, 200 + nth, 30])).map_err(|e| e.to_string())
+    };
+    let written = (1..=4).try_for_each(put);
+    written.unwrap_or_else(|e| fail("shows", &format!("cannot write a green photo: {e}")));
+    let why = "the pass never looked at the green photos";
+    let item = soon(&win, 20, "shows", why, || {
+        let item = grid.items().find(|i| i.rel() == "Meadow/4.jpg")?;
+        let left = library.local()?.unlooked().ok()?;
+        (left == 0).then_some(item)
+    })
+    .await;
+    let taken = || -> Result<content::Model, Box<dyn std::error::Error>> {
+        let model = content::Model::open(&std::env::temp_dir().join("release"))?;
+        let cache = paths::cache_dir();
+        let mut index = Index::open_at(&path_in(&cache, root)?)?;
+        index.attach_content(&content_path_in(&cache, model.id()), |_| Ok([0; 768]))?;
+        let tx = index.write_tx()?;
+        tx.execute(
+            "DELETE FROM content.words WHERE word = 'green woodpecker'",
+            [],
+        )?;
+        tx.commit()?;
+        Ok(model)
+    };
+    let model = taken().unwrap_or_else(|e| fail("shows", &format!("cannot take a word: {e}")));
+    window.show_sidebar();
+    window.panes.set_visible_child_name("info");
+    grid.select(&item);
+    let suggested = window.info.suggested.clone();
+    let why = "the green photo never got the tag of those like it";
+    soon(&win, 10, "shows", why, || {
+        (suggested.settled()? == ["Meadow"]).then_some(())
+    })
+    .await;
+    // Another model as far as the library knows, so its pass asks what the store lacks.
+    let on = |model| library.local().map(|l| l.set_content(model));
+    if !matches!(
+        (on(None), on(Some(model.into()))),
+        (Some(Ok(())), Some(Ok(())))
+    ) {
+        fail("shows", "content search never went off and on");
+    }
+    let seen = RefCell::new(vec![suggested.shown()]);
+    let note = || {
+        let shown = suggested.shown();
+        if seen.borrow().last() != Some(&shown) {
+            seen.borrow_mut().push(shown);
+        }
+    };
+    let why = "the green photo never got the word that landed while it was shown";
+    soon(&win, 10, "shows", why, || {
+        note();
+        (suggested.shown() == ["Meadow", "green woodpecker"]).then_some(())
+    })
+    .await;
+    let since = Instant::now();
+    soon(&win, 10, "shows", why, || {
+        note();
+        (since.elapsed() > Duration::from_millis(800)).then_some(())
+    })
+    .await;
+    let changes = seen.borrow().len() - 1;
+    println!("bench shows word changes={changes}");
+    if changes != 1 {
+        let seen = seen.borrow();
+        fail(
+            "shows",
+            &format!("the tags changed more than once: {seen:?}"),
+        );
+    }
 }
 
 /// Print how long after its last key a search by content shows the closest of `photos` photos, each

@@ -69,6 +69,9 @@ pub enum Event {
         #[serde(default)]
         vectors_only: bool,
     },
+    /// The analysis pass has no photo and no word left to make a vector of, said the first time
+    /// after content search goes on, so [`Library::suggested_tags`] now goes by all of them.
+    AllVectors,
     /// The worker ended by an error or a panic, and why: nothing indexes or watches the library
     /// until it is opened again.
     WorkerGone(String),
@@ -729,6 +732,8 @@ fn work(
     let _ = events.send(Event::Walked);
     // Whether photos may wait for the analysis pass: any news may have brought some.
     let mut unanalysed = true;
+    // Whether content search went on and the pass has yet to make every vector since.
+    let mut filling = false;
     // The news before a `Stop` in the inbox is not worked through.
     while !stop.load(Ordering::Relaxed) {
         let msg = match asked.try_recv() {
@@ -744,6 +749,9 @@ fn work(
                         tracing::warn!("making words for {}: {e}", root.display());
                         false
                     });
+                }
+                if !unanalysed && std::mem::take(&mut filling) {
+                    let _ = events.send(Event::AllVectors);
                 }
                 continue;
             }
@@ -778,7 +786,10 @@ fn work(
                 }
                 taken
             }
-            Msg::Content(content) => worker.set_content(content),
+            Msg::Content(content) => {
+                filling = content.is_some();
+                worker.set_content(content)
+            }
             Msg::Wrote(rel, stat) => {
                 worker.known.insert(rel, stat);
                 continue;
