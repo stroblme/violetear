@@ -1,10 +1,10 @@
-//! The Edit pane's sliders as one table: each one's step, name, range, unit and the adjustment
-//! it reads and writes, with how a value reads and the double-click that resets a slider.
+//! The Edit pane's sliders as one table: each one's name, unit and the adjustment it reads and
+//! writes, with how a value reads and the double-click that resets a slider.
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::Cell;
-use violetear_core::develop::Params;
+use violetear_core::develop::{self, Params};
 
 /// How a slider's value reads.
 #[derive(Clone, Copy)]
@@ -53,30 +53,38 @@ impl Unit {
     }
 }
 
-/// One slider of the table: the step it makes, its name, range and unit, and the adjustment it
-/// reads and writes.
+/// One slider of the table: the dotted key of the adjustment it reads and writes, which names its
+/// step too, its name and its unit.
 pub struct Slider {
-    pub step: &'static str,
+    pub key: &'static str,
     pub label: &'static str,
-    pub range: (f64, f64),
     pub unit: Unit,
     pub get: fn(&Params) -> f32,
     pub set: fn(&mut Params, f32),
 }
 
+impl Slider {
+    /// Its adjustment's range, in the unit it shows.
+    pub fn range(&self) -> (f64, f64) {
+        let (min, max) = develop::range(self.key);
+        match self.unit {
+            Unit::Pixels => (min * f64::from(RADIUS), max * f64::from(RADIUS)),
+            _ => (min, max),
+        }
+    }
+}
+
 pub const WHITE_BALANCE: &[Slider] = &[
     Slider {
-        step: "temperature",
+        key: "white_balance.temperature",
         label: "Temperature",
-        range: (-1.0, 1.0),
         unit: Unit::Signed,
         get: |p| p.white_balance.temperature,
         set: |p, v| p.white_balance.temperature = v,
     },
     Slider {
-        step: "tint",
+        key: "white_balance.tint",
         label: "Tint",
-        range: (-1.0, 1.0),
         unit: Unit::Signed,
         get: |p| p.white_balance.tint,
         set: |p, v| p.white_balance.tint = v,
@@ -85,65 +93,57 @@ pub const WHITE_BALANCE: &[Slider] = &[
 
 pub const LIGHT: &[Slider] = &[
     Slider {
-        step: "exposure",
+        key: "exposure",
         label: "Exposure",
-        range: (-5.0, 5.0),
         unit: Unit::Ev,
         get: |p| p.exposure,
         set: |p, v| p.exposure = v,
     },
     Slider {
-        step: "contrast",
+        key: "tone.contrast",
         label: "Contrast",
-        range: (-1.0, 1.0),
         unit: Unit::Signed,
         get: |p| p.tone.contrast,
         set: |p, v| p.tone.contrast = v,
     },
     Slider {
-        step: "highlights",
+        key: "tone.highlights",
         label: "Highlights",
-        range: (-1.0, 1.0),
         unit: Unit::Signed,
         get: |p| p.tone.highlights,
         set: |p, v| p.tone.highlights = v,
     },
     Slider {
-        step: "shadows",
+        key: "tone.shadows",
         label: "Shadows",
-        range: (-1.0, 1.0),
         unit: Unit::Signed,
         get: |p| p.tone.shadows,
         set: |p, v| p.tone.shadows = v,
     },
     Slider {
-        step: "whites",
+        key: "tone.whites",
         label: "Whites",
-        range: (-1.0, 1.0),
         unit: Unit::Signed,
         get: |p| p.tone.whites,
         set: |p, v| p.tone.whites = v,
     },
     Slider {
-        step: "blacks",
+        key: "tone.blacks",
         label: "Blacks",
-        range: (-1.0, 1.0),
         unit: Unit::Signed,
         get: |p| p.tone.blacks,
         set: |p, v| p.tone.blacks = v,
     },
     Slider {
-        step: "clarity",
+        key: "detail.clarity",
         label: "Clarity",
-        range: (-1.0, 1.0),
         unit: Unit::Signed,
         get: |p| p.detail.clarity,
         set: |p, v| p.detail.clarity = v,
     },
     Slider {
-        step: "rolloff",
+        key: "rolloff",
         label: "Highlight Roll-Off",
-        range: (0.0, 1.0),
         unit: Unit::Amount,
         get: |p| p.rolloff,
         set: |p, v| p.rolloff = v,
@@ -152,17 +152,15 @@ pub const LIGHT: &[Slider] = &[
 
 pub const COLOR: &[Slider] = &[
     Slider {
-        step: "vibrance",
+        key: "color.vibrance",
         label: "Vibrance",
-        range: (-1.0, 1.0),
         unit: Unit::Signed,
         get: |p| p.color.vibrance,
         set: |p, v| p.color.vibrance = v,
     },
     Slider {
-        step: "saturation",
+        key: "color.saturation",
         label: "Saturation",
-        range: (-1.0, 1.0),
         unit: Unit::Signed,
         get: |p| p.color.saturation,
         set: |p, v| p.color.saturation = v,
@@ -175,41 +173,36 @@ const RADIUS: f32 = 4000.0;
 
 pub const DETAIL: &[Slider] = &[
     Slider {
-        step: "sharpen-amount",
+        key: "detail.sharpen_amount",
         label: "Sharpening",
-        range: (0.0, 1.0),
         unit: Unit::Amount,
         get: |p| p.detail.sharpen_amount,
         set: |p, v| p.detail.sharpen_amount = v,
     },
     Slider {
-        step: "sharpen-radius",
+        key: "detail.sharpen_radius",
         label: "Radius",
-        range: (0.4, 3.0),
         unit: Unit::Pixels,
         get: |p| p.detail.sharpen_radius * RADIUS,
         set: |p, v| p.detail.sharpen_radius = v / RADIUS,
     },
     Slider {
-        step: "sharpen-threshold",
+        key: "detail.sharpen_threshold",
         label: "Threshold",
-        range: (0.0, 1.0),
         unit: Unit::Amount,
         get: |p| p.detail.sharpen_threshold,
         set: |p, v| p.detail.sharpen_threshold = v,
     },
     Slider {
-        step: "luma-nr",
+        key: "detail.luma_nr",
         label: "Noise Reduction",
-        range: (0.0, 1.0),
         unit: Unit::Amount,
         get: |p| p.detail.luma_nr,
         set: |p, v| p.detail.luma_nr = v,
     },
     Slider {
-        step: "chroma-nr",
+        key: "detail.chroma_nr",
         label: "Color Noise Reduction",
-        range: (0.0, 1.0),
         unit: Unit::Amount,
         get: |p| p.detail.chroma_nr,
         set: |p, v| p.detail.chroma_nr = v,
@@ -217,9 +210,8 @@ pub const DETAIL: &[Slider] = &[
 ];
 
 pub const LENS: &[Slider] = &[Slider {
-    step: "manual-vignetting",
+    key: "lens.manual_vignetting",
     label: "Vignetting Amount",
-    range: (-1.0, 1.0),
     unit: Unit::Ev,
     get: |p| p.lens.manual_vignetting,
     set: |p, v| p.lens.manual_vignetting = v,
@@ -227,25 +219,22 @@ pub const LENS: &[Slider] = &[Slider {
 
 pub const GEOMETRY: &[Slider] = &[
     Slider {
-        step: "straighten",
+        key: "geometry.straighten",
         label: "Straighten",
-        range: (-45.0, 45.0),
         unit: Unit::Degrees,
         get: |p| p.geometry.straighten,
         set: |p, v| p.geometry.straighten = v,
     },
     Slider {
-        step: "vertical",
+        key: "geometry.perspective.vertical",
         label: "Vertical",
-        range: (-1.0, 1.0),
         unit: Unit::Signed,
         get: |p| p.geometry.perspective.vertical,
         set: |p, v| p.geometry.perspective.vertical = v,
     },
     Slider {
-        step: "horizontal",
+        key: "geometry.perspective.horizontal",
         label: "Horizontal",
-        range: (-1.0, 1.0),
         unit: Unit::Signed,
         get: |p| p.geometry.perspective.horizontal,
         set: |p, v| p.geometry.perspective.horizontal = v,
@@ -253,9 +242,8 @@ pub const GEOMETRY: &[Slider] = &[
 ];
 
 pub const RETOUCH: &[Slider] = &[Slider {
-    step: "feather",
+    key: "retouch.feather",
     label: "Feather",
-    range: (0.0, 0.1),
     unit: Unit::Percent,
     get: |p| p.retouch.feather,
     set: |p, v| p.retouch.feather = v,

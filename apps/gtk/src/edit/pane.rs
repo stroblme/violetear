@@ -327,9 +327,9 @@ impl Pane {
         for s in table {
             let row = self.slider(
                 s.label,
-                s.range,
+                s.range(),
                 s.unit,
-                s.step,
+                s.key,
                 Rc::new(s.get),
                 Rc::new(s.set),
             );

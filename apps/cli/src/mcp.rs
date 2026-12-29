@@ -21,7 +21,7 @@ use rmcp::service::RequestContext;
 use rmcp::{RoleServer, ServerHandler, ServiceExt, schemars, tool, tool_handler, tool_router};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use violetear_core::develop::{Params, looks};
+use violetear_core::develop::{Params, looks, range};
 use violetear_core::export::{self, ExportOptions, NameFields};
 use violetear_core::{Error, Kind, Library, Photo, Query, print, sidecar, thumb};
 
@@ -663,7 +663,7 @@ fn keys_of(key: &str, default: &Value, lines: &mut Vec<String>) {
             let (min, max) = match key {
                 // Four turns are none, though `--set` takes any number of them.
                 "geometry.rotate" => (0.0, 3.0),
-                key => edit::range(key),
+                key => range(key),
             };
             let number = number.as_f64().unwrap_or_default();
             lines.push(format!("{key}: {number}, from {min} to {max}"));

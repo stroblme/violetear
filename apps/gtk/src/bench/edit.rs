@@ -108,7 +108,7 @@ const RENAMED: &str = "-renamed";
 /// The sliders moved, each by a move's number: exposure and luminance noise reduction, the
 /// slowest stage, through their sliders, and the master curve's middle point as its editor sets
 /// it.
-const SLIDERS: [&str; 3] = ["exposure", "curve", "luma-nr"];
+const SLIDERS: [&str; 3] = ["exposure", "curve", "detail.luma_nr"];
 
 fn slide(window: &Window, which: usize, n: usize) {
     let v = 0.02 * (n + 1) as f64;
@@ -184,7 +184,7 @@ pub fn latency(window: &Rc<Window>, shot_at: PathBuf) {
                 let frames = loupe.frames();
                 let at = Instant::now();
                 for n in 0..MOVES {
-                    window.edit.slide("contrast", 0.01 * n as f64);
+                    window.edit.slide("tone.contrast", 0.01 * n as f64);
                 }
                 let (asked, _, _, _) = loupe.renders();
                 *phase = Phase::Burst { at, asked, frames };
@@ -321,7 +321,7 @@ fn rename(window: &Rc<Window>, loupe: &Loupe) -> Phase {
     let template = format!("{{name}}{RENAMED}");
     let plan = violetear_core::rename::plan(&root, &[rel], &template)
         .unwrap_or_else(|e| fail("edit", &e.to_string()));
-    window.edit.slide("luma-nr", 0.9);
+    window.edit.slide("detail.luma_nr", 0.9);
     crate::rename::undo(window, plan);
     Phase::Renamed
 }

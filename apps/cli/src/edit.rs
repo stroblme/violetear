@@ -15,7 +15,7 @@ use serde::Serialize;
 use toml::Value;
 use violetear_core::Kind;
 use violetear_core::config::{Config, ConfigFile, missing};
-use violetear_core::develop::{Params, looks};
+use violetear_core::develop::{Params, looks, range};
 use violetear_core::export::{self, ExportOptions, Format, NameFields};
 
 #[derive(clap::Args)]
@@ -355,34 +355,6 @@ fn in_range(key: &str, value: &Value) -> Result<()> {
         bail!("cannot set {key} to {number}: it runs from {min} to {max}");
     }
     Ok(())
-}
-
-/// The range of the number at the dotted `key`, its slider's in the Edit pane
-/// (`apps/gtk/src/edit/sliders.rs`), and 0 to 1 for a crop, a curve's point or a spot.
-// ponytail: a copy of the sliders' ranges, since the CLI links no GTK. A table in the core that
-// both read, once the two drift.
-pub fn range(key: &str) -> (f64, f64) {
-    match key {
-        "exposure" => (-5.0, 5.0),
-        "geometry.straighten" => (-45.0, 45.0),
-        // Any number of quarter turns.
-        "geometry.rotate" => (0.0, 255.0),
-        // From 0.4 to 3 pixels of a 24 MP photo's short edge, 4000 of them.
-        "detail.sharpen_radius" => (0.4 / 4000.0, 3.0 / 4000.0),
-        "retouch.feather" => (0.0, 0.1),
-        "rolloff"
-        | "detail.luma_nr"
-        | "detail.chroma_nr"
-        | "detail.sharpen_amount"
-        | "detail.sharpen_threshold" => (0.0, 1.0),
-        _ if ["geometry.crop", "curves.", "retouch."]
-            .iter()
-            .any(|p| key.starts_with(p)) =>
-        {
-            (0.0, 1.0)
-        }
-        _ => (-1.0, 1.0),
-    }
 }
 
 /// The value at the dotted `key` in `tree`, an array's items named by their index. With `make`

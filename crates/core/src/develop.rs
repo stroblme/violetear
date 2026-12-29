@@ -75,6 +75,32 @@ pub struct Params {
     pub geometry: Geometry,
 }
 
+/// The range of the number at the dotted `key`, as `tone.contrast`, which its slider in the Edit
+/// pane and `violetear-cli edit --set` keep to, and 0 to 1 for a crop, a curve's point or a spot.
+pub fn range(key: &str) -> (f64, f64) {
+    match key {
+        "exposure" => (-5.0, 5.0),
+        "geometry.straighten" => (-45.0, 45.0),
+        // Any number of quarter turns.
+        "geometry.rotate" => (0.0, 255.0),
+        // From 0.4 to 3 pixels of a 24 MP photo's short edge, 4000 of them.
+        "detail.sharpen_radius" => (0.4 / 4000.0, 3.0 / 4000.0),
+        "retouch.feather" => (0.0, 0.1),
+        "rolloff"
+        | "detail.luma_nr"
+        | "detail.chroma_nr"
+        | "detail.sharpen_amount"
+        | "detail.sharpen_threshold" => (0.0, 1.0),
+        _ if ["geometry.crop", "curves.", "retouch."]
+            .iter()
+            .any(|p| key.starts_with(p)) =>
+        {
+            (0.0, 1.0)
+        }
+        _ => (-1.0, 1.0),
+    }
+}
+
 /// The contrast a RAW's adjustments start at, its baseline (user decision 2026-12-19).
 const RAW_CONTRAST: f32 = 0.25;
 

@@ -76,8 +76,8 @@ pub fn sidebar(window: &Rc<Window>, shots: PathBuf) {
                     return false;
                 }
                 looks(window)[0].emit_clicked();
-                window.edit.slide("temperature", 0.2);
-                window.edit.slide("vibrance", 0.1);
+                window.edit.slide("white_balance.temperature", 0.2);
+                window.edit.slide("color.vibrance", 0.1);
                 for fold in descendants(window.edit.root.upcast_ref()) {
                     if let Some(fold) = fold.downcast_ref::<gtk::Expander>() {
                         fold.set_expanded(true);

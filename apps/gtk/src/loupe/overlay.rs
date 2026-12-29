@@ -499,7 +499,7 @@ impl Loupe {
             let (dx, dy) = (b.0 - a.0, b.1 - a.1);
             if dx.hypot(dy) > MIN_CROP {
                 let tilt = levelling(dx, dy);
-                self.edit("straighten", |p| {
+                self.edit("geometry.straighten", |p| {
                     p.geometry.straighten = (p.geometry.straighten - tilt).clamp(-45.0, 45.0);
                 });
             }
