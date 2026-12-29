@@ -721,8 +721,9 @@
 //!   prints `bench camera point at=160,144 focused <ms>` once the camera's AF frame stands there in
 //!   green with the button that cancels it, three more `bench camera point newest=480,120
 //!   touches=3` once the last focused, and the button `bench camera point cancelled` once the
-//!   camera's own AF frame is back. Then it picks ISO 400 in the strip, printing `bench camera set
-//!   ISO=400 pending=true applied <ms>` once the fake camera reports it, then ISO 800 and ISO 400
+//!   camera's own AF frame is back. A click while the camera focuses by hand and one while it takes
+//!   no point each print `bench camera point said "<toast>"`. Then it picks ISO 400 in the strip,
+//!   printing `bench camera set ISO=400 pending=true applied <ms>` once the fake camera reports it, then ISO 800 and ISO 400
 //!   again while the camera holds it, printing `bench camera repicked ISO=400 held=true kept=800`
 //!   once that pick's own timer gave up on it, then ISO 800 taken back for ISO 400 before the camera
 //!   reports it, printing `bench camera taken-back Some(("400", false))` twenty live-view frames

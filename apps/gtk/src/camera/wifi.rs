@@ -359,6 +359,14 @@ impl Dialog {
         let ready = ready && !self.password.text().is_empty() && !self.busy.get();
         let ready = ready && self.refused.borrow().is_none();
         self.connect.set_sensitive(ready);
+        // Without the keyboard, as an entry row that loses it by turning insensitive goes on blinking
+        // its cursor, which GTK warns of.
+        if self.busy.get()
+            && self.form.focus_child().is_some()
+            && let Some(root) = self.form.root()
+        {
+            root.set_focus(None::<&gtk::Widget>);
+        }
         self.form.set_sensitive(!self.busy.get());
         self.remembered.set_sensitive(!self.busy.get());
     }

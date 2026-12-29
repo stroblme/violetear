@@ -170,9 +170,6 @@ pub struct Camera {
     /// The FTP receiver, which takes shots with or without a camera on USB.
     ftp: ftp::Ftp,
     landed: Cell<usize>,
-    /// How many times the tab said that the camera found no focus, for the drill.
-    #[cfg(feature = "bench")]
-    pub(crate) no_focus: Cell<u32>,
     /// Every shot landed, by its files' paths, for the drill.
     #[cfg(feature = "bench")]
     pub(crate) paths: RefCell<Vec<Vec<PathBuf>>>,
@@ -429,8 +426,6 @@ impl Camera {
             done: RefCell::default(),
             ftp,
             landed: Cell::new(0),
-            #[cfg(feature = "bench")]
-            no_focus: Cell::new(0),
             #[cfg(feature = "bench")]
             paths: RefCell::default(),
             #[cfg(feature = "bench")]
@@ -760,11 +755,7 @@ impl Camera {
                 }
                 window.toast(&why);
             }
-            News::NoFocus => {
-                window.toast("No focus");
-                #[cfg(feature = "bench")]
-                self.no_focus.set(self.no_focus.get() + 1);
-            }
+            News::NoFocus => window.toast("No focus"),
             News::Connected(name) => {
                 self.said.set_label(&self.connected(&name));
                 self.ready.replace(Some(name.clone()));

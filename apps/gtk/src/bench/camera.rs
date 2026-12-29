@@ -17,7 +17,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
-use violetear_camera::{EXPOSURE_BIAS, F_NUMBER, Fake, ISO, SHUTTER_SPEED, ssh};
+use violetear_camera::{EXPOSURE_BIAS, F_NUMBER, FOCUS_MODE, Fake, ISO, SHUTTER_SPEED, ssh};
 use violetear_core::config::WifiCamera;
 
 /// The generated photo the fake camera shoots, taken on 2025-08-03 by its EXIF.
@@ -69,6 +69,16 @@ async fn connect(window: &Rc<Window>, fake: &Fake) -> Rc<Camera> {
     soon(&win, 10, "camera", never, || camera.ready().then_some(())).await;
     println!("bench camera connected {:.0}", ms(asked));
     camera
+}
+
+/// What the toast over `root`, a window or a dialog, says that has `text` in it.
+fn toast(root: &impl IsA<gtk::Widget>, text: &str) -> Option<String> {
+    let mut toasts = descendants(root.upcast_ref());
+    toasts.retain(|w| w.css_name() == "toast");
+    (toasts.iter().flat_map(descendants))
+        .filter_map(|w| w.downcast::<gtk::Label>().ok())
+        .map(|label| label.label().to_string())
+        .find(|said| said.contains(text))
 }
 
 /// Fail `drill` where the tab as it stands takes more than a window of 360 px has inside the frame
@@ -179,10 +189,8 @@ async fn drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<PathB
     let asked = Instant::now();
     shoot();
     let never = "the tab never said that the camera found no focus";
-    soon(&win, 10, "camera", never, || {
-        (camera.no_focus.get() > 0).then_some(())
-    })
-    .await;
+    let said = || toast(&window.window, "No focus");
+    soon(&win, 10, "camera", never, said).await;
     println!("bench camera no-focus said {:.0}", ms(asked));
     fake.focus(2);
     shoot();
@@ -505,10 +513,7 @@ async fn waiting_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Opti
     window.open(&root);
     let never = "no toast said that the photos left behind cannot be saved";
     let said = soon(&win, 10, WAITING, never, || {
-        (descendants(window.toasts.widget().upcast_ref()).iter())
-            .filter_map(|w| w.downcast_ref::<gtk::Label>())
-            .map(|label| label.label().to_string())
-            .find(|text| text.contains("DSC00030.JPG"))
+        toast(&window.window, "DSC00030.JPG")
     })
     .await;
     println!("bench camera-waiting left said {said:?}");
@@ -779,10 +784,7 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     let never = "no toast said that the camera's key stays";
     let said = soon(&win, 10, "camera-wifi", never, || {
         let open = window.window.visible_dialog()?;
-        (descendants(open.upcast_ref()).iter())
-            .filter_map(|w| w.downcast_ref::<gtk::Label>())
-            .map(|label| label.label().to_string())
-            .find(|text| text.starts_with("Cannot forget the camera’s key: "))
+        toast(&open, "Cannot forget the camera’s key: ")
     })
     .await;
     println!(
@@ -1200,6 +1202,25 @@ async fn point(window: &Rc<Window>, camera: &Rc<Camera>, fake: &Fake, picture: O
     })
     .await;
     println!("bench camera point cancelled");
+
+    // A camera set to manual focus and one that takes no point are sent none, and the tab says why.
+    // Each click is at a place of its own, as the second of a double click asks for nothing.
+    let refused = async |x: f64, why: &str| {
+        click(camera.place(x, 0.3)).await;
+        let never = format!("no toast said {why:?}");
+        let said = || toast(&window.window, &format!("Cannot focus there: {why}"));
+        let said = soon(&win, 10, "camera", &never, said).await;
+        println!("bench camera point said {said:?}");
+    };
+    fake.change(FOCUS_MODE, 1);
+    refused(0.25, "the camera is set to manual focus").await;
+    fake.change(FOCUS_MODE, 0x8005);
+    fake.touchable(false);
+    refused(0.6, "the camera takes no focus point right now").await;
+    fake.touchable(true);
+    if fake.touches().len() != touches {
+        failed("a click the camera has no use for reached it");
+    }
 }
 
 /// Pick ISO 400, which shows as asked until the fake camera reports it a few reads later, then ISO
