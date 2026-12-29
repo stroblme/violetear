@@ -278,6 +278,16 @@ impl Map {
                 });
             }
         }
+        // A wheel or a touchpad goes out no further than the floor, which libshumate would zoom past
+        // about the pointer, so the map would have moved once the floor was held again.
+        let out = gtk::EventControllerScroll::new(gtk::EventControllerScrollFlags::VERTICAL);
+        out.set_propagation_phase(gtk::PropagationPhase::Capture);
+        let map = Rc::downgrade(self);
+        out.connect_scroll(move |_, _, dy| match map.upgrade() {
+            Some(map) if dy > 0.0 && map.zoom() <= map.floor() => glib::Propagation::Stop,
+            _ => glib::Propagation::Proceed,
+        });
+        self.map.add_controller(out);
         // Escape folds a fan or goes back to the grid, `+` and `-` zoom and the culling keys act
         // on the grid's selection, which a marker's click makes. The arrows are the map's own,
         // or a fan's.
@@ -321,6 +331,10 @@ impl Map {
         };
         let min = f64::from(viewport.min_zoom_level()).max(self.floor());
         let to = cluster::stepped(from, out).clamp(min, f64::from(viewport.max_zoom_level()));
+        // As libshumate tells of a move at each frame of an animation that goes nowhere.
+        if to == from {
+            return;
+        }
         inner.go_to_full_with_duration(viewport.latitude(), viewport.longitude(), to, STEP_MS);
         self.aim.set(Some((to, Instant::now())));
     }
@@ -714,6 +728,12 @@ impl Map {
     #[cfg(feature = "bench")]
     pub fn go(&self, lat: f64, lon: f64, zoom: f64) {
         self.go_to(lat, lon, zoom);
+    }
+
+    /// Where the middle of the map is, for the map drill.
+    #[cfg(feature = "bench")]
+    pub fn centre(&self) -> Option<(f64, f64)> {
+        self.map.viewport().map(|v| (v.latitude(), v.longitude()))
     }
 
     /// The zoom level shown.

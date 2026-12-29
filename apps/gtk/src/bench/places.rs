@@ -60,7 +60,7 @@ pub(super) fn shown_in(window: &Window, folder: &str) -> Option<Vec<Item>> {
 /// antimeridian ([`SEAM`]) and shows the Family folder, whose fit frames them the short way with
 /// every one shown, and the cluster on the antimeridian shows from either side of it. Last it
 /// zooms the whole library's map out by keys and the wheel, which stop where the world fits the
-/// view's height, and fans out its largest cluster by a click and by Space, whose markers the
+/// view's height and leave the map there, and fans out its largest cluster by a click and by Space, whose markers the
 /// arrows walk and which a zoom or Escape folds.
 pub fn map(window: &Rc<Window>) {
     let mut step = 0;
@@ -261,7 +261,7 @@ pub fn map(window: &Rc<Window>) {
                 }
                 map.go(0.0, 0.0, 0.0);
                 press(
-                    "move 700 400; focus; key minus; key minus; scroll -6; sleep 0.6".into(),
+                    "move 500 250; focus; key minus; key minus; scroll -6; sleep 0.6".into(),
                     &pressed,
                 );
                 step = 7;
@@ -271,9 +271,18 @@ pub fn map(window: &Rc<Window>) {
                     return false;
                 };
                 let (zoom, floor) = (map.zoom(), map.floor());
-                println!("bench map floor zoom={zoom:.2} floor={floor:.2}");
+                let (lat, lon) = map.centre().unwrap_or_default();
+                println!(
+                    "bench map floor zoom={zoom:.2} floor={floor:.2} centre={lat:.1},{lon:.1}"
+                );
                 if zoom < floor - 0.01 || floor <= 0.0 {
                     eprintln!("bench map: the map zoomed out past the world's height");
+                    std::process::exit(1);
+                }
+                if lat.abs().max(lon.abs()) > 0.05 {
+                    eprintln!(
+                        "bench map: the map moved as the wheel went on at the world's height"
+                    );
                     std::process::exit(1);
                 }
                 let Some(((x, y), _)) = map.cluster_on(window.window.upcast_ref(), 1) else {

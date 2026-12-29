@@ -367,11 +367,13 @@
 //!   markers none of which overlap, a marker over Zürich steps off the city's name, the fit across
 //!   the antimeridian goes past zoom 5 with every photo drawn and the cluster on it shows both its
 //!   photos from either side. Then it shows the whole library at zoom 0, presses `-` twice and
-//!   scrolls the wheel out over the map, printing `bench map floor zoom=<z> floor=<f>`, clicks the
-//!   largest cluster, printing `bench map fan clicked markers=<n> photos=<p>`, presses Escape,
+//!   scrolls the wheel out over the map, printing `bench map floor zoom=<z> floor=<f>
+//!   centre=0.0,0.0`, clicks the largest cluster, printing `bench map fan clicked markers=<n>
+//!   photos=<p>`, presses Escape,
 //!   Space on the cluster and Right, printing `bench map fan keys first=0 right=1`, and `+`,
 //!   printing `bench map fan zoomed folded=true`. It exits 1 unless the zoom stays at the world's
-//!   height, the fan shows each photo up to 16 markers, the last a "+N" one, Escape and the zoom
+//!   height and the map where it was, the fan shows each photo up to 16 markers, the last a "+N"
+//!   one, Escape and the zoom
 //!   fold it and Space and the arrows give its markers the keyboard.
 //! - `VIOLETEAR_BENCH_GEOTAG=1` with a folder inside `/tmp`: writes a GPX beside it that covers the
 //!   first half of the Family folder's photos, opens the Geotag dialog on that folder with it, and
