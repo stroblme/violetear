@@ -9,6 +9,7 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 /// The generated library's folder of RAW+JPEG pairs, the JPEG the drill writes a DNG of beside
@@ -360,7 +361,40 @@ pub fn frame(window: &Rc<Window>, shots: PathBuf) {
         .await;
         println!("bench frame zoomed clip={}x{}", zoomed.0, zoomed.1);
         picture(&window, &shots, "frame-zoomed.png").await;
+
+        // Cells the clip is smaller than, as on a display of twice the scale, let go of it and show
+        // it again.
+        let Some((grid, clip)) = window.grid().zip(item(CLIP)) else {
+            fail("frame", "the clip left the grid");
+        };
+        let looked = || crate::grid::frames::LOOKED.load(Ordering::Relaxed);
+        let before = looked();
+        grid.set_size(600);
+        let why = "the clip was never shown at its own size";
+        soon(&win, 20, "frame", why, || {
+            (looked() > before && clip.thumbnail()?.width() == 640).then_some(())
+        })
+        .await;
+        let (asked, at) = (looked(), grid.items().position(|i| i == clip));
+        for _ in 0..3 {
+            let at = at.unwrap_or_default() as u32;
+            grid.store.remove(at);
+            let why = "the clip's cell never let go of it";
+            soon(&win, 5, "frame", why, || (!clip.is_shown()).then_some(())).await;
+            grid.store.insert(at, &clip);
+            let why = "no cell showed the clip again";
+            soon(&win, 5, "frame", why, || clip.is_shown().then_some(())).await;
+            glib::timeout_future(Duration::from_millis(200)).await;
+        }
+        println!("bench frame shown=3 looked={}", looked() - asked);
+        if looked() > asked {
+            fail(
+                "frame",
+                "a clip smaller than its cell was looked for again as it was shown again",
+            );
+        }
         window.size_grid(size);
+        grid.set_size(size as i32);
 
         // Both of its sizes, so survey has none to show.
         let clip = root.join(FAMILY).join(CLIP);

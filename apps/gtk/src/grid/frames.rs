@@ -37,6 +37,10 @@ struct Ask {
     made: oneshot::Sender<gdk::Texture>,
 }
 
+/// How many videos were looked for in the cache, for `VIOLETEAR_BENCH_FRAME`.
+#[cfg(feature = "bench")]
+pub static LOOKED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
 thread_local! {
     /// Where the videos asked for wait their turn.
     static ASKS: UnboundedSender<Ask> = {
@@ -81,6 +85,8 @@ pub fn make(
 /// The thumbnail the cache holds of the video at `path`, as another view may have had it made
 /// since, or one made of its frame.
 async fn thumbnail(window: &Window, path: PathBuf, edge: u32) -> Option<gdk::Texture> {
+    #[cfg(feature = "bench")]
+    LOOKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let (root, asked) = (paths::thumbnails_dir(), path.clone());
     let read = |png: PathBuf| gdk::Texture::from_filename(png).ok();
     let held = off_thread("frame", move || {

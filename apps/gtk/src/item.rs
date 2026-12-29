@@ -67,6 +67,8 @@ mod imp {
         /// edge in pixels it was asked for at.
         pub asked: Cell<bool>,
         pub edge: Cell<u32>,
+        /// The largest size of the cache its video's frame was asked for at since the file changed.
+        pub framed: Cell<u32>,
         /// How many cells show it.
         pub bound: Cell<u32>,
         /// Sidecar writes on their way, during which a query's answer leaves it alone.
@@ -142,6 +144,7 @@ impl Item {
             (old.size, old.mtime_ns) != (new.size, new.mtime_ns)
         });
         if changed {
+            self.set_framed(0);
             self.forget_thumbnail();
         }
         changed
@@ -183,6 +186,15 @@ impl Item {
             imp.edge.set(edge);
         }
         held
+    }
+
+    /// The size of the cache its video's frame was last asked for at, 0 before that.
+    pub fn framed(&self) -> u32 {
+        self.imp().framed.get()
+    }
+
+    pub fn set_framed(&self, size: u32) {
+        self.imp().framed.set(size);
     }
 
     pub fn is_asked(&self) -> bool {

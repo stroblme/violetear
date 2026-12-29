@@ -88,23 +88,26 @@ impl Thumbs {
     }
 
     /// Have the thumbnail of `item`'s video made of its frame where the cache was found to hold
-    /// none, or only a smaller one than the cells want, while a cell shows it.
-    ///
-    /// ponytail: a video smaller than its cell is looked for in the cache again each time a cell
-    /// comes to show it, as its thumbnail never grows to the size asked for.
+    /// none, or only a smaller one than the cells want, while a cell shows it. One made at that size
+    /// already is as large as the video.
     fn frame(&self, item: &Item) {
         let edge = self.edge.get();
+        let size = violetear_core::thumb::size_for(edge);
         let lacks = move |item: &Item| {
-            let size = violetear_core::thumb::size_for(edge) as i32;
-            let smaller = |held: gdk::Texture| held.width().max(held.height()) < size;
-            item.missing() || item.thumbnail().is_some_and(smaller)
+            let smaller = |held: gdk::Texture| held.width().max(held.height()) < size as i32;
+            item.missing() || item.framed() < size && item.thumbnail().is_some_and(smaller)
         };
         let video = item.photo().kind == Kind::Video;
         let Some(window) = (self.window.upgrade()).filter(|_| video && lacks(item)) else {
             return;
         };
         let asked = item.clone();
-        let wanted = move || (asked.is_shown() && lacks(&asked)).then(|| asked.rel());
+        let wanted = move || {
+            (asked.is_shown() && lacks(&asked)).then(|| {
+                asked.set_framed(size);
+                asked.rel()
+            })
+        };
         let made = frames::make(&window, edge, wanted);
         let item = item.clone();
         glib::spawn_future_local(async move {
