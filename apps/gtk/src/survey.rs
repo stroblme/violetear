@@ -342,8 +342,8 @@ impl Survey {
 
     /// Show the tile's photo once it is decoded, or the broken-image sign where it cannot be, its
     /// caption, and its dimming as a reject. The photo's frame takes the photo's size once it is
-    /// decoded, centred, as a photo is never drawn larger than its decode, and the room the photo
-    /// will take until then, by the shape its file gives.
+    /// decoded, centred, as a photo is never drawn larger than it is laid out ([`decodes::laid`]), and
+    /// the room the photo will take until then, by the shape its file gives.
     fn redraw(&self, tile: &Tile) {
         let photo = tile.item.photo();
         tile.badges.show(&photo);
@@ -352,28 +352,28 @@ impl Survey {
             "violetear-rejected",
             photo.meta.flag == Flag::Reject,
         );
-        let (texture, why) = match self.decodes.get(&photo.rel) {
-            Some(Shown::Photo { texture, .. }) => (Some(texture), None),
+        let (picture, why) = match self.decodes.get(&photo.rel) {
+            Some(Shown::Photo { texture, .. }) => (Some(decodes::laid(&tile.item, &texture)), None),
             Some(Shown::Failed(why)) => (None, Some(why)),
             None => (None, None),
         };
-        if texture.is_some() || why.is_some() {
+        if picture.is_some() || why.is_some() {
             tile.spinner.set_visible(false);
         }
-        let ratio = match &texture {
-            Some(texture) => f64::from(texture.width()) / f64::from(texture.height()),
+        let ratio = match &picture {
+            Some(picture) => picture.intrinsic_aspect_ratio(),
             None => {
                 decodes::upright(&photo.exif).map_or(ASPECT, |(w, h)| f64::from(w) / f64::from(h))
             }
         };
         tile.fitted.set_ratio(ratio as f32);
-        let align = match texture {
+        let align = match picture {
             Some(_) => gtk::Align::Center,
             None => gtk::Align::Fill,
         };
         tile.fitted.set_halign(align);
         tile.fitted.set_valign(align);
-        tile.picture.set_paintable(texture.as_ref());
+        tile.picture.set_paintable(picture.as_ref());
         tile.broken.set_visible(why.is_some());
         tile.broken.set_tooltip_text(why.as_deref());
     }

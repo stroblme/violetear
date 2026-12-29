@@ -19,11 +19,10 @@ use crate::standin::{self, StandIn};
 use crate::tile::set_class;
 use crate::zoom::{self, stepped_zoom};
 use adw::prelude::*;
-use gtk::{gdk, glib, graphene};
+use gtk::{gdk, glib};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::Ordering;
-use violetear_core::Kind;
 
 /// A zoom, `None` for fitted, and the point of the photo in the middle of the view ([`Centre`]).
 pub type View = (Option<f64>, Centre);
@@ -531,25 +530,13 @@ impl Viewer {
         self.fit_of((f64::from(size.0), f64::from(size.1)), full)
     }
 
-    /// `texture` as the view lays it out: a RAW's picture smaller than its photo at the photo's
-    /// size, where its stand-in was, and any other at its own, as is what the owner shows in its
-    /// place, which may be cropped.
+    /// `texture` as the view lays it out ([`decodes::laid`]), and what the owner shows in its place at
+    /// its own size, as it may be cropped.
     fn laid(&self, texture: &gdk::Texture) -> gdk::Paintable {
-        let raw = (self.item()).filter(|item| item.photo().kind == Kind::Raw);
-        let raw = raw.filter(|_| self.show_as.borrow().is_none());
-        let full = raw.and_then(|item| decodes::upright(&item.photo().exif));
-        let (w, h) = (texture.width() as f32, texture.height() as f32);
-        let grown = full.map_or(1.0, |full| (full.0 as f32 / w).min(full.1 as f32 / h));
-        if grown <= 1.0 {
-            return texture.clone().upcast();
+        match self.item().filter(|_| self.show_as.borrow().is_none()) {
+            Some(item) => decodes::laid(&item, texture),
+            None => texture.clone().upcast(),
         }
-        let size = graphene::Size::new(w * grown, h * grown);
-        let snapshot = gtk::Snapshot::new();
-        snapshot.append_texture(
-            texture,
-            &graphene::Rect::new(0.0, 0.0, w * grown, h * grown),
-        );
-        (snapshot.to_paintable(Some(&size))).unwrap_or_else(|| texture.clone().upcast())
     }
 
     /// The zoom that fits a photo of `full` pixels in its file, whose preview is `(tw, th)`, as

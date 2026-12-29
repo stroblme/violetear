@@ -26,7 +26,7 @@ use crate::source::Source;
 use crate::window::Window;
 use crate::work::off_thread;
 use gtk::prelude::*;
-use gtk::{gdk, glib};
+use gtk::{gdk, glib, graphene};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::path::Path;
@@ -644,6 +644,24 @@ pub fn srgb_texture(w: u32, h: u32, bytes: Vec<u8>) -> gdk::Texture {
     let bytes = glib::Bytes::from_owned(bytes);
     let format = gdk::MemoryFormat::R8g8b8a8;
     gdk::MemoryTexture::new(w as i32, h as i32, format, &bytes, w as usize * 4).upcast()
+}
+
+/// `texture`, the picture of `item`, as compare and survey lay it out: a RAW's embedded picture
+/// smaller than its photo at the photo's size, where the photo's room was held, and any other at its
+/// own.
+pub fn laid(item: &Item, texture: &gdk::Texture) -> gdk::Paintable {
+    let photo = item.photo();
+    let full = upright(&photo.exif).filter(|_| photo.kind == Kind::Raw);
+    let (w, h) = (texture.width() as f32, texture.height() as f32);
+    let grown = full.map_or(1.0, |full| (full.0 as f32 / w).min(full.1 as f32 / h));
+    if grown <= 1.0 {
+        return texture.clone().upcast();
+    }
+    let size = graphene::Size::new(w * grown, h * grown);
+    let snapshot = gtk::Snapshot::new();
+    let room = graphene::Rect::new(0.0, 0.0, w * grown, h * grown);
+    snapshot.append_texture(texture, &room);
+    (snapshot.to_paintable(Some(&size))).unwrap_or_else(|| texture.clone().upcast())
 }
 
 /// The photo's upright size as its EXIF or header gives it, `None` where neither does.
