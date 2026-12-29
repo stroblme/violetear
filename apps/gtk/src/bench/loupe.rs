@@ -625,10 +625,7 @@ async fn filed(window: &Rc<Window>, large: &str, shot: &Path) {
     super::only_in_tmp("loading", &root);
     let write = || -> Result<(), Box<dyn std::error::Error>> {
         let jpeg = std::fs::read(root.join(large))?;
-        let small = violetear_core::thumb::pixels(&root.join(large), 1616)?.rgba;
-        let mut preview = Vec::new();
-        let small = image::DynamicImage::ImageRgba8(small).into_rgb8();
-        image::codecs::jpeg::JpegEncoder::new(&mut preview).encode_image(&small)?;
+        let preview = shrunk(&root.join(large), 1616)?;
         let copy = violetear_core::testing::mpf(&jpeg, &[(0x1_0002, &preview)]);
         Ok(std::fs::write(root.join(COPY), copy)?)
     };
@@ -664,6 +661,80 @@ async fn filed(window: &Rc<Window>, large: &str, shot: &Path) {
             ms(start)
         );
     }
+}
+
+/// The photo at `path` as a JPEG no longer than `edge` either way.
+fn shrunk(path: &Path, edge: u32) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let small = violetear_core::thumb::pixels(path, edge)?.rgba;
+    let small = image::DynamicImage::ImageRgba8(small).into_rgb8();
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode_image(&small)?;
+    Ok(jpeg)
+}
+
+/// A RAW made of the large photo whose embedded picture is smaller than its view, beside that
+/// photo: in compare it lands where its stand-in was, larger than the picture, and in survey the
+/// two are drawn at one size, printed as `bench loading small-raw compared=<w>x<h>
+/// surveyed=<w>x<h>,<w>x<h>`, with survey at `<shot>.small-raw.png` unless `shot` is `1`.
+async fn small_raw(window: &Rc<Window>, large: &str, shot: &Path) {
+    const RAW: &str = "SMALL.DNG";
+    // The longest side of its picture, just large enough that the RAW is not developed instead.
+    const PICTURE: u32 = 528;
+    let (Some(root), Some(grid), Some(compare), Some(survey)) = (
+        super::root_of(window),
+        window.grid(),
+        window.compare.borrow().clone(),
+        window.survey.borrow().clone(),
+    ) else {
+        fail("loading", "no library, grid, compare or survey");
+    };
+    super::only_in_tmp("loading", &root);
+    let write = || -> Result<(), Box<dyn std::error::Error>> {
+        use violetear_core::testing::{Sensor, dng_showing};
+        let large = root.join(large);
+        let (photo, picture) = (shrunk(&large, 1500)?, shrunk(&large, PICTURE)?);
+        let raw = dng_showing(Sensor::Rggb, &photo, &picture, 1, "2025:01:02 03:04:05");
+        Ok(std::fs::write(root.join(RAW), raw)?)
+    };
+    write().unwrap_or_else(|e| fail("loading", &format!("cannot write {RAW}: {e}")));
+    window.grid_with(None);
+    let item = |rel: &str| grid.items().find(|i| i.rel() == rel);
+    let pair = soon(|| Some(vec![item(RAW)?, item(large)?])).await;
+    for item in &pair {
+        window.grid_with(Some(item));
+        soon(|| item.thumbnail()).await;
+    }
+    // Room for each of the two to be drawn larger than the picture.
+    let size = (window.window.width(), window.window.height());
+    window.toggle_sidebar();
+    window.window.set_default_size(1400, 900);
+    soon(|| (window.window.width() >= 1390).then_some(())).await;
+    grid.select_items(&pair);
+    hold(10_000);
+    crate::compare::open(window);
+    let mut views = compare.viewers();
+    views.sort_by_key(|v| v.item().is_some_and(|i| i.rel() == RAW));
+    let (w, h) = lands_in_place(&views).await;
+    crate::survey::open_on(window, pair);
+    soon(|| {
+        let (_, painted, tiles) = survey.laid();
+        (tiles == 2 && painted == tiles).then_some(())
+    })
+    .await;
+    // Laid out with the photos in it.
+    glib::timeout_future(Duration::from_millis(100)).await;
+    if shot != Path::new("1") {
+        super::shot(&window.window, &shot.with_extension("small-raw.png"));
+    }
+    let drawn = survey.drawn();
+    let said: Vec<_> = drawn.iter().map(|(w, h)| format!("{w}x{h}")).collect();
+    let said = said.join(",");
+    println!("bench loading small-raw compared={w:.0}x{h:.0} surveyed={said}");
+    if w <= f64::from(PICTURE) || drawn[0] != drawn[1] || drawn[0].0 <= PICTURE as i32 {
+        fail("loading", "a RAW was drawn no larger than its picture");
+    }
+    window.toggle_sidebar();
+    window.window.set_default_size(size.0, size.1);
 }
 
 /// Whether `viewer` has a stand-in laid out.
@@ -913,6 +984,7 @@ pub fn loading(window: &Rc<Window>, shot: PathBuf) {
         ahead(&window).await;
         edited(&window, &shot).await;
         in_place(&window, large_rel, &shot).await;
+        small_raw(&window, large_rel, &shot).await;
         filed(&window, large_rel, &shot).await;
         // Three photos in survey, which decodes its own.
         let (Some(grid), Some(survey)) = (window.grid(), window.survey.borrow().clone()) else {

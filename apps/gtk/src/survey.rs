@@ -599,6 +599,14 @@ impl Survey {
         sides.max().unwrap_or(0)
     }
 
+    /// The size each tile's photo is drawn at, for `VIOLETEAR_BENCH_LOADING`.
+    #[cfg(feature = "bench")]
+    pub fn drawn(&self) -> Vec<(i32, i32)> {
+        let tiles = self.tiles.borrow();
+        let frames = tiles.iter().filter_map(|t| t.fitted.child());
+        frames.map(|f| (f.width(), f.height())).collect()
+    }
+
     /// The tiles, the active one, how many photos are held decoded, and of the tiles painted how
     /// many have the outline's frame as large as the photo is drawn, for
     /// `VIOLETEAR_BENCH_SURVEY_FOLLOW`.

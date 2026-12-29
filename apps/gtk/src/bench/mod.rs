@@ -152,7 +152,11 @@
 //!   the candidate and prints `bench compare rated <rel> rating=<n>` as the sidecar reads back,
 //!   then compares one photo of the grid, removes another photo it steps through and prints
 //!   `bench compare followed pool=<n>-><m>` once compare no longer steps through it, exiting 1
-//!   where it still does. It writes, so it refuses a library outside `/tmp`.
+//!   where it still does. Then it writes a flat photo of 400 by 12000 pixels, which fits only below
+//!   a tenth, and zooms it out beside a small one, printing `bench compare zoomed-out tall=<w>x<h>
+//!   small=60x40` once the one is fitted and the other at a tenth in the middle, and to a tenth and
+//!   back in the loupe as `bench compare zoomed-out loupe=40x1200 back=<w>x<h>`. It writes, so it
+//!   refuses a library outside `/tmp`.
 //! - `VIOLETEAR_BENCH_SURVEY=1` with a folder inside `/tmp`: surveys the grid's first six images
 //!   and prints `bench survey layout <rows>x<columns> tile=<w>x<h> painted <ms>`, from asking for
 //!   the survey to the first frame with every photo painted. Then it drops the active photo and
@@ -490,7 +494,10 @@
 //!   with the window made smaller during its decode as `bench loading resized photo=<w>x<h>`, two
 //!   photos compared and the candidate stepped on at 200 % as `bench loading compared
 //!   photo=<w>x<h> zoomed=<w>x<h>`, one stepped to at 400 % as the window is made smaller as `bench
-//!   loading resized-zoomed photo=<w>x<h>`, each landed where its stand-in was, a photo whose
+//!   loading resized-zoomed photo=<w>x<h>`, each landed where its stand-in was, a RAW whose picture
+//!   is smaller than its view beside the photo it was made from as `bench loading small-raw
+//!   compared=<w>x<h> surveyed=<w>x<h>,<w>x<h>`, landed where its stand-in was in compare and drawn
+//!   as large as that photo in survey, a photo whose
 //!   thumbnail only the cache holds and one with a camera's preview in it as `bench loading
 //!   cached|preview shown=<ms> landed=<ms>`, and three photos
 //!   in survey as `bench loading survey spinner-at=<ms> painted=<ms>`. It exits 1 where the quick

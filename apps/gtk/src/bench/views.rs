@@ -168,6 +168,7 @@ pub fn compare(window: &Rc<Window>, shot: PathBuf) {
                     }
                     if let Some(window) = weak.upgrade() {
                         follows(&window, &root).await;
+                        zoomed_out(&window, &root).await;
                     }
                     quit(&win);
                 });
@@ -213,6 +214,97 @@ async fn follows(window: &Rc<Window>, root: &Path) {
     })
     .await;
     println!("bench compare followed pool={}->{after}", before.len());
+}
+
+/// A photo that fits its view only below a tenth, of one flat colour, beside a small one: zoomed
+/// out as far as it goes in compare, the tall one is fitted whole and the small one stands at a
+/// tenth in the middle of its view, and the loupe steps the tall one to a tenth and back to its
+/// fit. Prints `bench compare zoomed-out tall=<w>x<h> small=<w>x<h>` and `bench compare
+/// zoomed-out loupe=<w>x<h> back=<w>x<h>`.
+async fn zoomed_out(window: &Rc<Window>, root: &Path) {
+    const TALL: &str = "Tall/TALL.JPG";
+    let (Some(grid), Some(compare)) = (window.grid(), window.compare.borrow().clone()) else {
+        fail("compare", "no grid or compare");
+    };
+    let flat = image::RgbImage::from_pixel(400, 12_000, image::Rgb([90, 120, 150]));
+    let written = std::fs::create_dir_all(root.join("Tall"))
+        .map_err(image::ImageError::from)
+        .and_then(|()| flat.save(root.join(TALL)));
+    written.unwrap_or_else(|e| fail("compare", &format!("cannot write {TALL}: {e}")));
+    let win = window.window.downgrade();
+    window.grid_with(None);
+    let item = |rel: &str| grid.items().find(|i| i.rel() == rel);
+    let why = "the grid never listed the tall photo";
+    let pair = || Some([item(TALL)?, item(LANDSCAPE)?]);
+    let pair = soon(&win, 10, "compare", why, pair).await;
+    grid.select_items(&pair);
+    crate::compare::open(window);
+    let views = pair.each_ref().map(|item| {
+        let views = compare.viewers().into_iter();
+        let mut views = views.filter(|v| v.item().as_ref() == Some(item));
+        views
+            .next()
+            .unwrap_or_else(|| fail("compare", "compare shows other photos"))
+    });
+    let why = "compare never showed the tall photo and the small one";
+    let shown = || views.iter().all(|v| v.zoom_now().is_some()).then_some(());
+    soon(&win, 10, "compare", why, shown).await;
+    let none = gdk::ModifierType::empty();
+    compare.set_zoom(Some(1.0));
+    // From 100 % past a tenth.
+    for _ in 0..12 {
+        compare.press(gdk::Key::minus, none);
+    }
+    // Where `view` draws its photo: at `zoom` of its file, whose size is `full`, in the middle
+    // where the view is larger.
+    let near = |a: f64, b: f64| (a - b).abs() < 1.0;
+    let drawn = |view: &crate::viewer::Viewer, full: (f64, f64), zoom: Option<f64>| {
+        let ([(x, y), (w, h)], (rw, rh)) = (view.placed()?, view.room());
+        let whole = near(h, rh) && near(w, rh * full.0 / full.1);
+        let at = |zoom: f64| near(w, full.0 * zoom) && near(h, full.1 * zoom);
+        let sized = zoom.map_or(whole, at);
+        let middle = near(x + w / 2.0, rw / 2.0) && (h > rh || near(y + h / 2.0, rh / 2.0));
+        (view.zoom() == Some(zoom) && w > 0.0 && sized && middle).then(|| format!("{w:.0}x{h:.0}"))
+    };
+    let (tall, small) = ((400.0, 12_000.0), (600.0, 400.0));
+    let why =
+        "compare zoomed out does not show the tall photo whole beside the small one at a tenth";
+    let both = || {
+        Some((
+            drawn(views[0], tall, None)?,
+            drawn(views[1], small, Some(0.1))?,
+        ))
+    };
+    let (w, h) = soon(&win, 10, "compare", why, both).await;
+    println!("bench compare zoomed-out tall={w} small={h}");
+    let Some((at, loupe)) = grid.store.find(&pair[0]).zip(window.loupe()) else {
+        fail("compare", "no loupe, or the grid lost the tall photo");
+    };
+    window.open_loupe(at);
+    let viewer = loupe.viewer();
+    let mut said = Vec::new();
+    for (key, zoom, why) in [
+        (None, None, "the loupe never showed the tall photo whole"),
+        (
+            Some(gdk::Key::plus),
+            Some(0.1),
+            "the loupe never drew the tall photo at a tenth",
+        ),
+        (
+            Some(gdk::Key::minus),
+            None,
+            "a zoom out in the loupe never fitted the tall photo",
+        ),
+    ] {
+        if let Some(key) = key {
+            loupe.press(key);
+        }
+        said.push(soon(&win, 10, "compare", why, || drawn(viewer, tall, zoom)).await);
+    }
+    println!(
+        "bench compare zoomed-out loupe={} back={}",
+        said[1], said[2]
+    );
 }
 
 /// Survey the first six images, print the layout and the time to the first frame with every
