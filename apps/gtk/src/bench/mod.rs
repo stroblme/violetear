@@ -607,8 +607,8 @@
 //!   said-empty=<bool>` once the walk has landed, whether the grid said it was empty meanwhile.
 //!   `VIOLETEAR_BENCH_LOADING_SHOTS=<folder>` takes a picture at the last two.
 //! - `VIOLETEAR_BENCH_REMOTE_LOADING=<library>` with a library inside `/tmp`: the same of a library
-//!   served by `violetear-cli serve` on a pipe, with 40,000 photos more made in it, so its walk
-//!   outlasts the window's first answers, printed as `bench remote-loading …`.
+//!   served by `violetear-cli serve` on a pipe, with a thousand photos more made in it and its walk
+//!   held at the last one until `landing` is out, each line starting `bench remote-loading`.
 //! - `VIOLETEAR_BENCH_WINDOWS=1` with a folder inside `/tmp`: runs New Window twice and prints
 //!   `bench windows new windows=2 start=true`, opens the launch's empty library from the first
 //!   window as Open Folder… does and prints `bench windows folder windows=2 here=<name>

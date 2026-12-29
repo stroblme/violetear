@@ -19,6 +19,8 @@ use adw::prelude::*;
 use gtk::{gdk, glib};
 use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc::Receiver;
@@ -79,29 +81,42 @@ pub fn dav(window: &Rc<Window>, root: PathBuf) {
     });
 }
 
-/// How many photos the ssh loading drill adds to its library, about two seconds of the host's walk
-/// on an idle machine, so it still walks them once the window shows the first.
-const MORE: usize = 40_000;
+/// How many photos the ssh loading drill adds to its library, a few of the 256 the host's walk
+/// lands at a time, so some have landed while it waits for the last.
+const MORE: usize = 1_000;
+
+/// Fill the library at `root` with [`MORE`] photos, hard links of one, and a copy of it, which the
+/// host reads last, as the newest. Its walk waits there until the file answered is dropped, since
+/// the lease on it (`man 2 fcntl`) holds back whoever opens it, for 45 s at most.
+fn fill(root: &Path) -> std::io::Result<File> {
+    let photo = root.join("2025/2025-08 Alps/IMG_0105.JPG");
+    let (more, last) = (root.join("More"), root.join("More/last.JPG"));
+    std::fs::create_dir(&more)?;
+    (0..MORE).try_for_each(|i| std::fs::hard_link(&photo, more.join(format!("{i}.JPG"))))?;
+    std::fs::copy(&photo, &last)?;
+    let last = File::open(&last)?;
+    // SAFETY: neither call takes a pointer of ours. The signal tells of the host's open, and unless
+    // ignored it ends the app.
+    let leased = unsafe {
+        libc::signal(libc::SIGIO, libc::SIG_IGN);
+        libc::fcntl(last.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK)
+    };
+    match leased {
+        0 => Ok(last),
+        _ => Err(std::io::Error::last_os_error()),
+    }
+}
 
 /// Open the library at `root` through violetear-dav's test server, each answer held back 100 ms, or
-/// on a host with [`MORE`] photos in it, hard links of one, and print what the window shows while
+/// on a host whose walk waits at its last photo ([`fill`]), and print what the window shows while
 /// its photos are on their way and once they have landed, pictured into the folder
 /// `VIOLETEAR_BENCH_LOADING_SHOTS` names, if it names one.
 pub fn loading(window: &Rc<Window>, root: PathBuf, dav: bool) {
     let drill = if dav { "dav-loading" } else { "remote-loading" };
     only_in_tmp(drill, &root);
-    if !dav {
-        let (photo, more) = (
-            root.join("2025/2025-08 Alps/IMG_0105.JPG"),
-            root.join("More"),
-        );
-        let made = std::fs::create_dir(&more).and_then(|()| {
-            (0..MORE).try_for_each(|i| std::fs::hard_link(&photo, more.join(format!("{i}.JPG"))))
-        });
-        if let Err(e) = made {
-            fail(drill, &format!("cannot fill {}: {e}", more.display()));
-        }
-    }
+    let mut held = (!dav).then(|| {
+        fill(&root).unwrap_or_else(|e| fail(drill, &format!("cannot fill {}: {e}", root.display())))
+    });
     let shots = std::env::var_os("VIOLETEAR_BENCH_LOADING_SHOTS").map(PathBuf::from);
     let window = window.clone();
     glib::spawn_future_local(async move {
@@ -140,6 +155,8 @@ pub fn loading(window: &Rc<Window>, root: PathBuf, dav: bool) {
                     println!(
                         "bench {drill} landing photos={photos} places={places} rows={rows} bar={bar}"
                     );
+                    // The host's walk goes on.
+                    held.take();
                 }
                 2 if WALKED.get() && places == 0 && grid.settled() && grid.painted().is_some() => {
                     if !shoot(&format!("{}ed.png", drill.trim_end_matches("ing"))) {
