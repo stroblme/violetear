@@ -379,6 +379,11 @@ drill_dav() {
 		elsewhere VIOLETEAR_BENCH_DAV
 }
 
+drill_dav_again() {
+	expect 'bench dav-again reopened sign-ins=1\|bench dav-again skipped' "a recent Nextcloud library whose app password is refused was never signed in again and opened, its new password was not kept, or it asked for a sign-in once more the next time" \
+		elsewhere VIOLETEAR_BENCH_DAV_AGAIN
+}
+
 drill_palette() {
 	expect 'bench palette opened .*DSCF0401' "the palette never ran its command or never opened the photo it found" \
 		on_copy VIOLETEAR_BENCH_PALETTE=1

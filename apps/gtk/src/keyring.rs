@@ -63,3 +63,134 @@ pub async fn forget(server: &str, login: &str) -> Result<(), String> {
     let keyring = oo7::Keyring::new().await.map_err(|e| e.to_string())?;
     (keyring.delete(&attributes(server, login)).await).map_err(|e| e.to_string())
 }
+
+/// Start a `gnome-keyring-daemon` on the session bus for a test or a drill, its one keyring made in
+/// `dir` and unlocked, answering `false` where the daemon is not installed. It ends with the bus.
+///
+/// It panics before anything is kept unless the bus is a private one below `/tmp`, where a user's
+/// own lies in their `XDG_RUNTIME_DIR`, and the daemon it started is who answers for the Secret
+/// Service there, so neither a test nor a drill reaches the user's keyring.
+#[cfg(any(test, feature = "bench"))]
+pub fn scratch(dir: &std::path::Path) -> bool {
+    use gtk::{gio, prelude::*};
+    use std::io::Write as _;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    let address = std::env::var("DBUS_SESSION_BUS_ADDRESS").unwrap_or_default();
+    assert!(
+        address.starts_with("unix:path=/tmp/"),
+        "{address:?} is no private session bus"
+    );
+    let dirs = [
+        "HOME",
+        "XDG_RUNTIME_DIR",
+        "XDG_DATA_HOME",
+        "XDG_CONFIG_HOME",
+    ];
+    let started = Command::new("gnome-keyring-daemon")
+        .args(["--foreground", "--unlock", "--components=secrets"])
+        .arg("--control-directory")
+        .arg(dir)
+        .envs(dirs.map(|name| (name, dir)))
+        .env_remove("GNOME_KEYRING_CONTROL")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .spawn();
+    let mut daemon = match started {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return false,
+        started => started.expect("gnome-keyring-daemon starts"),
+    };
+    let password = daemon.stdin.take().expect("its input is piped");
+    { password }.write_all(b"scratch").unwrap();
+    let bus = gio::bus_get_sync(gio::BusType::Session, gio::Cancellable::NONE).unwrap();
+    let until = Instant::now() + Duration::from_secs(30);
+    let owner = loop {
+        let asked = bus.call_sync(
+            Some("org.freedesktop.DBus"),
+            "/org/freedesktop/DBus",
+            "org.freedesktop.DBus",
+            "GetConnectionUnixProcessID",
+            Some(&("org.freedesktop.secrets",).to_variant()),
+            None,
+            gio::DBusCallFlags::NONE,
+            -1,
+            gio::Cancellable::NONE,
+        );
+        match asked {
+            Ok(owner) => break owner.child_value(0).get::<u32>(),
+            Err(e) => assert!(Instant::now() < until, "no keyring came up in 30 s: {e}"),
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(owner, Some(daemon.id()), "another keyring is on this bus");
+    true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Command;
+
+    /// What tells the test it runs on the private bus, naming the folder for its keyring.
+    const DIR: &str = "VIOLETEAR_TEST_KEYRING";
+
+    /// A password is kept, replaced, found and forgotten without another account's being touched, in
+    /// the real daemon. The test runs itself again on a private bus for that, and is skipped where
+    /// the daemon is not installed.
+    #[test]
+    fn a_password_is_kept_replaced_and_forgotten_alone() {
+        let Some(dir) = std::env::var_os(DIR) else {
+            return on_a_private_bus();
+        };
+        assert!(scratch(dir.as_ref()));
+        gtk::glib::MainContext::new().block_on(async {
+            let (cloud, other) = ("https://cloud.example", "https://other.example");
+            let kept = |text: &str| Ok(Some(text.to_string()));
+            assert_eq!(lookup(cloud, "me").await, Ok(None));
+            for (server, login, password) in [
+                (cloud, "me", "revoked"),
+                (cloud, "me", "päss word"),
+                (cloud, "you", "yours"),
+                (other, "me", "another"),
+            ] {
+                store(server, login, password).await.unwrap();
+            }
+            unlock().await;
+            assert_eq!(lookup(cloud, "me").await, kept("päss word"));
+            forget(cloud, "me").await.unwrap();
+            assert_eq!(lookup(cloud, "me").await, Ok(None));
+            assert_eq!(lookup(cloud, "you").await, kept("yours"));
+            assert_eq!(lookup(other, "me").await, kept("another"));
+        });
+    }
+
+    fn on_a_private_bus() {
+        let version = Command::new("gnome-keyring-daemon")
+            .arg("--version")
+            .output();
+        if version.is_err() {
+            return eprintln!("skipped: gnome-keyring-daemon is not installed");
+        }
+        let dir = tempfile::tempdir_in("/tmp").unwrap();
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../..");
+        let ran = Command::new("timeout")
+            .args(["60", "dbus-run-session", "--config-file"])
+            .arg(format!("{root}/build-aux/headless-bus.conf"))
+            .arg("--")
+            .arg(std::env::current_exe().unwrap())
+            .args(["--nocapture", "--exact"])
+            .arg("keyring::tests::a_password_is_kept_replaced_and_forgotten_alone")
+            .env_remove("DBUS_SESSION_BUS_ADDRESS")
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .env(DIR, dir.path())
+            .output()
+            .unwrap();
+        let said = String::from_utf8_lossy(&ran.stdout);
+        assert!(
+            ran.status.success() && said.contains("1 passed"),
+            "{} after 60 s at most: {said}{}",
+            ran.status,
+            String::from_utf8_lossy(&ran.stderr)
+        );
+    }
+}

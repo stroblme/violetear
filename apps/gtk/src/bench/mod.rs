@@ -397,6 +397,11 @@
 //! - `VIOLETEAR_BENCH_DAV=<library>` with a library inside `/tmp`: the same through violetear-dav's
 //!   test server on a local port, with the password passed in directly, as `bench dav …` lines.
 //!   `VIOLETEAR_BENCH_HOLD=1` stops either at the grid and stays, for a picture.
+//! - `VIOLETEAR_BENCH_DAV_AGAIN=<library>` with a library inside `/tmp`: picks it among the recent
+//!   ones as a Nextcloud's whose app password has been revoked and prints `bench dav-again signed in
+//!   refused=1 sign-ins=1 kept=Ok(Some("secret"))` once it is signed in again and open, then `bench
+//!   dav-again reopened sign-ins=1` once the password kept opened it after another library, or
+//!   `bench dav-again skipped` without `gnome-keyring-daemon` (`remote.rs`).
 //! - `VIOLETEAR_BENCH_REMOTE_DELETE=<library>` and `VIOLETEAR_BENCH_DAV_DELETE=<library>` with a
 //!   library inside `/tmp`: open it as `VIOLETEAR_BENCH_REMOTE` and `VIOLETEAR_BENCH_DAV` do and
 //!   delete the closed stack of `IMG_0102.JPG` by Move to Trash…, answering its one question,
@@ -1030,6 +1035,9 @@ pub fn install_bench_hooks(window: &Rc<Window>) {
     }
     if let Some(root) = std::env::var_os("VIOLETEAR_BENCH_DAV") {
         remote::dav(window, PathBuf::from(root));
+    }
+    if let Some(root) = std::env::var_os("VIOLETEAR_BENCH_DAV_AGAIN") {
+        remote::again(window, PathBuf::from(root));
     }
     remote::legs(window);
     if std::env::var_os("VIOLETEAR_BENCH_PALETTE").is_some() {

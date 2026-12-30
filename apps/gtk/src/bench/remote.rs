@@ -12,6 +12,7 @@ use super::dialogs::poll;
 use super::{WALKED, fail, only_in_tmp, quit, soon};
 use crate::edit::save;
 use crate::item::Item;
+use crate::keyring;
 use crate::source::{Detached, Source};
 use crate::window::Window;
 use crate::work::off_thread;
@@ -26,10 +27,11 @@ use std::rc::Rc;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use violetear_api::{RemoteLibrary, ssh};
+use violetear_core::config::NextcloudAccount;
 use violetear_core::export::ExportOptions;
 use violetear_core::{Event, paths, sidecar};
 use violetear_dav::DavLibrary;
-use violetear_dav::test_server::Dav;
+use violetear_dav::test_server::{Dav, Request};
 
 thread_local! {
     /// The WebDAV drill's server, which lives as long as the app.
@@ -391,6 +393,79 @@ pub fn connecting(window: &Rc<Window>) {
                 "connecting",
                 "a cancelled connection kept its library from being asked for",
             );
+        }
+        quit(&win);
+    });
+}
+
+/// `VIOLETEAR_BENCH_DAV_AGAIN`: picks the library at `root`, served by the test server as an
+/// account's whose app password has been revoked, among the recent ones, so it is signed in again
+/// and opens, then goes to another library and picks it once more, which the password kept opens
+/// with no sign-in. A keyring daemon of the drill's own on the launch's bus keeps the passwords.
+pub fn again(window: &Rc<Window>, root: PathBuf) {
+    const DRILL: &str = "dav-again";
+    only_in_tmp(DRILL, &root);
+    let (window, win) = (window.clone(), window.window.downgrade());
+    glib::spawn_future_local(async move {
+        let scratch = root.parent().unwrap_or(&root);
+        if !keyring::scratch(scratch) {
+            println!("bench {DRILL} skipped: gnome-keyring-daemon is not installed");
+            return quit(&win);
+        }
+        let served = Dav::start(&root, true);
+        let (server, login) = (served.origin.clone(), "test@example.org");
+        if let Err(e) = keyring::store(&server, login, "revoked").await {
+            fail(DRILL, &format!("the keyring keeps nothing: {e}"));
+        }
+        let account = NextcloudAccount {
+            server: server.clone(),
+            login: login.to_string(),
+            user: "test".to_string(),
+            folders: vec![String::new()],
+        };
+        window.shell.update(|c| c.nextcloud.push(account));
+        let opened = |address: &str| {
+            let there = window.library()?.address() == address;
+            (there && window.window.visible_dialog().is_none()).then_some(())
+        };
+        let shown = || (window.grid()?.store.n_items() > 0).then_some(());
+        // How often its password was refused and how often a sign-in began.
+        let asked = || {
+            let requests = served.requests();
+            let sign_in = |r: &Request| r.path.starts_with("/index.php/login/v2");
+            let before = requests.iter().take_while(|r| !sign_in(r)).count();
+            (before, requests.iter().filter(|r| sign_in(r)).count())
+        };
+        let url = served.url.trim_end_matches('/');
+        window.shell.open_recent(&window, url, true);
+        let why = "a password refused never had the account signed in again and its library opened";
+        soon(&win, 30, DRILL, why, || opened(url).and_then(|()| shown())).await;
+        let kept = keyring::lookup(&server, login).await;
+        let (refused, sign_ins) = asked();
+        println!("bench {DRILL} signed in refused={refused} sign-ins={sign_ins} kept={kept:?}");
+        if (refused, sign_ins) != (1, 1) || kept != Ok(Some("secret".to_string())) {
+            fail(
+                DRILL,
+                "it signed in without asking first, or kept another password",
+            );
+        }
+        let other = root.with_file_name("library");
+        let other = other.display().to_string();
+        window.shell.open_recent(&window, &other, true);
+        let why = "another library never opened in its place";
+        soon(&win, 30, DRILL, why, || opened(&other)).await;
+        let recent = window.shell.config.borrow().recent_libraries.clone();
+        let Some(recent) = recent.iter().find(|p| p.as_os_str() == url) else {
+            fail(DRILL, "it is not among the recent libraries");
+        };
+        window
+            .shell
+            .open_recent(&window, &recent.display().to_string(), true);
+        let why = "the password kept never opened it again";
+        soon(&win, 30, DRILL, why, || opened(url).and_then(|()| shown())).await;
+        println!("bench {DRILL} reopened sign-ins={}", asked().1);
+        if asked().1 != 1 {
+            fail(DRILL, "it had the account signed in once more");
         }
         quit(&win);
     });
