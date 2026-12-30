@@ -6,6 +6,7 @@
 
 use super::loupe::xtest;
 use super::sidebar::descendants;
+use super::tree::next_frame;
 use super::{after_paint, fail, ms, quit, ready, shot, soon, until};
 use crate::camera::wifi::{Dialog, STAND_IN_KEY};
 use crate::camera::{Camera, PENDING};
@@ -588,6 +589,10 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
         glib::timeout_future(Duration::from_millis(600)).await;
         until(&win, || shot(&window.window, &path).then_some(())).await;
     };
+    // Nothing slides, so a button that a frame left where it was stays there.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_enable_animations(false);
+    }
     let dialog = crate::camera::wifi::ask(&window);
     picture_of("empty").await;
     // The camera of the MAC address below, remembered by its IP address in another window.
@@ -696,9 +701,30 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
     let never = "the remembered camera's changed key never stopped the connection";
     let changed = || dialog.state().1.then_some(());
     soon(&win, 10, "camera-wifi", never, changed).await;
+    // The place of the button that forgets a camera, once a click there meets it and a frame has
+    // left it there, as the dialog takes a few to open or to go back.
+    let place = async |dialog: &Dialog| {
+        let place = || {
+            let button = remove_of(dialog)?;
+            let at = button.compute_bounds(&window.window)?.center();
+            let (x, y) = (at.x().into(), at.y().into());
+            let met = window.window.pick(x, y, gtk::PickFlags::DEFAULT)?;
+            met.is_ancestor(&button).then_some(at)
+        };
+        let asked = Instant::now();
+        loop {
+            let before = place();
+            next_frame(&window).await;
+            if let Some(at) = place().filter(|at| before == Some(*at)) {
+                return at;
+            }
+            if asked.elapsed() > Duration::from_secs(10) {
+                failed("the remembered camera has no button that forgets it");
+            }
+        }
+    };
     dialog.back();
-    // Once the form has slid back in.
-    glib::timeout_future(Duration::from_millis(600)).await;
+    place(&dialog).await;
     picture_of("said").await;
     let in_view = dialog.said_in_view();
     println!(
@@ -709,10 +735,7 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
         failed("why the dialog stopped was out of view with a camera remembered");
     }
     let remove = async |dialog: &Dialog| {
-        let button = remove_of(dialog).and_then(|w| w.compute_bounds(&window.window));
-        let Some(at) = button.map(|b| b.center()) else {
-            failed("the remembered camera has no button that forgets it");
-        };
+        let at = place(dialog).await;
         // The window's frame lies between the window and its surface.
         let (dx, dy) = window.window.surface_transform();
         let (x, y) = (f64::from(at.x()) + dx, f64::from(at.y()) + dy);
@@ -775,7 +798,6 @@ async fn wifi_drill(weak: std::rc::Weak<Window>, root: PathBuf, picture: Option<
 
     // A key that cannot be taken out keeps its camera, to be forgotten again.
     dialog.back();
-    glib::timeout_future(Duration::from_millis(600)).await;
     let cameras = || window.shell.config.borrow().cameras.len();
     std::fs::remove_file(&known)
         .and_then(|()| std::fs::create_dir(&known))
