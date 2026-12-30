@@ -230,13 +230,17 @@ pub(crate) fn read_on(path: &Path, threads: usize) -> Result<Source> {
 /// a phone files one of 320 pixels where the thumbnail that stands in otherwise has 512.
 const SHORTEST: u32 = 512;
 
-/// The largest preview a camera filed after the JPEG at `path` or in the HEIF there as it is
-/// stored, in the photo's profile and orientation where it names none of its own, `None` for a
-/// photo without one that [`stands_in`] for it. Only a JPEG's head and the preview are read.
+/// The largest preview a camera filed in the HEIF at `path` or after the JPEG there ([`filed`]) as
+/// it is stored, `None` for a photo without one that [`stands_in`] for it.
 pub(crate) fn preview(path: &Path) -> Option<Source> {
-    if let Some(preview) = heif::preview(path, SHORTEST, 0) {
-        return Some(preview);
-    }
+    heif::preview(path, SHORTEST, 0).or_else(|| Some(filed(path, 0)?.0))
+}
+
+/// The largest preview a camera filed after the JPEG at `path` as it is stored, in the photo's
+/// profile and orientation where it names none of its own, and the photo's upright size, `None`
+/// where none [`stands_in`] for the photo or is at least `least` on its longer side. Only the
+/// photo's head and the preview are read.
+pub(crate) fn filed(path: &Path, least: u32) -> Option<(Source, (u32, u32))> {
     let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
     let (head, index) = head(&mut file)?;
     let previews = crate::exif::previews(head[index.clone()].to_vec());
@@ -249,17 +253,19 @@ pub(crate) fn preview(path: &Path) -> Option<Source> {
         file.by_ref().take(len).read_to_end(&mut jpeg).ok()?;
         let (preview, icc, own) = jpeg_of(jpeg)?;
         let orientation = own.unwrap_or(turned);
-        if !stands_in(upright(preview.dimensions(), orientation), size) {
+        let shown = upright(preview.dimensions(), orientation);
+        if shown.0.max(shown.1) < least || !stands_in(shown, size) {
             return None;
         }
-        Some(Source {
+        let source = Source {
             image: DynamicImage::from_decoder(preview).ok()?,
             icc: icc.or_else(|| photo_icc.clone()),
             exif: None,
             xmp: None,
             iptc: None,
             orientation,
-        })
+        };
+        Some((source, size))
     })
 }
 
@@ -459,7 +465,12 @@ pub fn resized(pixels: Rgba32F, width: u32, height: u32, alpha: bool) -> Result<
 /// `alpha` says the photo has none. Lanczos3 is the sharpest of the usual windowed sincs and the
 /// filter darktable scales an export with by default, at the cost of a faint ring beside a hard
 /// edge.
-fn resize(image: DynamicImage, width: u32, height: u32, alpha: bool) -> Result<DynamicImage> {
+pub(crate) fn resize(
+    image: DynamicImage,
+    width: u32,
+    height: u32,
+    alpha: bool,
+) -> Result<DynamicImage> {
     if (width, height) == (image.width(), image.height()) {
         return Ok(image);
     }

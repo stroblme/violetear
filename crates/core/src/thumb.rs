@@ -324,6 +324,10 @@ fn valid(thumb: &Path, keys: &[(&str, String)]) -> bool {
 }
 
 /// A PNG of `path` in sRGB no longer than `edge` either way, holding `keys` as tEXt chunks.
+///
+/// A JPEG's is made of the preview its camera filed after it where that is no smaller than `edge`,
+/// in the shape the photo itself would have. Only here and not in [`pixels`], as the analysis pass
+/// measures by those how sharp a photo is.
 fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
     if Kind::of(path) == Some(Kind::Video) {
         let why = format!(
@@ -332,7 +336,11 @@ fn render(path: &Path, edge: u32, keys: &[(&str, String)]) -> Result<Vec<u8>> {
         );
         return Err(Error::Thumb(why));
     }
-    encode(path, &pixels(path, edge)?.rgba, keys)
+    let picture = match decode::filed(path, edge) {
+        Some((preview, size)) => of(preview, Some(size), edge)?,
+        None => pixels(path, edge)?,
+    };
+    encode(path, &picture.rgba, keys)
 }
 
 /// A PNG of `path`'s `rgba`, holding `keys` as tEXt chunks.
@@ -386,10 +394,10 @@ pub fn pixels(path: &Path, edge: u32) -> Result<Picture> {
                 None => read()?,
             },
         };
-        return of(source, edge);
+        return of(source, None, edge);
     }
     let shown = match raw::preview(path) {
-        Ok(Some(source)) => of(source, edge)?,
+        Ok(Some(source)) => of(source, None, edge)?,
         // Damaged or of no kind rawler reads, which its development says best.
         Ok(None) | Err(Error::Decode(_)) => return developed(path, edge),
         Err(e) => return Err(e),
@@ -408,19 +416,22 @@ pub fn pixels(path: &Path, edge: u32) -> Result<Picture> {
 /// The preview a camera filed after the JPEG at `path`, upright in sRGB at its own size, which
 /// shows the photo while it decodes, `None` for a photo without one.
 pub fn embedded(path: &Path) -> Option<image::RgbaImage> {
-    Some(of(decode::preview(path)?, u32::MAX).ok()?.rgba)
+    Some(of(decode::preview(path)?, None, u32::MAX).ok()?.rgba)
 }
 
-/// `source` as [`pixels`] answers it.
-fn of(source: Source, edge: u32) -> Result<Picture> {
+/// `source` as [`pixels`] answers it, a preview in the shape of its photo, whose upright size is
+/// `photo`, as a camera rounds the shorter side.
+fn of(source: Source, photo: Option<(u32, u32)>, edge: u32) -> Result<Picture> {
     let Source {
         image,
         mut icc,
         orientation,
         ..
     } = source;
-    let whole = decode::upright((image.width(), image.height()), orientation);
-    let mut image = decode::shrink(image, edge, true)?;
+    let own = decode::upright((image.width(), image.height()), orientation);
+    let whole = photo.unwrap_or(own);
+    let (width, height) = decode::upright(decode::fit(whole.0, whole.1, edge), orientation);
+    let mut image = decode::resize(image, width, height, true)?;
     image.apply_orientation(orientation);
     Ok(Picture {
         rgba: color::to_srgb8_of(image, &mut icc),
@@ -592,6 +603,61 @@ mod tests {
         file.set_modified(later).unwrap();
         assert_eq!(thumbnail(&root, &photo, 200).unwrap(), thumb);
         assert_ne!(Etag::of(&thumb).unwrap(), made, "made again");
+    }
+
+    /// A turned photo in Display P3 with a preview of a camera's shape after it, which names neither.
+    #[test]
+    fn a_jpegs_thumbnail_is_made_of_the_preview_filed_after_it_and_looks_as_the_photos_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let p3 = crate::testing::display_p3();
+        // Exif of one entry, Orientation 6.
+        let turned = b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+        let photo = image::RgbImage::from_fn(1200, 800, |x, y| {
+            image::Rgb([100 + (x / 15) as u8, 100 + (y / 10) as u8, 100])
+        });
+        let jpeg = |picture: &image::RgbImage, whole: bool| {
+            let mut out = Vec::new();
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 95);
+            if whole {
+                image::ImageEncoder::set_icc_profile(&mut encoder, p3.clone()).unwrap();
+                image::ImageEncoder::set_exif_metadata(&mut encoder, turned.to_vec()).unwrap();
+            }
+            picture.write_with_encoder(encoder).unwrap();
+            out
+        };
+        let whole = jpeg(&photo, true);
+        let path = dir.path().join("photo.jpg");
+        let mut count = 0;
+        // The thumbnail made of `file` for `edge`, in a cache of its own.
+        let mut made = |file: &[u8], edge| {
+            std::fs::write(&path, file).unwrap();
+            count += 1;
+            let thumb = thumbnail(&dir.path().join(count.to_string()), &path, edge).unwrap();
+            assert!(valid(&thumb, &Entry::of(&path, edge).unwrap().keys));
+            image::open(thumb).unwrap().into_rgba8()
+        };
+        let filed = |picture: &image::RgbImage| {
+            crate::testing::mpf(&whole, &[(0x0001_0002, &jpeg(picture, false))])
+        };
+        let small = |w, h| image::imageops::resize(&photo, w, h, image::imageops::Triangle);
+        let same = small(612, 410);
+        for edge in [128, 256, 512] {
+            let (own, preview) = (made(&whole, edge), made(&filed(&same), edge));
+            assert_eq!(preview.dimensions(), own.dimensions());
+            assert_eq!(own.height(), edge, "upright");
+            let off = own.iter().zip(preview.iter()).map(|(a, b)| a.abs_diff(*b));
+            assert!(off.max() < Some(8), "{edge}");
+        }
+
+        // It is made of the preview, but not where that is smaller or of another shape.
+        let blue = |w, h| image::RgbImage::from_pixel(w, h, image::Rgb([0, 0, 250]));
+        let is_blue = |shown: image::RgbaImage| shown.get_pixel(60, 60).0[2] > 200;
+        assert!(is_blue(made(&filed(&blue(612, 410)), 512)));
+        assert!(!is_blue(made(&filed(&blue(612, 410)), 1024)));
+        assert!(!is_blue(made(&filed(&blue(600, 450)), 512)));
+        // The analysis pass goes by the photo alone.
+        std::fs::write(&path, filed(&blue(612, 410))).unwrap();
+        assert!(!is_blue(pixels(&path, 512).unwrap().rgba));
     }
 
     #[test]
