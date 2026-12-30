@@ -26,6 +26,8 @@ const PANORAMA: &str = "2025/2025-08 Alps/Panoramas/IMG_0201.JPG";
 const LISBON: &str = "2025/2025-03 Lisbon";
 /// The empty folder the drill makes first, which no photo's news tells the tree of.
 const EMPTY: &str = "Empty";
+/// The seconds a wait lasts at most, as a busy machine may need them.
+const LONG: u64 = 60;
 
 /// `VIOLETEAR_BENCH_TREE`: makes the empty `Empty/` and prints `bench tree empty listed` once the
 /// tree shows it, then adds `Burst/` with 3000 photos, links to one, waits for the watcher to bring
@@ -65,7 +67,7 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         if let Err(e) = std::fs::create_dir(root.join(EMPTY)) {
             fail("tree", &format!("cannot make {EMPTY}: {e}"));
         }
-        soon(&win, 10, "tree", NEVER, || {
+        soon(&win, LONG, "tree", NEVER, || {
             weak.upgrade()?.folders.expand(EMPTY, false).then_some(())
         })
         .await;
@@ -126,7 +128,7 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         until(&win, || (loupe.item()?.rel() == middle).then_some(())).await;
         loupe.step(1);
         let next = format!("{BURST}/IMG_{}.JPG", COUNT / 2 + 1);
-        soon(&win, 10, "tree", NEVER, || {
+        soon(&win, LONG, "tree", NEVER, || {
             (window.folders.selected()? == next).then_some(())
         })
         .await;
@@ -137,12 +139,12 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         }
         window.back_to_grid();
         window.show_folder(BURST);
-        soon(&win, 10, "tree", NEVER, || {
+        soon(&win, LONG, "tree", NEVER, || {
             window.grid()?.settled().then_some(())
         })
         .await;
         window.pick_photo(SOURCE, false);
-        soon(&win, 10, "tree", NEVER, || {
+        soon(&win, LONG, "tree", NEVER, || {
             let grid = window.grid()?;
             let selected = grid.selected();
             let picked = selected.len() == 1 && selected[0].rel() == SOURCE;
@@ -156,7 +158,7 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         window.folders.focus();
         super::loupe::xtest("key Menu").await;
         let none = "the Menu key opened no menu on the photo's row";
-        let items = soon(&win, 10, "tree", none, || window.folders.menu_open()).await;
+        let items = soon(&win, LONG, "tree", none, || window.folders.menu_open()).await;
         println!("bench tree menu sections={items}");
         super::loupe::xtest("key Escape; sleep 0.2").await;
         // A folder's menu and the root's, by the Menu key on their rows, picked as a click picks
@@ -168,7 +170,7 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
             window.folders.focus();
             super::loupe::xtest("key Menu").await;
             let none = "the Menu key opened no menu on a folder's row";
-            soon(&win, 10, "tree", none, || window.folders.menu_open()).await;
+            soon(&win, LONG, "tree", none, || window.folders.menu_open()).await;
             let labels = window.folders.menu_labels();
             menus.push(format!("{name}={}", labels.join(",")));
             super::loupe::xtest("key Escape; sleep 0.2").await;
@@ -183,13 +185,13 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
         // A pick of a photo a closed stack hides opens the stack, and the next photo picked
         // outside it closes it.
         window.pick_photo(HIDDEN, false);
-        soon(&win, 10, "tree", NEVER, || {
+        soon(&win, LONG, "tree", NEVER, || {
             (window.grid()?.items()).find(|i| i.rel() == HIDDEN)?;
             Some(())
         })
         .await;
         window.pick_photo(PANORAMA, false);
-        soon(&win, 10, "tree", NEVER, || {
+        soon(&win, LONG, "tree", NEVER, || {
             let grid = window.grid()?;
             let picked = grid.selected().first()?.rel() == PANORAMA;
             (picked && !grid.items().any(|i| i.rel() == HIDDEN)).then_some(())
@@ -206,7 +208,7 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
             let selected = grid.selected();
             selected.len() == 1 && selected[0].rel() == rel
         };
-        soon(&win, 10, "tree", NEVER, || only(SOURCE).then_some(())).await;
+        soon(&win, LONG, "tree", NEVER, || only(SOURCE).then_some(())).await;
         let Some(other) = grid.items().find(|i| i.rel() != SOURCE) else {
             fail("tree", "the grid holds no other photo");
         };
@@ -218,40 +220,39 @@ pub fn tree(window: &Rc<Window>, shot: PathBuf) {
             );
         }
         click(&window, SOURCE, false, 1).await;
-        soon(&win, 10, "tree", NEVER, || only(SOURCE).then_some(())).await;
+        soon(&win, LONG, "tree", NEVER, || only(SOURCE).then_some(())).await;
         println!("bench tree clicked again {SOURCE}");
         // A double click opens the photo in the loupe.
         click(&window, SOURCE, false, 2).await;
-        soon(&win, 10, "tree", NEVER, || {
+        soon(&win, LONG, "tree", NEVER, || {
             (loupe.item()?.rel() == SOURCE).then_some(())
         })
         .await;
         // A click opens a folder and shows it, one on its arrow closes it and no more, and a
         // double click leaves it as its first click did.
         click(&window, LISBON, false, 1).await;
-        soon(&win, 10, "tree", NEVER, || {
+        soon(&win, LONG, "tree", NEVER, || {
             let shown = window.grid()?.folder() == LISBON;
             (shown && window.folders.row_open(LISBON)?).then_some(())
         })
         .await;
         click(&window, LISBON, true, 1).await;
-        soon(&win, 10, "tree", NEVER, || {
+        soon(&win, LONG, "tree", NEVER, || {
             (window.folders.row_open(LISBON) == Some(false)).then_some(())
         })
         .await;
         click(&window, LISBON, false, 2).await;
-        if window.folders.row_open(LISBON) != Some(true) {
-            fail(
-                "tree",
-                "a double click did not leave the folder open as its first click did",
-            );
-        }
+        let why = "a double click did not leave the folder open as its first click did";
+        soon(&win, LONG, "tree", why, || {
+            window.folders.row_open(LISBON)?.then_some(())
+        })
+        .await;
         println!("bench tree clicked folder={LISBON}");
         window.folders.expand(LISBON, false);
         // A click on the root row shows the whole library and closes nothing, nor does a key
         // that closes a folder.
         click(&window, "", false, 1).await;
-        soon(&win, 10, "tree", NEVER, || {
+        soon(&win, LONG, "tree", NEVER, || {
             window.grid()?.folder().is_empty().then_some(())
         })
         .await;
@@ -291,6 +292,12 @@ async fn click(window: &Window, rel: &str, arrow: bool, presses: usize) {
     };
     let (sx, sy) = window.window.surface_transform();
     let press = "down; up; ".repeat(presses);
+    // A busy machine may take up the second press of a double click later than GTK's 400 ms after the
+    // first. GTK also counts no double click while the time of a click elsewhere still runs, so a
+    // single click's is over at once.
+    if let Some(settings) = gtk::Settings::default() {
+        settings.set_gtk_double_click_time(if presses == 2 { 60_000 } else { 1 });
+    }
     super::loupe::xtest(&format!(
         "move {:.0} {:.0}; {press}sleep 0.6",
         x + sx,

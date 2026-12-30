@@ -214,7 +214,7 @@ impl ContentPass {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Event, PhotoLibrary};
+    use crate::PhotoLibrary;
     use std::time::{Duration, SystemTime};
     use tempfile::TempDir;
     use violetear_core::photo::Meta;
@@ -265,7 +265,7 @@ mod tests {
 
         fn library(&self) -> PhotoLibrary {
             let library = PhotoLibrary::open(text(&self.root), text(&self.cache)).unwrap();
-            while !library.next_events(10_000).contains(&Event::Walked) {}
+            crate::tests::walked(&library);
             library
         }
 

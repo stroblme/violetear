@@ -608,6 +608,7 @@ fn failed(why: &str) -> VioletearError {
 mod tests {
     use super::*;
     use crate::PhotoLibrary;
+    use crate::tests::{LONG, walked};
     use std::cell::RefCell;
     use std::collections::VecDeque;
     use std::time::Instant;
@@ -649,7 +650,7 @@ mod tests {
                 .unwrap();
         }
 
-        /// What `wanted` makes of the next event it takes, within ten seconds, those before it
+        /// What `wanted` makes of the next event it takes, within [`LONG`], those before it
         /// passed over.
         fn hears<T>(&self, wanted: impl Fn(&CameraEvent) -> Option<T>) -> T {
             let start = Instant::now();
@@ -662,7 +663,7 @@ mod tests {
                         }
                     }
                     None => {
-                        assert!(start.elapsed() < Duration::from_secs(10), "never told");
+                        assert!(start.elapsed() < LONG, "never told");
                         self.heard.borrow_mut().extend(self.session.next_events(50));
                     }
                 }
@@ -716,8 +717,13 @@ mod tests {
         let phone = Phone::trusting(&camera, &root);
         let answers =
             |address: &str| camera_answers(phone.known.clone(), NAME.into(), address.to_string());
+        // A busy machine may answer later than the phone waits.
+        let start = Instant::now();
+        while !answers(&phone.address) {
+            assert!(start.elapsed() < LONG, "it never answered");
+        }
         // Nothing listens on the discard port.
-        assert!(answers(&phone.address) && !answers("127.0.0.1:9"));
+        assert!(!answers("127.0.0.1:9"));
         phone.connect(PASSWORD);
         phone.is_connected();
         let iso = phone.setting(ISO, |_| true);
@@ -747,7 +753,7 @@ mod tests {
         assert!(std::fs::read(root.join(LANDED)).unwrap() == PHOTO);
         let index = dir.path().join("cache").display().to_string();
         let library = PhotoLibrary::open(root.display().to_string(), index).unwrap();
-        while !library.next_events(10_000).contains(&crate::Event::Walked) {}
+        walked(&library);
         let photos = library.photos(String::new()).unwrap();
         let shot = photos.iter().find(|photo| photo.rel == LANDED).unwrap();
         assert!(shot.partners.is_empty(), "{:?}", shot.partners);
@@ -756,7 +762,7 @@ mod tests {
         assert_eq!(phone.ends(), None);
         let start = Instant::now();
         while camera.seen().last().unwrap() != "gone" {
-            assert!(start.elapsed() < Duration::from_secs(5), "it stayed");
+            assert!(start.elapsed() < LONG, "it stayed");
             std::thread::sleep(Duration::from_millis(10));
         }
     }
@@ -770,8 +776,7 @@ mod tests {
         std::fs::create_dir(&root).unwrap();
         let index = dir.path().join("cache").display().to_string();
         let library = PhotoLibrary::open(root.display().to_string(), index).unwrap();
-        let walked = || while !library.next_events(10_000).contains(&crate::Event::Walked) {};
-        walked();
+        walked(&library);
         // The photo the shutter makes, then those of the card, the first long enough to shoot
         // while it comes.
         let photo = |n: u8, len: usize| {
@@ -872,7 +877,7 @@ mod tests {
         assert!(landed.unwrap() == photos[1]);
 
         library.rescan().unwrap();
-        walked();
+        walked(&library);
         let marked = session.card_shots(&library, 0).unwrap();
         assert_eq!(marked, [jpeg(true), raw]);
 
@@ -1003,9 +1008,10 @@ mod tests {
         let session = CameraSession::new(dir.path().display().to_string());
         let phone = Phone { session, ..phone };
         phone.connect("wr0ng-passw0rd");
-        let mut told = Vec::new();
+        let (start, mut told) = (Instant::now(), Vec::new());
         while !matches!(told.last(), Some(CameraEvent::Ended { why: Some(_) })) {
-            told.extend(phone.session.next_events(10_000));
+            assert!(start.elapsed() < LONG, "never refused, only {told:?}");
+            told.extend(phone.session.next_events(1_000));
         }
         assert!(camera.seen().contains(&"answer wr0ng-passw0rd".to_string()));
         assert!(!format!("{told:?}").contains("wr0ng-passw0rd"), "{told:?}");

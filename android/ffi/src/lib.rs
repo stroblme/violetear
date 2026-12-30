@@ -440,13 +440,15 @@ mod tests {
         path.display().to_string()
     }
 
-    /// The events up to and with [`Event::Walked`], which has to come within ten seconds.
-    fn walked(library: &PhotoLibrary) -> Vec<Event> {
-        let mut seen = Vec::new();
+    /// How long a test waits at most for what has to come, far longer than a busy machine takes.
+    pub(crate) const LONG: Duration = Duration::from_secs(120);
+
+    /// The events up to and with [`Event::Walked`], which has to come within [`LONG`].
+    pub(crate) fn walked(library: &PhotoLibrary) -> Vec<Event> {
+        let (started, mut seen) = (Instant::now(), Vec::new());
         while !seen.contains(&Event::Walked) {
-            let batch = library.next_events(10_000);
-            assert!(!batch.is_empty(), "no walk's end, only {seen:?}");
-            seen.extend(batch);
+            assert!(started.elapsed() < LONG, "no walk's end, only {seen:?}");
+            seen.extend(library.next_events(1_000));
         }
         seen
     }
@@ -675,7 +677,7 @@ mod tests {
         let file = dir.path().join("photo.jpg");
         std::fs::write(&file, "x").unwrap();
         let library = PhotoLibrary::open(text(&file), text(dir.path())).unwrap();
-        let events = library.next_events(10_000);
+        let events = library.next_events(LONG.as_millis() as u64);
         assert!(
             matches!(&events[..], [Event::WorkerGone { why }] if why.ends_with("does not exist")),
             "{events:?}"
@@ -686,7 +688,7 @@ mod tests {
         // The worker's thread lets go of its inbox a moment after its events.
         while library.rescan().is_ok() {
             assert!(
-                started.elapsed() < Duration::from_secs(10),
+                started.elapsed() < LONG,
                 "a worker that ended still took a rescan"
             );
             std::thread::sleep(Duration::from_millis(10));

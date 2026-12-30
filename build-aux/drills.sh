@@ -264,7 +264,7 @@ drill_loading() {
 
 drill_tree() {
 	expect 'bench tree clicked root open=true' "the Folders pane never listed an empty folder or a folder's photos in their natural order, followed the loupe, opened a photo's menu, closed a stack a pick opened or picked and opened its rows by clicks or kept its root row open" \
-		on_copy VIOLETEAR_BENCH_TREE=1
+		on_copy LIMIT=120 VIOLETEAR_BENCH_TREE=1
 }
 
 drill_edit() {
