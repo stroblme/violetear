@@ -53,6 +53,7 @@ Around that sit a gallery over a library folder, a remote control for the camera
 - The first photo in view keeps its place while photos land around it, and a grid at its very top stays there, so what is newest shows as it lands.
 - While a walk runs, the first or a rescan's, an indeterminate bar runs under the title without words, and its room stays when it goes, so the grid never moves.
 - The photos the worker read before it ended are listed, and where nothing is listed, because the worker ended or the listing failed, the reason stands in place of the grid, while with photos listed the worker's end is said in the `Snackbar`.
+- An open whose walk left photos out for their names says how many in the `Snackbar`, "Left out 3 photos without a UTF-8 name", as the desktop does in a toast.
 - Back undoes what was done last, a selection and then what Browse narrowed, and with neither it closes the library for the Libraries screen, where Back leaves the app.
 - An open photo, the map, an open panel and the grid's place come back after Android ended the app in the background, while a selection does not.
 

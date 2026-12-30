@@ -48,6 +48,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A photo shows once whatever file links to it lie in the library (user decision 2026-12-26), so a file link is left out where the walk lists its file itself or another link to that file comes first by its path, told by the file's device and inode, while a hard link stays a photo of its own.
   That takes the whole library to tell, so a walk of a folder that holds a link and the watcher's news of one walk all of it, which a library without links never does.
   A photo whose name, or that of a folder it lies in, is no UTF-8 gets no row, since the index and a host's link hold names in UTF-8, so the walk of an open counts such photos and says so once (`Event::Unnamed`).
+  The first walk of a plain WebDAV server counts them the same way, while Nextcloud takes no such name in.
 - **A walk reports what it wrote**, every row it wrote or deleted reaching the window as `Event::Changed` or `Event::Removed` before `Event::Walked`, since the watcher's news of the same change then finds the row up to date.
   Another process on the same index, as `violetear-cli meta set`, brings the row up to date itself before the watcher's news of its write arrives.
   The worker therefore keeps the stat it last knew of each photo and says `Event::Changed` of one whose row has moved on without it, while a write of the window's own (`set_meta`, `edit_meta`) tells the worker of its stat and comes back as no news.
@@ -527,6 +528,8 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A batch makes one file per core on threads of its own, apart from the global pool the engine renders on, so a slider's render never waits behind a batch.
   Where a quarter of the available memory holds fewer whole photos of 100 MB than there are cores, it makes only that many at once, which a phone needs and a desktop rarely meets.
   A HEIF's or an AVIF's is made from the largest preview filed in it where that fills the size, which took 0.16 s for a 26 MP Sony's, while the whole photo takes 2 to 4 s on the one thread a thumbnail has, where a 33 MP JPEG takes 0.5 s (AMCOMP, load 28, 2026-12-27).
+  A JPEG's is made from the preview its camera filed after it (MPF) where that is of the photo's shape and no smaller than the size, resized to the very width and height the photo itself would have, which took 0.03 to 0.11 s for a 33 MP one in place of 0.76 to 1.24 s (AMCOMP, load 38, 2026-12-30).
+  The analysis pass measures the photo itself all the same, as how sharp that is goes by its own pixels.
   Made of the whole photo it takes up to 13 bytes a pixel, a JPEG XL the most, so like the RAWs' developments those wait their turn (`thumb::in_turn`).
   A RAW's is made from its embedded picture, or from its development where it holds none or one that only fills a smaller of the spec's sizes, as the 128 × 96 one of a CHDK dump does, unless the development fails or comes out smaller still.
   Of 186 CC0 RAWs that develops 13 for the size of 256 px, 25 for 512 and 30 for 1024, in 6 to 740 ms each, and none whose picture is 640 px or longer (2026-12-26).
@@ -1629,6 +1632,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   Each item is filed under violetear's id, the server and the login, so removing an account removes its own password, its config table and its folders from the recent libraries.
   The config's `[[nextcloud]]` tables keep the server, the login, the user's id and the folders opened, and never a password, and a keyring that does not take the password says so once the folder opens, so the next opening signs in again.
   The keyring is asked only as a Nextcloud folder opens or an account signs in, the last library reopened at startup among them, and the drills pass their test password in directly, as no Secret Service answers on their private bus.
+  The keyring's own test and the drill that signs in again start a `gnome-keyring-daemon` on such a bus with a keyring in a scratch folder (`keyring::scratch`), which checks that nobody else answers there before anything is kept, and both are skipped where the daemon is not installed.
   A camera logged in to over Wi-Fi with Remember on keeps its password the same way, its address in place of the server and its user in place of the login, asked as it is picked in Connect over Wi-Fi… or logged in to (Camera).
   The one password a camera logs in to FTP Transfer with is kept the same way, `FTP Transfer` in place of the server, which no address can be, and asked as that first goes on after a start (user decision 2026-12-24).
   A locked keyring is unlocked in the desktop's own prompt, which comes only as FTP Transfer is turned on or a remembered camera is picked, and a prompt dismissed counts as a keyring that refuses.
