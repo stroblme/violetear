@@ -659,9 +659,10 @@
 //!   needs=<px> elsewhere=<beside|wrapped>`, the least the page needs and how the buttons of a
 //!   library elsewhere stand, exiting 1 where it needs more than the window has or a wide one wraps
 //!   (`windows.rs`).
-//! - `VIOLETEAR_BENCH_CONNECTING=1` with a folder and an `ssh` in `PATH` that never answers: picks
-//!   a library on a host in Open Recent, again from a second window and again in the first, and
-//!   prints `bench connecting windows=1 dialogs=1` where one connection alone is on its way, then
+//! - `VIOLETEAR_BENCH_CONNECTING=1` with a folder and an `ssh` in `PATH` that never answers: prints
+//!   `bench connecting typed` once an address in Open Remote Library connected by Return and Escape
+//!   closed it. It picks a library on a host in Open Recent, again from a second window and again
+//!   in the first, and prints `bench connecting windows=1 dialogs=1` where one connection alone is on its way, then
 //!   `bench connecting again=1` once the library is asked for again after a Cancel (`remote.rs`).
 //! - `VIOLETEAR_BENCH_ACROSS=1` with a folder inside `/tmp`: places the start screen beside the
 //!   library's window, drags tabs between the two through `build-aux/xtest.py` and prints `bench

@@ -76,6 +76,19 @@ pub fn ask(window: &Rc<Window>, address: Option<&str>, now: bool) {
     }
 }
 
+/// Turn `rows` insensitive while they are `held`, the keyboard going to what holds them first. An
+/// entry row that loses it by turning insensitive goes on blinking its cursor, which GTK warns of, and
+/// with the keyboard nowhere Escape would not close their dialog.
+pub fn hold(rows: &impl IsA<gtk::Widget>, held: bool) {
+    if held
+        && rows.focus_child().is_some()
+        && let Some(root) = rows.root()
+    {
+        root.set_focus(rows.parent().as_ref());
+    }
+    rows.set_sensitive(!held);
+}
+
 fn build(address: &str) -> Connect {
     let cancel = gtk::Button::with_mnemonic("_Cancel");
     let connect = gtk::Button::builder()
@@ -198,7 +211,7 @@ impl Connect {
         self.busy.set(true);
         self.connecting
             .replace(Some(window.connecting_to(&url.to_string())));
-        self.address.set_sensitive(false);
+        hold(&self.address, true);
         self.connect.set_sensitive(false);
         self.say("");
         self.progress.set_visible(true);
@@ -262,7 +275,7 @@ impl Connect {
         self.busy.set(false);
         self.connecting.take();
         self.progress.set_visible(false);
-        self.address.set_sensitive(true);
+        hold(&self.address, false);
         self.say(why);
         self.check_enabled();
         self.address.grab_focus();

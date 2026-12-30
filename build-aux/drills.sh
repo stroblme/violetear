@@ -471,8 +471,8 @@ drill_start() {
 
 # The ssh ahead in PATH answers nothing, so the connection stays on its way and reaches no host.
 drill_connecting() {
-	expect 'bench connecting again=1' "a second pick of a library on a host while it connects started a second connection, or one cancelled could not be asked for again" \
-		env VIOLETEAR_BENCH_CONNECTING=1 sh -c 'mkdir "$HEADLESS_DIR/bin" && printf "#!/bin/sh\nexec sleep 8\n" >"$HEADLESS_DIR/bin/ssh" && \
+	expect 'bench connecting again=1' "GTK warned of something as an address typed connected, Escape never closed that, a second pick of a library on a host while it connects started a second connection, or one cancelled could not be asked for again" \
+		env VIOLETEAR_BENCH_CONNECTING=1 G_DEBUG=fatal-warnings sh -c 'mkdir "$HEADLESS_DIR/bin" && printf "#!/bin/sh\nexec sleep 8\n" >"$HEADLESS_DIR/bin/ssh" && \
 			chmod +x "$HEADLESS_DIR/bin/ssh" && PATH="$HEADLESS_DIR/bin:$PATH" exec timeout 60 "$0" "$HEADLESS_DIR/library"' "$violetear"
 }
 

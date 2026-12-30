@@ -313,8 +313,10 @@ async fn save_as(window: &Rc<Window>, name: &str, item: &Item, root: &Path) {
     );
 }
 
-/// `VIOLETEAR_BENCH_CONNECTING`, with a folder and an `ssh` in `PATH` that never answers: picks a
-/// library on a host from Open Recent, picks it again from a second window and in the first,
+/// `VIOLETEAR_BENCH_CONNECTING`, with a folder and an `ssh` in `PATH` that never answers: types an
+/// address into Open Remote Library, connects by Return and closes it by Escape, where a warning of
+/// GTK's ends the launch, and prints `bench connecting typed`. Then it picks a library on a host
+/// from Open Recent, picks it again from a second window and in the first,
 /// and prints `bench connecting windows=1 dialogs=1` where the one connection stayed alone, the
 /// second window gone as it holds nothing, then `bench connecting again=1` once the connection
 /// cancelled is asked for again. It exits 1 otherwise.
@@ -330,6 +332,34 @@ pub fn connecting(window: &Rc<Window>) {
             windows.iter().map(|w| w.window.dialogs().n_items()).sum()
         };
         let pause = || glib::timeout_future(Duration::from_millis(1500));
+        // Return leaves the row insensitive with the keyboard in it, for longer than a blink of its
+        // cursor, at which GTK warns of an entry that never heard its focus go.
+        super::loupe::xtest("move 150 400; focus").await;
+        crate::connect::ask(&window, Some("ssh://nobody@host.invalid/typed"), false);
+        let row = || {
+            GtkWindowExt::focus(&window.window)?
+                .is::<gtk::Text>()
+                .then_some(())
+        };
+        soon(
+            &win,
+            10,
+            "connecting",
+            "the address never had the keyboard",
+            row,
+        )
+        .await;
+        super::loupe::xtest("key Return; sleep 1.5").await;
+        if dialogs() != 1 || row().is_some() {
+            fail("connecting", "Return never connected to the address typed");
+        }
+        super::loupe::xtest("key Escape").await;
+        let why = "Escape never closed the dialog that connects";
+        soon(&win, 10, "connecting", why, || {
+            (dialogs() == 0).then_some(())
+        })
+        .await;
+        println!("bench connecting typed");
         let _ = WidgetExt::activate_action(&window.window, "app.new-window", None);
         shell.open_recent(&window, ADDRESS, false);
         pause().await;
