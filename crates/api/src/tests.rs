@@ -496,6 +496,49 @@ fn a_long_answer_comes_in_parts_and_reads_whole() {
     assert_eq!(server.join().unwrap(), 2500usize.div_ceil(rpc::PART));
 }
 
+/// A call that works for long sends empty parts meanwhile, so the client hears that the host is busy,
+/// and they leave the answer as it is, a list or none.
+#[test]
+fn a_long_call_keeps_the_link_talking_until_it_answers() {
+    use std::io::{BufRead, Write};
+    let (server_in, client_out) = std::io::pipe().unwrap();
+    let (client_in, server_out) = std::io::pipe().unwrap();
+    let server = std::thread::spawn(move || {
+        let send = |line: Vec<u8>| (&server_out).write_all(&line).unwrap();
+        for line in std::io::BufReader::new(server_in).lines() {
+            let msg: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+            let Some(id) = msg.get("id") else { continue };
+            let (tell, told) = std::sync::mpsc::channel();
+            let part = |items: Vec<serde_json::Value>| {
+                tell.send(items.len()).unwrap();
+                send(rpc::part_line(id, items));
+            };
+            // It works until it has seen two of them.
+            let answer = rpc::busy_every(std::time::Duration::from_millis(1), &part, || {
+                for _ in 0..2 {
+                    let empty = told.recv_timeout(std::time::Duration::from_secs(30));
+                    assert_eq!(empty, Ok(0), "no empty part came as the call worked");
+                }
+                msg["params"].clone()
+            });
+            rpc::answer_lines(id, Ok(answer)).into_iter().for_each(send);
+        }
+    });
+    let (events, _heard) = std::sync::mpsc::channel();
+    let client = rpc::Client::new(
+        Box::new(client_out),
+        Box::new(client_in),
+        events,
+        String::new(),
+    );
+    for answer in [serde_json::json!([1, 2]), serde_json::json!({"photos": 3})] {
+        let got: serde_json::Value = client.call("duplicates", answer.clone()).unwrap();
+        assert_eq!(got, answer);
+    }
+    drop(client);
+    server.join().unwrap();
+}
+
 /// What the host's events say is coming goes photo by photo as each lands, starts anew with the
 /// next walk and goes whole with one cut short, before the window hears of any of it.
 #[test]

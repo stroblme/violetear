@@ -604,7 +604,7 @@ fn answer(host: &Host, msg: &Value, send: &(dyn Fn(Vec<u8>) + Sync)) {
 }
 
 /// A `part` notification of the answer to request `id`, holding `items` of its list.
-fn part_line(id: &Value, items: Vec<Value>) -> Vec<u8> {
+pub(crate) fn part_line(id: &Value, items: Vec<Value>) -> Vec<u8> {
     let params = json!({"id": id, "result": items});
     encode(&json!({"jsonrpc": "2.0", "method": "part", "params": params}))
 }
@@ -679,10 +679,19 @@ fn thumbnails(
 /// longer than the client's [`DEADLINE`], as a first find of duplicates reading every file that
 /// shares its size, keeps the link talking and is not taken for a lost one.
 fn busy<T>(part: &(dyn Fn(Vec<Value>) + Sync), work: impl FnOnce() -> T) -> T {
+    busy_every(PING, part, work)
+}
+
+/// [`busy`] with an empty part every `each`, as a test has it.
+pub(crate) fn busy_every<T>(
+    each: Duration,
+    part: &(dyn Fn(Vec<Value>) + Sync),
+    work: impl FnOnce() -> T,
+) -> T {
     let (done, finished) = channel::<()>();
     std::thread::scope(|scope| {
         scope.spawn(move || {
-            while let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(PING) {
+            while let Err(RecvTimeoutError::Timeout) = finished.recv_timeout(each) {
                 part(Vec::new());
             }
         });

@@ -81,6 +81,8 @@ impl RemoteLibrary {
         argv.push(ssh::serve_cmd(&ssh::server_path(&hash), &url.path));
         let lost = format!("lost the connection to {}", url.host);
         let cache = transfer::dir_for(url);
+        // ponytail: a server for each library, so two windows on one host each run one. A server
+        // that answers for several libraries is the upgrade where a host feels their memory.
         let opened = RemoteLibrary::spawn(ssh::command(&argv), ssh::no_ssh, shell, cache, lost);
         opened.map_err(|e| match e {
             Error::Refused(why) => {
