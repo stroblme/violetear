@@ -494,7 +494,7 @@ impl<'a> Folders<'a> {
 #[cfg(test)]
 mod tests {
     use super::super::run_by;
-    use super::super::tests::{TEMPLATE, card, empty, put};
+    use super::super::tests::{TEMPLATE, card, empty, put, refill};
     use super::*;
     use crate::exif;
     use std::sync::atomic::AtomicBool;
@@ -677,16 +677,15 @@ mod tests {
 
     #[test]
     fn a_plan_for_another_template_reads_nothing_read_before() {
-        use std::os::unix::fs::PermissionsExt;
         let (_tmp, dcim, library, day) = card();
         let scan = Scan::read(&dcim).unwrap();
         let first = scan.plan(&library, TEMPLATE).unwrap();
-        // A file read again, a photo or a sidecar, would now fail or compare as different.
-        for dir in [dcim.join("100CANON"), dcim.join("101CANON"), day] {
-            for entry in std::fs::read_dir(dir).unwrap() {
-                let none = std::fs::Permissions::from_mode(0o000);
-                std::fs::set_permissions(entry.unwrap().path(), none).unwrap();
-            }
+        // Each with bytes of its own, so one read again would tell another time or compare as
+        // different.
+        let dirs = [dcim.join("100CANON"), dcim.join("101CANON"), day];
+        let files = dirs.iter().flat_map(|dir| std::fs::read_dir(dir).unwrap());
+        for (n, file) in files.enumerate() {
+            refill(&file.unwrap().path(), n as u8);
         }
         assert_eq!(scan.plan(&library, TEMPLATE).unwrap(), first);
     }

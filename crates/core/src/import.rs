@@ -205,6 +205,7 @@ fn copy(item: &Item, opts: Options, copied: impl FnMut(u64) -> bool) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fs::Etag;
     use chrono::{NaiveDateTime, TimeZone as _};
     /// `text`, a local time as `2025-08-03 08:00:00`, as a file's mtime.
     pub(super) fn at(text: &str) -> SystemTime {
@@ -220,6 +221,15 @@ mod tests {
 
     pub(super) fn mtime(path: &Path) -> SystemTime {
         std::fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    /// Fill the file at `path` with `byte` under the etag it had, which nothing tells but a read.
+    pub(super) fn refill(path: &Path, byte: u8) {
+        let (etag, modified) = (Etag::of(path).unwrap(), mtime(path));
+        std::fs::write(path, vec![byte; etag.size as usize]).unwrap();
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(modified).unwrap();
+        assert_eq!(Etag::of(path).unwrap(), etag);
     }
 
     /// A card holding a RAW+JPEG pair, the JPEG with a sidecar, three JPEGs and in a second folder
