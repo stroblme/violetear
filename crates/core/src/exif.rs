@@ -108,13 +108,6 @@ fn size(exif: &mut Exif, file: &mut (impl Read + Seek)) {
     }
 }
 
-/// The fraction of its second a photo was taken in, as its camera writes the digits, and `None`
-/// for only zeros too, which a camera writes that does not know it.
-pub(crate) fn fraction(file: impl Read + Seek) -> Option<String> {
-    let exif = parse(&mut BufReader::new(file)).ok()?;
-    text(&exif, Tag::SubSecTimeOriginal).filter(|digits| !digits.trim_matches('0').is_empty())
-}
-
 /// Whether a photo's EXIF holds a thumbnail, as a camera writes one and a save of violetear's
 /// drops.
 pub(crate) fn thumbnail(file: impl Read + Seek) -> bool {
@@ -290,6 +283,9 @@ fn fill(exif: &::exif::Exif) -> Exif {
     };
     Exif {
         taken,
+        // Only zeros are what a camera writes that does not know it.
+        fraction: text(exif, Tag::SubSecTimeOriginal)
+            .filter(|digits| !digits.trim_matches('0').is_empty()),
         zone,
         make: text(exif, Tag::Make).unwrap_or_default(),
         model: text(exif, Tag::Model).unwrap_or_default(),
@@ -738,6 +734,7 @@ mod tests {
             Exif {
                 taken: NaiveDateTime::parse_from_str("2025-08-03 06:43:56", "%Y-%m-%d %H:%M:%S")
                     .ok(),
+                fraction: None,
                 zone: None,
                 make: "Canon".into(),
                 model: "Canon EOS R6".into(),

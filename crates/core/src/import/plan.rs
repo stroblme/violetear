@@ -10,15 +10,22 @@ use chrono::NaiveDateTime;
 use serde::{Deserialize, Serialize};
 
 use crate::fs::Etag;
-use crate::photo::{Kind, Photo};
+use crate::photo::{Exif, Kind, Photo};
 use crate::rename::{Fields, Group, Listings, Template, ext, groups, stem};
-use crate::{Error, Library, Query, Result, sidecar};
+use crate::{Error, Library, Query, Result, exif, sidecar};
 
 /// How much of a file [`Folders::same`] compares before reading it whole.
 const HEAD: u64 = 64 * 1024;
 
-/// The hash of each file compared, of its head or of it whole, with the etag it was read at.
-pub type Hashes = HashMap<(PathBuf, bool), (Etag, blake3::Hash)>;
+/// What was read of files, each with the etag it was read at, so none is read again until it
+/// changes.
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// The hash of each file compared, of its head or of it whole.
+    hashes: HashMap<(PathBuf, bool), (Etag, blake3::Hash)>,
+    /// The EXIF of each photo a tethered shot may belong to.
+    exif: HashMap<PathBuf, (Etag, Exif)>,
+}
 
 /// What an import does with each photo of its source, which [`run`](super::run) carries out.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -88,27 +95,44 @@ pub struct There {
     pub rel: String,
     pub size: u64,
     pub mtime_ns: i64,
-    /// A photo's capture time and camera, where the index there has read them of the file as it
-    /// is.
-    shot: Option<(NaiveDateTime, String)>,
+    /// A photo's capture time, camera and fraction of the second, where they are known of the file
+    /// as it is.
+    shot: Option<Shot>,
+}
+
+/// A photo's capture time, camera and fraction of the second.
+type Shot = (NaiveDateTime, String, Option<String>);
+
+fn shot(exif: &Exif) -> Option<Shot> {
+    Some((exif.taken?, exif.model.clone(), exif.fraction.clone()))
 }
 
 impl There {
-    /// The file at `rel` as a listing has it, `row` being the index's of the photo there.
-    pub fn new(rel: String, size: u64, mtime_ns: i64, row: Option<&Photo>) -> There {
-        let row = row.filter(|row| (row.size, row.mtime_ns) == (size, mtime_ns));
-        let shot = row.and_then(|row| Some((row.exif.taken?, row.exif.model.clone())));
-        There {
+    /// The file at `rel` as a listing has it, `row` being the index's of the photo there and `read`
+    /// reading the EXIF of one the index does not know as it is.
+    pub fn new<E>(
+        rel: String,
+        size: u64,
+        mtime_ns: i64,
+        row: Option<&Photo>,
+        read: impl FnOnce(&str) -> std::result::Result<Option<Exif>, E>,
+    ) -> std::result::Result<There, E> {
+        let shot = match row.filter(|row| (row.size, row.mtime_ns) == (size, mtime_ns)) {
+            Some(row) => shot(&row.exif),
+            None => read(&rel)?.as_ref().and_then(shot),
+        };
+        Ok(There {
             rel,
             size,
             mtime_ns,
             shot,
-        }
+        })
     }
 }
 
 /// The files in the folder `folder` of `library`, as the plan of an import from another machine
-/// looks at them, none for one not made yet.
+/// looks at them, none for one not made yet. A photo the index does not know as it is, as one that
+/// landed a moment ago, has its EXIF read.
 pub fn listed(library: &Library, folder: &str) -> Result<Vec<There>> {
     let rows = library.photos(folder, &Query::default())?;
     let rows: HashMap<&str, &Photo> = rows.iter().map(|row| (row.rel.as_str(), row)).collect();
@@ -129,7 +153,11 @@ pub fn listed(library: &Library, folder: &str) -> Result<Vec<There>> {
             folder => format!("{folder}/{name}"),
         };
         let (etag, row) = (Etag::from_meta(&meta), rows.get(rel.as_str()).copied());
-        there.push(There::new(rel, etag.size, etag.mtime_ns, row));
+        let read = |_: &str| {
+            let photo = Some(entry.path()).filter(|path| Kind::of(path).is_some());
+            Ok::<_, Error>(photo.and_then(|path| exif::read(&path).ok()))
+        };
+        there.push(There::new(rel, etag.size, etag.mtime_ns, row, read)?);
     }
     Ok(there)
 }
@@ -142,9 +170,9 @@ pub struct Scan {
     sizes: HashMap<PathBuf, u64>,
     /// Each photo's sidecar and Lightroom's, where they are there and belong to it.
     sidecars: HashMap<PathBuf, (Option<PathBuf>, Option<PathBuf>)>,
-    /// The hash of each file a plan compared, with the etag it was read at, so a plan for another
-    /// template reads again only a file that changed since.
-    hashes: Mutex<Hashes>,
+    /// What a plan read of the files it compared, so a plan for another template reads again only a
+    /// file that changed since.
+    seen: Mutex<Seen>,
 }
 
 impl Scan {
@@ -165,7 +193,7 @@ impl Scan {
             groups,
             sizes,
             sidecars,
-            hashes: Mutex::default(),
+            seen: Mutex::default(),
         })
     }
 
@@ -179,8 +207,13 @@ impl Scan {
     /// destination held by another file, by its name or its sidecars', or whose stem another photo
     /// holds or the plan gives another, takes the first suffix that frees every partner's.
     pub fn plan(&self, library: &Path, template: &str) -> Result<Plan> {
-        let folders = Folders::new(&self.hashes);
+        let folders = Folders::new(&self.seen);
         self.plan_in(library, &Template::parse(template)?, folders)
+    }
+
+    /// Whether a photo of the source is `size` bytes long, as one that arrived is where it lies.
+    pub fn has_size(&self, size: u64) -> bool {
+        self.sizes.values().any(|&s| s == size)
     }
 
     /// The folders `template` files the photos in, for the library elsewhere that
@@ -200,9 +233,9 @@ impl Scan {
     /// [`plan`](Self::plan) into a library elsewhere, whose [`folders`](Self::folders) for
     /// `template` hold `there`, each destination a path from its root.
     ///
-    /// No photo there is read, so one is a duplicate only where the file under its own name has
-    /// its size and its capture time and camera, or its mtime, which an import keeps. Any other is
-    /// copied, since a double is better than a lost photo.
+    /// No photo there is read whole, so one is a duplicate only where the file under its own name
+    /// has its size and its capture time and camera, or its mtime, which an import keeps, and the same
+    /// fraction of its second. Any other is copied, since a double is better than a lost photo.
     pub fn plan_elsewhere(&self, template: &str, there: Vec<There>) -> Result<Plan> {
         let mut listed: HashMap<PathBuf, HashMap<String, u64>> = (self.folders(template)?)
             .into_iter()
@@ -220,7 +253,7 @@ impl Scan {
         let folders = Folders {
             listed: Listings::of(listed),
             there: Some(held),
-            ..Folders::new(&self.hashes)
+            ..Folders::new(&self.seen)
         };
         self.plan_in(Path::new(""), &Template::parse(template)?, folders)
     }
@@ -358,8 +391,8 @@ pub(super) struct Folders<'a> {
     claimed: HashSet<PathBuf>,
     /// The stems the plan's copies take, each a path without its extension.
     stems: HashSet<PathBuf>,
-    /// The scan's hashes, which outlive the plan.
-    hashes: &'a Mutex<Hashes>,
+    /// What was read before, which outlives the plan.
+    seen: &'a Mutex<Seen>,
     /// The files of a library elsewhere by their paths, `None` for one here, whose files are read.
     there: Option<HashMap<PathBuf, There>>,
     /// The photo of the source each of the plan's duplicates stands for, by where it lies.
@@ -367,12 +400,12 @@ pub(super) struct Folders<'a> {
 }
 
 impl<'a> Folders<'a> {
-    pub(super) fn new(hashes: &'a Mutex<Hashes>) -> Folders<'a> {
+    pub(super) fn new(seen: &'a Mutex<Seen>) -> Folders<'a> {
         Folders {
             listed: Listings::default(),
             claimed: HashSet::new(),
             stems: HashSet::new(),
-            hashes,
+            seen,
             there: None,
             stands: HashMap::new(),
         }
@@ -428,10 +461,9 @@ impl<'a> Folders<'a> {
 
     /// Whether `held`, a file of the size of `file` in the folder of its destination `dest`, is the
     /// same photo: by its content here, and elsewhere by what is known of the one at `dest`, which
-    /// stands for one photo of the source and its twins, never for the next shot of a burst.
-    // ponytail: under a template without {name} a shot of the same second and size still passes for
-    // one that arrived and has left the card since. The fraction of the second would tell them
-    // apart once an index keeps it.
+    /// stands for one photo of the source and its twins, never for the next shot of a burst. The
+    /// fraction of its second tells a shot from another one that arrived and has left the source
+    /// since, though the camera gave them one mtime.
     fn holds(&self, file: &Path, held: &Path, dest: &Path, fields: &Fields) -> Result<bool> {
         let Some(there) = &self.there else {
             return self.same(file, held);
@@ -442,11 +474,18 @@ impl<'a> Folders<'a> {
         if let Some(twin) = self.stands.get(held) {
             return self.same(file, twin);
         }
+        if let Some((taken, _, fraction)) = &there.shot
+            && (taken, fraction) != (&fields.taken, &fields.fraction)
+        {
+            // A pair goes by its JPEG's fields, while its RAW may tell its shot otherwise.
+            let own = self.exif(file)?;
+            if own.fraction != *fraction || (fraction.is_some() && own.taken != Some(*taken)) {
+                return Ok(false);
+            }
+        }
         // A server may keep whole seconds alone.
         let second = |mtime_ns: i64| mtime_ns.div_euclid(1_000_000_000);
-        let shot = |(taken, camera): &(NaiveDateTime, String)| {
-            (*taken, camera) == (fields.taken, &fields.camera)
-        };
+        let shot = |(taken, camera, _): &Shot| (taken, camera) == (&fields.taken, &fields.camera);
         Ok(there.shot.as_ref().is_some_and(shot)
             || second(there.mtime_ns) == second(Etag::of(file)?.mtime_ns))
     }
@@ -469,9 +508,9 @@ impl<'a> Folders<'a> {
     fn hash(&self, path: &Path, whole: bool) -> Result<blake3::Hash> {
         let etag = Etag::of(path)?;
         // One plan runs at a time, so the lock is held while a file is read.
-        let mut hashes = self.hashes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
         let key = (path.to_path_buf(), whole);
-        if let Some(&(at, hash)) = hashes.get(&key)
+        if let Some(&(at, hash)) = seen.hashes.get(&key)
             && at == etag
         {
             return Ok(hash);
@@ -486,17 +525,31 @@ impl<'a> Folders<'a> {
                 blake3::hash(&head)
             }
         };
-        hashes.insert(key, (etag, hash));
+        seen.hashes.insert(key, (etag, hash));
         Ok(hash)
+    }
+
+    /// The EXIF of the photo at `path`, read again only once its etag changes.
+    pub(super) fn exif(&self, path: &Path) -> Result<Exif> {
+        let etag = Etag::of(path)?;
+        let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some((at, exif)) = seen.exif.get(path)
+            && *at == etag
+        {
+            return Ok(exif.clone());
+        }
+        let exif = exif::read(path)?;
+        (seen.exif).insert(path.to_path_buf(), (etag, exif.clone()));
+        Ok(exif)
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::run_by;
-    use super::super::tests::{TEMPLATE, card, empty, put, refill};
+    use super::super::shot::tests::shot;
+    use super::super::tests::{TEMPLATE, at, card, empty, put, refill};
+    use super::super::{Held, run_by};
     use super::*;
-    use crate::exif;
     use std::sync::atomic::AtomicBool;
     use std::time::SystemTime;
 
@@ -508,7 +561,8 @@ mod tests {
                 let path = entry.unwrap().path();
                 let etag = Etag::of(&path).unwrap();
                 let rel = path.strip_prefix(library).unwrap().display().to_string();
-                There::new(rel, etag.size, etag.mtime_ns, row(&path).as_ref())
+                let unread = |_: &str| Ok::<_, Error>(None);
+                There::new(rel, etag.size, etag.mtime_ns, row(&path).as_ref(), unread).unwrap()
             })
             .collect()
     }
@@ -600,7 +654,9 @@ mod tests {
         }
         let scan = Scan::read(tmp.path()).unwrap();
         let mtime_ns = Etag::of(&tmp.path().join("1.NEF")).unwrap().mtime_ns;
-        let there = |rel: &str| There::new(rel.into(), 3, mtime_ns, None);
+        let there = |rel: &str| {
+            There::new(rel.into(), 3, mtime_ns, None, |_| Ok::<_, Error>(None)).unwrap()
+        };
         let plan = |there| {
             let plan = scan.plan_elsewhere("{year}-{month}", there).unwrap();
             let files = plan.files.into_iter();
@@ -618,6 +674,73 @@ mod tests {
             plan(vec![there("2025-08.NEF"), there("2025-08-1.NEF")]),
             [one.clone(), two(Action::Duplicate), one]
         );
+    }
+
+    /// The shot `name` of that fraction of a second in `dir`, with one mtime for all, and its size.
+    fn file(dir: &Path, name: &str, fraction: &str) -> usize {
+        let (_, Held::Bytes(bytes)) = shot(name, "56", fraction) else {
+            unreachable!()
+        };
+        std::fs::write(dir.join(name), &bytes).unwrap();
+        let file = std::fs::File::options().write(true).open(dir.join(name));
+        (file.unwrap().set_modified(at("2025-08-03 06:43:58"))).unwrap();
+        bytes.len()
+    }
+
+    /// Three RAWs of a burst, alike in second, size and mtime, under a template without the name. A
+    /// shot that arrived is skipped, whether the index there has read it or the file landed since,
+    /// and each of the others is sent though the one that arrived has left the card.
+    #[test]
+    fn a_shot_of_a_burst_is_no_duplicate_of_one_that_arrived_and_left_the_card() {
+        let (tmp, card, root) = empty();
+        let day = root.join("2025-08");
+        std::fs::create_dir(&day).unwrap();
+        let template = "{year}-{month}/{hour}{minute}{second}";
+        // One taken right on its second tells no fraction, and the others of its burst tell theirs.
+        for (indexed, first) in [(true, "100"), (false, "100"), (true, "000")] {
+            let burst = [("1.ARW", first), ("2.ARW", "200"), ("3.ARW", "300")];
+            let cache = tmp.path().join(format!("cache-{indexed}-{first}"));
+            let _ = std::fs::remove_file(day.join("064356.ARW"));
+            let unread = Library::open_once_at(&root, &cache).unwrap();
+            let size = file(&day, "1.ARW", first);
+            std::fs::rename(day.join("1.ARW"), day.join("064356.ARW")).unwrap();
+            let library = match indexed {
+                true => Library::open_once_at(&root, &cache).unwrap(),
+                false => unread,
+            };
+            assert_eq!(
+                library.photos("2025-08", &Query::default()).unwrap().len(),
+                usize::from(indexed)
+            );
+            for (name, fraction) in burst {
+                assert_eq!(file(&card, name, fraction), size);
+                let scan = Scan::read(&card).unwrap();
+                let there = super::listed(&library, "2025-08").unwrap();
+                let plan = scan.plan_elsewhere(template, there).unwrap();
+                let gone = (plan.files[0].action, plan.files[0].dest.to_str().unwrap());
+                let expected = match name {
+                    "1.ARW" => (Action::Duplicate, "2025-08/064356.ARW"),
+                    _ => (Action::Suffixed, "2025-08/064356-1.ARW"),
+                };
+                assert_eq!(gone, expected, "{name}, indexed {indexed}, {first}");
+                std::fs::remove_file(card.join(name)).unwrap();
+            }
+        }
+    }
+
+    /// A pair goes by its JPEG's fields, while its RAW may tell another fraction, as a phone's does.
+    #[test]
+    fn a_raw_that_tells_another_fraction_than_its_jpeg_is_a_duplicate_once_it_arrived() {
+        let (tmp, card, root) = empty();
+        for dir in [&card, &root] {
+            file(dir, "1.JPG", "100");
+            file(dir, "1.ARW", "200");
+        }
+        let library = Library::open_once_at(&root, &tmp.path().join("cache")).unwrap();
+        let there = super::listed(&library, "").unwrap();
+        let plan = (Scan::read(&card).unwrap().plan_elsewhere("{name}", there)).unwrap();
+        let actions: Vec<_> = plan.files.iter().map(|file| file.action).collect();
+        assert_eq!(actions, [Action::Duplicate; 2]);
     }
 
     #[test]

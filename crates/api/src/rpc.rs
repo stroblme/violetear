@@ -767,7 +767,7 @@ fn dispatch(
                 if !folder.is_empty() {
                     host.inside(folder)?;
                 }
-                there.extend(import::listed(library, folder)?);
+                there.extend(busy(part, || import::listed(library, folder))?);
             }
             ok(Ok(there))
         }

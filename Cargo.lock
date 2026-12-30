@@ -5360,6 +5360,7 @@ dependencies = [
  "base64",
  "blake3",
  "chrono",
+ "image",
  "percent-encoding",
  "roxmltree 0.21.3",
  "rusqlite",

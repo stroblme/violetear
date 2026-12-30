@@ -13,12 +13,11 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
-use chrono::NaiveDateTime;
 use violetear_api::{Error, to_core};
 use violetear_core::fs::Etag;
 use violetear_core::index::Index;
 use violetear_core::rename::{self, Files};
-use violetear_core::{Result, sidecar};
+use violetear_core::{Exif, Result, sidecar};
 
 use crate::http::{Entry, Server};
 use crate::lock;
@@ -137,9 +136,8 @@ impl Files for Moves<'_> {
         })
     }
 
-    fn taken(&self, photo: &Path) -> Option<(NaiveDateTime, String)> {
-        let exif = lock(self.index?).photo_at(&rel(photo)).ok()??.exif;
-        Some((exif.taken?, exif.model))
+    fn exif(&self, photo: &Path) -> Option<Exif> {
+        Some(lock(self.index?).photo_at(&rel(photo)).ok()??.exif)
     }
 
     fn mtime(&self, photo: &Path) -> Result<SystemTime> {

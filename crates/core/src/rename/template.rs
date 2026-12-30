@@ -13,7 +13,7 @@ use chrono::{DateTime, Datelike as _, Local, NaiveDateTime, Timelike as _};
 use rayon::prelude::*;
 
 use super::{Disk, Files};
-use crate::photo::Kind;
+use crate::photo::{Exif, Kind};
 use crate::{Error, Result};
 
 /// One piece of a template: literal text or the value a token names.
@@ -49,6 +49,8 @@ pub(crate) struct Fields {
     pub name: String,
     /// The capture time, from EXIF or else the file's mtime.
     pub taken: NaiveDateTime,
+    /// The fraction of that second, `None` where the EXIF tells none, which no token names.
+    pub fraction: Option<String>,
     /// The camera's model as EXIF spells it, empty where none is named.
     pub camera: String,
     /// The place in capture order, from 1.
@@ -180,13 +182,13 @@ pub(crate) fn groups(photos: Vec<PathBuf>) -> Result<Vec<Group>> {
 
 /// [`groups`] of photos that are `on` a server or the disk.
 pub(crate) fn groups_in(photos: Vec<PathBuf>, on: &impl Files) -> Result<Vec<Group>> {
-    groups_by(photos, |photo| on.taken(photo), |photo| on.mtime(photo))
+    groups_by(photos, |photo| on.exif(photo), |photo| on.mtime(photo))
 }
 
-/// [`groups`] of photos whose capture time and camera `taken` tells, and whose mtime `mtime`.
+/// [`groups`] of photos whose EXIF `exif` tells, and whose mtime `mtime`.
 pub(crate) fn groups_by(
     photos: Vec<PathBuf>,
-    taken: impl Fn(&Path) -> Option<(NaiveDateTime, String)> + Sync,
+    exif: impl Fn(&Path) -> Option<Exif> + Sync,
     mtime: impl Fn(&Path) -> Result<SystemTime> + Sync,
 ) -> Result<Vec<Group>> {
     let mut by_stem: BTreeMap<(PathBuf, String), Vec<PathBuf>> = BTreeMap::new();
@@ -201,11 +203,15 @@ pub(crate) fn groups_by(
         .into_par_iter()
         .map(|((_, name), mut files)| {
             files.sort_by_key(|f| (Kind::of(f) != Some(Kind::Image), f.clone()));
-            let (taken, camera) = match files.iter().find_map(|f| taken(f)) {
+            let told = |f: &PathBuf| {
+                let exif = exif(f)?;
+                Some((exif.taken?, exif.fraction, exif.model))
+            };
+            let (taken, fraction, camera) = match files.iter().find_map(told) {
                 Some(found) => found,
                 None => {
                     let modified = DateTime::<Local>::from(mtime(&files[0])?);
-                    (modified.naive_local(), String::new())
+                    (modified.naive_local(), None, String::new())
                 }
             };
             Ok(Group {
@@ -213,6 +219,7 @@ pub(crate) fn groups_by(
                 fields: Fields {
                     name,
                     taken,
+                    fraction,
                     camera,
                     seq: 0,
                 },
@@ -252,6 +259,7 @@ mod tests {
             name: "IMG_0042".into(),
             taken: NaiveDateTime::parse_from_str("2025-08-03 06:04:09", "%Y-%m-%d %H:%M:%S")
                 .unwrap(),
+            fraction: None,
             camera: "Canon EOS R6/II: \"mk2\"".into(),
             seq: 7,
         };

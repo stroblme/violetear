@@ -828,10 +828,7 @@ impl NameFields {
     pub fn of(photos: &HashMap<PathBuf, Photo>) -> NameFields {
         let groups = rename::groups_by(
             photos.keys().cloned().collect(),
-            |photo| {
-                let exif = &photos[photo].exif;
-                Some((exif.taken?, exif.model.clone()))
-            },
+            |photo| Some(photos[photo].exif.clone()),
             |photo| {
                 let since = Duration::from_nanos(photos[photo].mtime_ns.max(0) as u64);
                 Ok(SystemTime::UNIX_EPOCH + since)

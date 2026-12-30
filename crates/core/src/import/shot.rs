@@ -6,7 +6,7 @@ use std::io::Cursor;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use super::plan::{Folders, Hashes, name_free};
+use super::plan::{Folders, Seen, name_free};
 use crate::photo::{Exif, Kind};
 use crate::rename::{Fields, Listings, Template, ext, stem};
 use crate::{Error, Result, exif};
@@ -42,7 +42,7 @@ pub enum Held {
 ///
 /// An upload or a file of the card whose content the folder it would land in holds already, as one a
 /// camera sends again after its link dropped before the answer, is let go of, and its partner lands
-/// beside the photo found where it can. `hashes` keeps what was read for that, for the next shots.
+/// beside the photo found where it can. `seen` keeps what was read for that, for the next shots.
 /// A file that comes alone lands beside its [`partner`], which landed before it.
 ///
 /// A JPEG whose camera's copy in another size lies in the folder already ([`other_size`]) takes
@@ -55,7 +55,7 @@ pub fn land_shot(
     files: &[(String, Held)],
     camera: &str,
     next: &mut usize,
-    hashes: &Mutex<Hashes>,
+    seen: &Mutex<Seen>,
     trash: Option<Trash>,
 ) -> Result<Vec<PathBuf>> {
     let template = Template::parse(template)?;
@@ -72,14 +72,15 @@ pub fn land_shot(
             Held::Bytes(bytes) | Held::Fetched(bytes) => exif::read_head(bytes).0,
             Held::File(path) => exif::read(path).ok()?,
         };
-        Some((exif.taken?, exif.model))
+        Some((exif.taken?, exif.fraction, exif.model))
     });
     let told = exif.is_some();
-    let (taken, model) =
-        exif.unwrap_or_else(|| (chrono::Local::now().naive_local(), String::new()));
+    let (taken, fraction, model) =
+        exif.unwrap_or_else(|| (chrono::Local::now().naive_local(), None, String::new()));
     let fields = Fields {
         name: stem(Path::new(&first.0)),
         taken,
+        fraction,
         camera: if model.is_empty() {
             camera.into()
         } else {
@@ -87,7 +88,7 @@ pub fn land_shot(
         },
         seq: (*next).max(1),
     };
-    let mut folders = Folders::new(hashes);
+    let mut folders = Folders::new(seen);
     let (mut again, mut found, mut small) = (Vec::new(), None, None);
     for (name, held) in &files {
         let dest = folder.join(template.render(&fields, &ext(Path::new(name)), 0)?);
@@ -103,7 +104,7 @@ pub fn land_shot(
             }
         };
         let sized = match (&copy, told) {
-            (None, true) => other_size(&mut folders.listed, &dest, held, &fields)?,
+            (None, true) => other_size(&mut folders, &dest, held, &fields)?,
             _ => None,
         };
         if copy.is_some() {
@@ -121,7 +122,7 @@ pub fn land_shot(
             }
             found = Some(there);
         } else if told && files.len() == 1 {
-            found = partner(&mut folders.listed, &dest, held, &fields)?;
+            found = partner(&mut folders, &dest, &fields)?;
         }
     }
     let (again, files): (Vec<_>, Vec<_>) =
@@ -150,20 +151,13 @@ pub fn land_shot(
     Ok(landed)
 }
 
-/// The photo of the shot `fields` describes that landed before the one `held` holds came, as a RAW
+/// The photo of the shot `fields` describes that landed before the one for `dest` came, as a RAW
 /// the camera sent late has a JPEG: in `dest`'s folder, of the other kind, with no file of `dest`'s
 /// extension beside it, and taken by the same camera at the same time.
 ///
 /// A burst has several shots within the second EXIF tells, so the fraction of it has to agree too.
 /// Where one of the two tells none, the camera's name for the shot does, if `dest` holds it.
-// ponytail: under a template without {name} each such photo of the folder has its EXIF read, so
-// remember what landed if a folder of lone photos ever holds a shot up.
-fn partner(
-    listed: &mut Listings,
-    dest: &Path,
-    held: &Held,
-    fields: &Fields,
-) -> Result<Option<PathBuf>> {
+fn partner(folders: &mut Folders, dest: &Path, fields: &Fields) -> Result<Option<PathBuf>> {
     let other = match Kind::of(dest) {
         Some(Kind::Image) => Kind::Raw,
         Some(Kind::Raw) => Kind::Image,
@@ -172,7 +166,7 @@ fn partner(
     let (dir, ext) = (dest.parent().unwrap_or(dest), ext(dest));
     // The camera's names are all of one length, so none holds another.
     let named = stem(dest).contains(&fields.name);
-    let listing = listed.listing(dir)?;
+    let listing = folders.listed.listing(dir)?;
     let mut alone: Vec<PathBuf> = (listing.keys())
         .map(Path::new)
         // A hidden one is an upload that has not landed.
@@ -182,34 +176,20 @@ fn partner(
         .map(|there| dir.join(there))
         .collect();
     alone.sort();
-    let fraction = fraction_of(held);
-    Ok(alone.into_iter().find(|there| {
-        exif::read(there).is_ok_and(|its| same_shot(there, &its, fields, &fraction, named))
+    Ok((alone.into_iter()).find(|there| {
+        folders
+            .exif(there)
+            .is_ok_and(|its| same_shot(&its, fields, named))
     }))
 }
 
-/// The fraction of its second the photo `held` holds was taken in ([`exif::fraction`]).
-fn fraction_of(held: &Held) -> Option<String> {
-    match held {
-        Held::Bytes(bytes) | Held::Fetched(bytes) => exif::fraction(Cursor::new(bytes)),
-        Held::File(path) => std::fs::File::open(path).ok().and_then(exif::fraction),
-    }
-}
-
-/// Whether the photo at `there`, whose EXIF is `its`, is of the shot `fields` describes, taken in
-/// the fraction `fraction` of its second: by the same camera at the same time, and in the same
-/// fraction where both tell one, else only where both bear the camera's name for it (`named`).
-fn same_shot(
-    there: &Path,
-    its: &Exif,
-    fields: &Fields,
-    fraction: &Option<String>,
-    named: bool,
-) -> bool {
-    let open = std::fs::File::open(there).ok();
+/// Whether the photo whose EXIF is `its` is of the shot `fields` describes: by the same camera at
+/// the same time, and in the same fraction of its second where both tell one, else only where both
+/// bear the camera's name for it (`named`).
+fn same_shot(its: &Exif, fields: &Fields, named: bool) -> bool {
     (its.taken == Some(fields.taken) && its.model == fields.camera)
-        && match (fraction, open.and_then(exif::fraction)) {
-            (Some(ours), Some(its)) => *ours == its,
+        && match (&fields.fraction, &its.fraction) {
+            (Some(ours), Some(its)) => ours == its,
             _ => named,
         }
 }
@@ -265,7 +245,7 @@ impl Looks {
 /// has them. A small copy saved over in violetear differs in both, so it is no camera's copy. One
 /// that went to the Trash counts where its copy lies beside its name ([`SMALL`]).
 fn other_size(
-    listed: &mut Listings,
+    folders: &mut Folders,
     dest: &Path,
     held: &Held,
     fields: &Fields,
@@ -280,7 +260,7 @@ fn other_size(
     }
     let dir = dest.parent().unwrap_or(dest);
     let named = stem(dest).contains(&fields.name);
-    let listing = listed.listing(dir)?;
+    let listing = folders.listed.listing(dir)?;
     // Each JPEG by its name, with the file that holds it.
     let mut held_by: Vec<(PathBuf, PathBuf)> = (listing.keys())
         .filter_map(|name| match name.strip_prefix(SMALL) {
@@ -293,12 +273,11 @@ fn other_size(
         .filter(|(there, _)| jpeg(there) && (!named || stem(there).contains(&fields.name)))
         .collect();
     held_by.sort();
-    let fraction = fraction_of(held);
-    // ponytail: under a template without {name} each JPEG of the folder has its EXIF read, as
-    // `partner` reads its candidates', so remember what landed if a large folder holds a shot up.
     let shots: Vec<_> = (held_by.into_iter())
         .filter(|(_, file)| {
-            exif::read(file).is_ok_and(|its| same_shot(file, &its, fields, &fraction, named))
+            folders
+                .exif(file)
+                .is_ok_and(|its| same_shot(&its, fields, named))
         })
         .collect();
     if shots.is_empty() {
@@ -510,8 +489,8 @@ fn place(held: &Held, dest: &Path) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::super::tests::put;
+pub(super) mod tests {
+    use super::super::tests::{put, refill};
     use super::*;
 
     #[test]
@@ -565,7 +544,7 @@ mod tests {
     }
 
     /// A photo of an a7C II taken in `second` and `fraction` of it, as its EXIF says.
-    fn shot(name: &str, second: &str, fraction: &str) -> (String, Held) {
+    pub(in super::super) fn shot(name: &str, second: &str, fraction: &str) -> (String, Held) {
         use ::exif::{Field, In, Tag, Value, experimental::Writer};
         let fields = [
             (Tag::Model, "ILCE-7CM2"),
@@ -634,6 +613,35 @@ mod tests {
             let landed = land_shot(folder, template, &file, "", &mut 1, &Mutex::default(), None);
             assert_eq!(landed.unwrap(), [folder.join(expected)]);
         }
+    }
+
+    /// A session reads a photo of the folder once until it changes, and a RAW of a burst joins its
+    /// own JPEG alone all the same.
+    #[test]
+    fn a_session_reads_a_photo_again_only_once_it_changed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let folder = tmp.path();
+        let (mut next, seen) = (1, Mutex::default());
+        let mut land = |name, fraction, expected: &str| {
+            let file = [shot(name, "00", fraction)];
+            let landed = land_shot(folder, "{seq:3}", &file, "", &mut next, &seen, None);
+            assert_eq!(landed.unwrap(), [folder.join(expected)]);
+        };
+        land("DSC00001.JPG", "100", "001.JPG");
+        land("DSC00002.JPG", "200", "002.JPG");
+        land("DSC00003.JPG", "300", "003.JPG");
+        // Only what was read of it before still tells its shot.
+        refill(&folder.join("001.JPG"), 0);
+        land("DSC00001.ARW", "100", "001.ARW");
+        // Another photo in the place of the second, as from another program.
+        let (_, Held::Bytes(other)) = shot("DSC00004.JPG", "00", "400") else {
+            unreachable!()
+        };
+        std::fs::remove_file(folder.join("002.JPG")).unwrap();
+        std::fs::write(folder.join("002.JPG"), other).unwrap();
+        land("DSC00002.ARW", "200", "004.ARW");
+        land("DSC00004.ARW", "400", "002.ARW");
+        land("DSC00003.ARW", "300", "003.ARW");
     }
 
     #[test]

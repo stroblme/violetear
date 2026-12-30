@@ -141,6 +141,8 @@ impl Meta {
 pub struct Exif {
     /// The camera's clock, in no zone.
     pub taken: Option<NaiveDateTime>,
+    /// The fraction of `taken`'s second, as the camera writes its digits.
+    pub fraction: Option<String>,
     /// The zone `taken` was in, where the EXIF names it (`OffsetTimeOriginal`) or a video does.
     #[serde(with = "zone")]
     pub zone: Option<FixedOffset>,

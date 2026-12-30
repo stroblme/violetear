@@ -17,10 +17,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
-use chrono::NaiveDateTime;
-
 use crate::fs::Etag;
-use crate::photo::Kind;
+use crate::photo::{Exif, Kind};
 use crate::{Error, Result, exif, sidecar};
 
 /// The renames of one batch, which [`run`] makes.
@@ -69,8 +67,8 @@ pub trait Files: Sync {
 
     /// What the folder `dir` holds, the size of each by its name, and nothing for one not made yet.
     fn sizes(&self, dir: &Path) -> Result<HashMap<String, u64>>;
-    /// When `photo` was taken and the camera's model, `None` where it does not say when.
-    fn taken(&self, photo: &Path) -> Option<(NaiveDateTime, String)>;
+    /// What `photo` embeds, `None` where that is not known.
+    fn exif(&self, photo: &Path) -> Option<Exif>;
     /// The mtime of `photo`.
     fn mtime(&self, photo: &Path) -> Result<SystemTime>;
     /// Lightroom's sidecar of the RAW `photo` where it has one of its own ([`sidecar::lightroom_in`]).
@@ -135,9 +133,8 @@ impl Files for Disk {
         Ok(sizes)
     }
 
-    fn taken(&self, photo: &Path) -> Option<(NaiveDateTime, String)> {
-        let exif = exif::read(photo).ok()?;
-        Some((exif.taken?, exif.model))
+    fn exif(&self, photo: &Path) -> Option<Exif> {
+        exif::read(photo).ok()
     }
 
     fn mtime(&self, photo: &Path) -> Result<SystemTime> {

@@ -37,9 +37,10 @@ pub use vectors::{Vector, content_path_in, put_hash, put_vector};
 /// preview, 11 reads when an MKV, a WebM and an AVI were filmed, names a RAW's camera as its file
 /// does and reads the size of a HEIF, an AVIF and a RAW, 12 keeps when a photo counts as taken and
 /// reads the size a HEIF or an AVIF is cropped to, 13 reads what a CRW's records say and the size of
-/// a RAW whose photosites are not square, and 14 came with the decoding of HEIF, AVIF and JPEG XL,
-/// which the analysis pass had left unmeasured, and reads a JPEG XL's size and EXIF.
-const SCHEMA_VERSION: i64 = 14;
+/// a RAW whose photosites are not square, 14 came with the decoding of HEIF, AVIF and JPEG XL, which
+/// the analysis pass had left unmeasured, and reads a JPEG XL's size and EXIF, and 15 keeps the
+/// fraction of the second a photo was taken in.
+const SCHEMA_VERSION: i64 = 15;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.
@@ -57,6 +58,8 @@ CREATE TABLE photos(
     xmp_mtime_ns INTEGER,
     -- Milliseconds since 1970 as if the capture time were UTC, since EXIF names no zone.
     taken        INTEGER,
+    -- The digits of the fraction of that second, NULL where the camera tells none.
+    fraction     TEXT,
     -- When it counts as taken in a listing, a search and the timeline: `taken`, or where that is
     -- NULL, as for a RAW of a camera rawler does not know, the earliest of its partners', the
     -- files of its folder that share its stem (`date_partners`).
@@ -128,8 +131,8 @@ const COLUMNS: &str = "rel, kind, size, mtime_ns, taken, make, model, lens, foca
      exposure_s, iso, IFNULL(xmp_lat, lat), IFNULL(xmp_lon, lon), orientation, width, height, \
      rating, flag, label, caption, title, \
      (SELECT group_concat(tag, char(31)) FROM tags WHERE photo = photos.id), \
-     zone, xmp_lat, xmp_lon, xmp_ele, copyright, xmp_copyright";
-const WIDTH: usize = 29;
+     zone, xmp_lat, xmp_lon, xmp_ele, copyright, xmp_copyright, fraction";
+const WIDTH: usize = 30;
 
 /// The condition that a row has a place, from its sidecar or its EXIF.
 const LOCATED: &str = "(xmp_lat IS NOT NULL OR lat IS NOT NULL)";
@@ -750,9 +753,9 @@ pub fn put_all(tx: &Transaction, files: &[(&File, &Exif, &Meta)]) -> Result<()> 
         "INSERT INTO photos(rel, folder, name, kind, size, mtime_ns, ino, xmp_mtime_ns, taken,
              make, model, lens, focal_mm, aperture, exposure_s, iso, lat, lon, orientation, width,
              height, rating, flag, label, caption, title, zone, xmp_lat, xmp_lon, xmp_ele,
-             copyright, xmp_copyright, dated, blake3)
+             copyright, xmp_copyright, dated, fraction, blake3)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33,
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34,
              (SELECT blake3 FROM hashed WHERE rel = ?1 AND size = ?5 AND mtime_ns = ?6))
          ON CONFLICT(rel) DO UPDATE SET kind = excluded.kind, size = excluded.size,
              mtime_ns = excluded.mtime_ns, ino = excluded.ino,
@@ -766,6 +769,7 @@ pub fn put_all(tx: &Transaction, files: &[(&File, &Exif, &Meta)]) -> Result<()> 
              zone = excluded.zone, xmp_lat = excluded.xmp_lat, xmp_lon = excluded.xmp_lon,
              xmp_ele = excluded.xmp_ele, copyright = excluded.copyright,
              xmp_copyright = excluded.xmp_copyright, dated = excluded.dated,
+             fraction = excluded.fraction,
              blake3 = CASE WHEN size = excluded.size AND mtime_ns = excluded.mtime_ns
                  THEN blake3 END",
     )?;
@@ -807,6 +811,7 @@ pub fn put_all(tx: &Transaction, files: &[(&File, &Exif, &Meta)]) -> Result<()> 
             exif.copyright,
             meta.copyright,
             dated.map(millis),
+            exif.fraction,
         ])?;
         if there.contains(&file.rel) || !meta.tags.is_empty() {
             // Not by a `RETURNING id`, which nearly doubles the time all rows take to write.
@@ -978,6 +983,7 @@ fn photo(r: &rusqlite::Row) -> rusqlite::Result<Photo> {
         mtime_ns: r.get(3)?,
         exif: Exif {
             taken: r.get::<_, Option<i64>>(4)?.and_then(taken),
+            fraction: r.get(29)?,
             zone: r.get::<_, Option<i32>>(23)?.and_then(FixedOffset::east_opt),
             make: r.get(5)?,
             model: r.get(6)?,

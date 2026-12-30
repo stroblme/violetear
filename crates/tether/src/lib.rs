@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 use violetear_camera::card::{ARW, File, JPEG, Shot as CardShot};
 use violetear_camera::ftp::{Heard, Receiver, Transfer, Upload, left};
 use violetear_camera::{Frame, Prop, SETTINGS, Shot, Transport, Value};
-use violetear_core::import::{Hashes, Held, Trash, land_shot};
+use violetear_core::import::{Held, Seen, Trash, land_shot};
 use violetear_core::{Error, Kind};
 
 /// How long a poll waits for the camera's news, which a press of Shoot waits behind at most.
@@ -161,8 +161,8 @@ pub struct Landing {
     next: usize,
     /// The shots that wait, the oldest first, each with the camera it came from.
     waiting: VecDeque<(Vec<(String, Held)>, String)>,
-    /// What was read of the folder to tell an upload sent again.
-    hashes: Mutex<Hashes>,
+    /// What was read of the folder to tell an upload sent again and the photo a file belongs to.
+    seen: Mutex<Seen>,
     /// Whether a session's RAW files are let go of.
     no_raws: bool,
     /// What takes a small copy to the Trash where its original takes its place, which keeps both
@@ -179,7 +179,7 @@ impl Landing {
             template,
             next: 1,
             waiting: VecDeque::new(),
-            hashes: Mutex::default(),
+            seen: Mutex::default(),
             no_raws: false,
             trash: None,
             fetch: Fetch::default(),
@@ -297,18 +297,9 @@ impl Landing {
                 self.waiting.pop_front();
                 continue;
             }
-            let (folder, hashes, trash) = (&self.folder, &self.hashes, self.trash);
-            let mut land = |template| {
-                land_shot(
-                    folder,
-                    template,
-                    files,
-                    camera,
-                    &mut self.next,
-                    hashes,
-                    trash,
-                )
-            };
+            let (folder, seen, trash) = (&self.folder, &self.seen, self.trash);
+            let mut land =
+                |template| land_shot(folder, template, files, camera, &mut self.next, seen, trash);
             let landed = match land(&self.template) {
                 // A template edited by hand that does not read never keeps a shot waiting, so it
                 // lands under the camera's name.

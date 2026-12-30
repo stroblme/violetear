@@ -885,6 +885,7 @@ fn fill(meta: &RawMetadata) -> Exif {
         .unwrap_or_default();
     Exif {
         taken,
+        fraction: None,
         zone,
         make: meta.make.trim().to_string(),
         model: meta.model.trim().to_string(),

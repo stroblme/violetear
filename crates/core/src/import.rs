@@ -7,7 +7,7 @@
 mod plan;
 mod shot;
 
-pub use plan::{Action, Hashes, Item, Plan, Scan, There, listed, plan};
+pub use plan::{Action, Item, Plan, Scan, Seen, There, listed, plan};
 pub(crate) use shot::SMALL;
 pub use shot::{Held, Trash, land_shot};
 

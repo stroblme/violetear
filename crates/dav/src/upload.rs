@@ -13,11 +13,11 @@ use std::time::{Duration, SystemTime};
 
 use violetear_api::{Error, Result};
 use violetear_core::fs::Etag;
-use violetear_core::import::{Item, There};
-use violetear_core::{Photo, Query};
+use violetear_core::import::{Item, Scan, There};
+use violetear_core::{Kind, Photo, Query};
 
 use crate::http::Left;
-use crate::walk::{parallel, rel};
+use crate::walk::{embedded, parallel, rel};
 use crate::{DavLibrary, lock};
 
 /// What the hidden name of a photo on its way starts with, before the second its upload began, as
@@ -89,9 +89,11 @@ impl Read for Counted<'_> {
 }
 
 impl DavLibrary {
-    /// The files in `folders` on the server now, as an import's plan looks at them
-    /// (`import::Scan::plan_elsewhere`).
-    pub fn import_list(&self, folders: &[String]) -> Result<Vec<There>> {
+    /// The files on the server now in the folders `template` files the photos of `scan` in, as the
+    /// import's plan looks at them (`import::Scan::plan_elsewhere`). One the walk has not read yet
+    /// is read where a photo of the source has its size, as no other can be the same.
+    pub fn import_list(&self, scan: &Scan, template: &str) -> Result<Vec<There>> {
+        let folders = &scan.folders(template)?;
         // A sidecar of an upload that broke off would hold its photo's name.
         self.server.take_back();
         let lists = parallel(folders, |dir| match self.server.list(dir, 1) {
@@ -99,19 +101,25 @@ impl DavLibrary {
             listed => listed.map(Some),
         });
         let mut there = Vec::new();
-        let mut made = lock(&self.server.folders);
-        made.clear();
+        lock(&self.server.folders).clear();
         for (dir, listed) in folders.iter().zip(lists) {
-            let Some(entries) = listed? else { continue };
-            made.insert(dir.clone());
+            let Some(mut entries) = listed? else { continue };
+            entries.retain(|entry| entry.rel != *dir);
+            lock(&self.server.folders).insert(dir.clone());
             let rows = self.photos(dir, &Query::default())?;
             let rows: HashMap<&str, &Photo> = rows.iter().map(|r| (r.rel.as_str(), r)).collect();
-            for entry in entries.into_iter().filter(|entry| entry.rel != *dir) {
-                let row = rows.get(entry.rel.as_str()).copied();
-                there.push(There::new(entry.rel, entry.size, entry.mtime_ns, row));
-            }
+            there.extend(parallel(&entries, |entry| {
+                let (rel, size) = (entry.rel.clone(), entry.size);
+                let row = rows.get(rel.as_str()).copied();
+                There::new(rel, size, entry.mtime_ns, row, |rel| {
+                    match Kind::of(Path::new(rel)).filter(|_| scan.has_size(size)) {
+                        Some(kind) => embedded(&self.server, rel, kind, size),
+                        None => Ok(None),
+                    }
+                })
+            }));
         }
-        Ok(there)
+        there.into_iter().collect()
     }
 
     /// Send the photo `item` copies and its sidecars to the server, where they take their names

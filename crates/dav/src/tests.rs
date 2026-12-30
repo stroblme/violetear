@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 use violetear_api::{Error, to_core};
 use violetear_core::import;
 use violetear_core::rename::Files as _;
-use violetear_core::testing::{generate, wait};
+use violetear_core::testing::{camera_jpeg, generate, wait};
 use violetear_core::{Coming, Event, Flag, Label, Library, Meta, Query, sidecar};
 
 use crate::DavLibrary;
@@ -1083,9 +1083,17 @@ const TEMPLATE: &str = "{year}/{year}-{month}/{name}";
 
 /// What importing `card` by [`TEMPLATE`] into `library` does, and which it copies.
 fn imported(card: &Path, library: &DavLibrary) -> (import::Plan, import::Report) {
+    imported_by(TEMPLATE, card, library)
+}
+
+fn imported_by(
+    template: &str,
+    card: &Path,
+    library: &DavLibrary,
+) -> (import::Plan, import::Report) {
     let scan = import::Scan::read(card).unwrap();
-    let there = (library.import_list(&scan.folders(TEMPLATE).unwrap())).unwrap();
-    let plan = scan.plan_elsewhere(TEMPLATE, there).unwrap();
+    let there = library.import_list(&scan, template).unwrap();
+    let plan = scan.plan_elsewhere(template, there).unwrap();
     let send = |item: &import::Item, copied: &mut dyn FnMut(u64) -> bool| {
         library.import(item, copied).map_err(to_core)
     };
@@ -1140,6 +1148,49 @@ fn an_import_lands_on_the_server_and_a_second_skips_what_is_there() {
         let (plan, _) = imported(&card, &library);
         let duplicates = if nextcloud { 2 } else { 1 };
         assert_eq!((plan.duplicates, plan.copies), (duplicates, 0));
+    }
+}
+
+/// The shots of a burst, alike in second, size and mtime, that come one by one under a template
+/// without the name, each gone from the card before the next. Every one is sent once, and found
+/// there again, whether the walk has read it or not.
+#[test]
+fn a_burst_sent_shot_by_shot_arrives_whole_and_once() {
+    for (kind, walked) in [("JPG", true), ("JPG", false), ("ARW", true), ("ARW", false)] {
+        let scratch = tempfile::tempdir_in("/tmp").unwrap();
+        let (card, root) = (scratch.path().join("card"), scratch.path().join("library"));
+        std::fs::create_dir(&card).unwrap();
+        std::fs::create_dir(&root).unwrap();
+        let dav = Dav::start(&root, true);
+        let cache = scratch.path().join("cache");
+        let (library, events) =
+            DavLibrary::open_with(&dav.url, "test", "secret", &cache, HOUR).unwrap();
+        wait(&events, |e| *e == Event::Walked);
+        for fraction in ["100", "200", "300"] {
+            let mut bytes = camera_jpeg(&image::RgbImage::new(16, 16), fraction);
+            if kind == "ARW" {
+                // The TIFF its EXIF is, longer than a walk reads of a file at first.
+                let tiff = bytes.windows(6).position(|w| w == b"Exif\0\0").unwrap() + 6;
+                bytes.drain(..tiff);
+                bytes.resize(200 << 10, 0);
+            }
+            let photo = card.join(format!("{fraction}.{kind}"));
+            std::fs::write(&photo, bytes).unwrap();
+            let file = std::fs::File::options().write(true).open(&photo).unwrap();
+            let written = SystemTime::UNIX_EPOCH + Duration::from_secs(1_754_200_000);
+            file.set_modified(written).unwrap();
+            for sent in [1, 0] {
+                let (plan, ran) = imported_by("{hour}{minute}{second}", &card, &library);
+                let did = (ran.copied, plan.duplicates);
+                assert_eq!(did, (sent, 1 - sent), "{fraction}.{kind}, walked {walked}");
+                if walked && sent == 1 {
+                    library.walk_soon();
+                    wait(&events, |e| *e == Event::Walked);
+                }
+            }
+            std::fs::remove_file(&photo).unwrap();
+        }
+        assert_eq!(names(&root).len(), 3);
     }
 }
 

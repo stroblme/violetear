@@ -442,19 +442,10 @@ pub(crate) fn set_stamp(index: &Index, rel: &str, xmp: Option<i64>) -> Result<()
 /// as one gone since the listing, which the next walk then reads again. A link that broke off
 /// fails the walk, and a sidecar that does not read as XMP reads as the defaults, as on disk.
 fn read(server: &Server, photo: &Found) -> Result<Option<(Exif, Meta)>> {
-    let (rel, size) = (&photo.entry.rel, photo.entry.size);
+    let rel = &photo.entry.rel;
     let skipped = |e: &dyn std::fmt::Display| tracing::warn!("{rel} is read at the next walk: {e}");
-    let exif = match photo.kind {
-        // An empty placeholder.
-        _ if size == 0 => Exif::default(),
-        kind => match if kind == Kind::Video { filmed } else { head }(server, rel, size) {
-            Ok(exif) => exif,
-            Err(e @ (Error::Lost(_) | Error::Refused(_) | Error::Login(_))) => return Err(e),
-            Err(e) => {
-                skipped(&e);
-                return Ok(None);
-            }
-        },
+    let Some(exif) = embedded(server, rel, photo.kind, photo.entry.size)? else {
+        return Ok(None);
     };
     let meta = match photo.xmp {
         None => Meta::default(),
@@ -474,6 +465,23 @@ fn read(server: &Server, photo: &Found) -> Result<Option<(Exif, Meta)>> {
         }
     };
     Ok(Some((exif, meta)))
+}
+
+/// What the photo at `rel`, `size` bytes long, embeds, `None` where the server refused it, as
+/// [`read`] says.
+pub(crate) fn embedded(server: &Server, rel: &str, kind: Kind, size: u64) -> Result<Option<Exif>> {
+    // An empty placeholder.
+    if size == 0 {
+        return Ok(Some(Exif::default()));
+    }
+    match if kind == Kind::Video { filmed } else { head }(server, rel, size) {
+        Ok(exif) => Ok(Some(exif)),
+        Err(e @ (Error::Lost(_) | Error::Refused(_) | Error::Login(_))) => Err(e),
+        Err(e) => {
+            tracing::warn!("{rel} is read at the next walk: {e}");
+            Ok(None)
+        }
+    }
 }
 
 /// The EXIF of the file at `rel`, `size` bytes long, from a ranged read of its head, grown once

@@ -305,7 +305,7 @@ impl Source {
         let there = match self {
             Source::Local(library) => return Ok(scan.plan(library.root(), template)?),
             Source::Ssh { library, .. } => library.import_list(&scan.folders(template)?)?,
-            Source::Dav(library) => library.import_list(&scan.folders(template)?)?,
+            Source::Dav(library) => library.import_list(scan, template)?,
         };
         Ok(scan.plan_elsewhere(template, there)?)
     }
