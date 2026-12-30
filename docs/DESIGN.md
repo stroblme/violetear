@@ -254,9 +254,11 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   A move within one filesystem renames the photo and its sidecars instead, and puts back what moved if a sidecar cannot follow.
   A library whose root is gone, as on a drive since unplugged, is refused before anything is copied, since the copies would make its folders afresh under the mount point.
 - **An import into a library elsewhere** goes by the same scan, template and names, planned from what the folders it files into hold there (`Scan::plan_elsewhere`), and its four photos at once are sent where they are copied here (`import::run_by`).
-  No photo there is read, so one is a duplicate only where the file under its own name has its size and either its capture time and camera, once the index there read them, or its mtime to the second, which an import keeps.
+  No photo there is read whole, so one is a duplicate only where the file under its own name has its size and either its capture time and camera or its mtime to the second, which an import keeps.
+  The index there tells the capture time, and the EXIF of a photo the walk has not read yet is read for the plan, over WebDAV only where a photo of the source has its size.
   Any other is copied, even one the library holds under another name, since a double is better than a lost photo.
   A file there stands for one photo of the source and its twins, so of two shots of one second and size under a template without `{name}` the one that never arrived is still sent.
+  The fraction of its second also tells a shot from another of its burst that arrived and has left the card since, while two shots of a camera that writes none stay alike.
   Nothing is ever moved off the source, so a link can cost a card nothing.
   Two hundred photos of 24 MB took 31 and 33 s to `violetear-cli serve` on a pipe and 36 and 16 s to the WebDAV test server, where `cp` took 25 and 19 s, and this side of it held 24 MB of memory at most (AMCOMP at a load of 20 to 46, 2026-12-27).
   The host's server took up to 490 MB beside it for the thumbnails and the analysis of the 24 MP photos, as it does where `cp` puts them there.
@@ -666,7 +668,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   The fake camera holds a card as well, stays silent where a real one was seen to hang and fails the test on any other shape of the list.
 - **A tethered shot lands** (`import::land_shot`) in a folder of a library here, named by the import's template under it as an import names photos under the library, so the default template files it into a dated folder below.
   `{seq}` counts the session's shots from the first number that frees every file's name, its sidecars' and its stem, and a RAW+JPEG pair keeps one name (user decision 2026-12-17).
-  A RAW or a JPEG that comes alone after its partner landed, as over a slow network or after a restart, takes the partner's name beside it (`import::partner`).
+  A RAW or a JPEG that comes alone after its partner landed, as over a slow network or after a restart, takes the partner's name beside it (`import::shot::partner`).
   The partner is the photo of the other kind that the same camera took in the same second and the same fraction of it, with no file of the newcomer's kind beside it yet.
   Where one of the two tells no fraction, the camera's own name for the shot has to stand in the partner's name instead, so a RAW never joins another shot of a burst.
   Each file lands as an import's copy does, a synced temp file renamed in that never replaces, or an upload renamed into its place, and the watcher brings it into the grid as any new photo.
@@ -678,12 +680,14 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
   An upload whose content its folder holds already, told as an import tells a duplicate, is let go of, since the camera sends a file again where its link dropped before the answer, and a RAW that comes with such a JPEG lands beside the one found.
   In a folder of 5,000 photos that took about 10 ms a shot, and about 35 ms where all have one size, as uncompressed RAWs do, whose first 64 KiB each are read once, which took 4.5 s from a busy SSD (2026-12-24).
   A shot read over USB or PTP/IP is not compared, as the camera hands each over once, while a file fetched from its card is compared as an upload is.
-- **An original takes its small copy's place** (`import::other_size`), as an a7C II with its Remote Shoot Setting at 2M sends a JPEG of 1616 by 1080 at once and FTP Transfer the original later (user decision 2026-12-26).
+- **An original takes its small copy's place** (`import::shot::other_size`), as an a7C II with its Remote Shoot Setting at 2M sends a JPEG of 1616 by 1080 at once and FTP Transfer the original later (user decision 2026-12-26).
   It keeps the small copy's name and sidecar, so its rating, flag, label, tags, caption and place stay, and a RAW that comes with it lands beside it under the same name.
   The two are of one shot as partners are, both JPEGs of one shape but for the camera's rounding to blocks of 16 pixels, and the small copy holds the EXIF thumbnail and the colour profile the original holds, which a save of violetear's drops and adds, so one edited and saved over stays and the original lands beside it.
   The small copy goes to the Trash through GIO as a deleted photo does, and where the Trash refuses it, as GIO does on a `/tmp` of tmpfs, or on the phone, whose core has none, both stay as before.
   A copy of it lies beside its name as `.violetear-small-<name>` until the original landed, so a landing that fails puts it back, one a crash cut short is finished by the shot's next landing, and a walk removes such a copy once it is a day old.
   A small copy that comes after its original is let go of, and its partner lands beside the original.
+  Under a template without `{name}` any photo of the folder may be the partner or the small copy, so a session's first shot reads the EXIF of each, and a later one reads only what changed since (`import::Seen`).
+  In a folder of 5,000 JPEGs the first shot took about 0.4 s and each later one 55 to 105 ms, where every shot had taken 260 to 400 ms (AMCOMP at a load of 80, 2026-12-30).
 - **Packages** are a `.deb` and an `.rpm` (user decision 2026-12-26), which `make deb` and `make rpm` pack from what `make install` puts under `/usr`, with both servers required and the symbols in a package of their own.
   The distribution's own tools name the libraries the binaries link, so a package is built on the distribution it is for, which `build-aux/native-package.sh` does in a container.
   The script then installs it in a fresh container over an older version of itself, opens a generated library and takes the package away again, which has to leave no file behind.
