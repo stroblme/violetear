@@ -885,7 +885,7 @@ fn fill(meta: &RawMetadata) -> Exif {
         .unwrap_or_default();
     Exif {
         taken,
-        fraction: None,
+        fraction: (exif.sub_sec_time_original.as_deref()).and_then(crate::exif::fraction),
         zone,
         make: meta.make.trim().to_string(),
         model: meta.model.trim().to_string(),

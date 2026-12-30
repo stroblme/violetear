@@ -341,8 +341,8 @@ pub const DNG_NEUTRAL: [f32; 3] = [0.5, 1.0, 0.7];
 /// The white level of [`dng`]'s raw, 14 bits.
 const DNG_WHITE: u16 = 16383;
 
-/// A CR3 of a Canon EOS R6 taken at `taken` (`YYYY:MM:DD HH:MM:SS`) with no picture in it, whose
-/// movie box is longer than the first read of a photo over WebDAV, as an EOS R8's is for its
+/// A CR3 of a Canon EOS R6 taken 25 hundredths of a second past `taken` (`YYYY:MM:DD HH:MM:SS`)
+/// with no picture in it, whose movie box is longer than the first read of a photo over WebDAV, as an EOS R8's is for its
 /// thumbnail, and whose place is of two numbers each way, as Canon writes one.
 pub fn cr3(taken: &str) -> Vec<u8> {
     let boxed = crate::raw::boxed;
@@ -377,6 +377,7 @@ pub fn cr3(taken: &str) -> Vec<u8> {
                 short(0x8827, &[400]),
                 ascii(0x9003, taken),
                 rational(0x920A, 105, 1),
+                ascii(0x9291, "25"),
                 ascii(0xA434, "RF24-105mm F4 L IS USM"),
             ],
         ),

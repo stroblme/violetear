@@ -38,9 +38,9 @@ pub use vectors::{Vector, content_path_in, put_hash, put_vector};
 /// does and reads the size of a HEIF, an AVIF and a RAW, 12 keeps when a photo counts as taken and
 /// reads the size a HEIF or an AVIF is cropped to, 13 reads what a CRW's records say and the size of
 /// a RAW whose photosites are not square, 14 came with the decoding of HEIF, AVIF and JPEG XL, which
-/// the analysis pass had left unmeasured, and reads a JPEG XL's size and EXIF, and 15 keeps the
-/// fraction of the second a photo was taken in.
-const SCHEMA_VERSION: i64 = 15;
+/// the analysis pass had left unmeasured, and reads a JPEG XL's size and EXIF, 15 keeps the
+/// fraction of the second a photo was taken in, and 16 reads it of the RAWs rawler reads.
+const SCHEMA_VERSION: i64 = 16;
 
 const SCHEMA: &str = r#"
 -- Every folder the walk kept, the root being ''.

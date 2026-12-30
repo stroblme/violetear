@@ -545,9 +545,14 @@ pub(super) mod tests {
 
     /// A photo of an a7C II taken in `second` and `fraction` of it, as its EXIF says.
     pub(in super::super) fn shot(name: &str, second: &str, fraction: &str) -> (String, Held) {
+        shot_by("ILCE-7CM2", name, second, fraction)
+    }
+
+    /// [`shot`] of another `camera`.
+    fn shot_by(camera: &str, name: &str, second: &str, fraction: &str) -> (String, Held) {
         use ::exif::{Field, In, Tag, Value, experimental::Writer};
         let fields = [
-            (Tag::Model, "ILCE-7CM2"),
+            (Tag::Model, camera),
             (Tag::DateTimeOriginal, &format!("2025:08:03 06:43:{second}")),
             (Tag::SubSecTimeOriginal, fraction),
         ]
@@ -642,6 +647,42 @@ pub(super) mod tests {
         land("DSC00002.ARW", "200", "004.ARW");
         land("DSC00004.ARW", "400", "002.ARW");
         land("DSC00003.ARW", "300", "003.ARW");
+    }
+
+    /// A CR3, which rawler reads, joins its own JPEG of a burst, or has it join, under names that
+    /// are not the camera's.
+    #[test]
+    fn a_cr3_and_its_jpeg_that_come_apart_land_together() {
+        let tmp = tempfile::tempdir().unwrap();
+        let jpeg = |name, fraction| shot_by("Canon EOS R6", name, "56", fraction);
+        let bytes = crate::testing::cr3("2025:08:03 06:43:56");
+        let cr3 = || ("IMG_0002.CR3".to_string(), Held::Bytes(bytes.clone()));
+        for (folder, files) in [
+            (
+                "late",
+                [
+                    jpeg("IMG_0001.JPG", "10"),
+                    jpeg("IMG_0002.JPG", "25"),
+                    cr3(),
+                ],
+            ),
+            (
+                "first",
+                [
+                    jpeg("IMG_0001.JPG", "10"),
+                    cr3(),
+                    jpeg("IMG_0002.JPG", "25"),
+                ],
+            ),
+        ] {
+            let folder = tmp.path().join(folder);
+            std::fs::create_dir(&folder).unwrap();
+            for file in files {
+                let seen = Mutex::default();
+                land_shot(&folder, "{seq:3}", &[file], "", &mut 1, &seen, None).unwrap();
+            }
+            assert_eq!(names(&folder), ["001.JPG", "002.CR3", "002.JPG"]);
+        }
     }
 
     #[test]

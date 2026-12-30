@@ -283,9 +283,7 @@ fn fill(exif: &::exif::Exif) -> Exif {
     };
     Exif {
         taken,
-        // Only zeros are what a camera writes that does not know it.
-        fraction: text(exif, Tag::SubSecTimeOriginal)
-            .filter(|digits| !digits.trim_matches('0').is_empty()),
+        fraction: text(exif, Tag::SubSecTimeOriginal).and_then(|digits| fraction(&digits)),
         zone,
         make: text(exif, Tag::Make).unwrap_or_default(),
         model: text(exif, Tag::Model).unwrap_or_default(),
@@ -307,6 +305,13 @@ fn fill(exif: &::exif::Exif) -> Exif {
         width: side(Tag::PixelXDimension),
         height: side(Tag::PixelYDimension),
     }
+}
+
+/// The fraction of a second that a camera wrote as `digits`, `None` for only zeros too, which one
+/// writes that does not know it.
+pub(crate) fn fraction(digits: &str) -> Option<String> {
+    let digits = digits.trim();
+    (!digits.trim_matches('0').is_empty()).then(|| digits.to_string())
 }
 
 /// Raw EXIF, a TIFF structure, without its GPS directory: the first directory's pointer to it
@@ -912,6 +917,7 @@ mod tests {
         );
         assert_eq!((whole.width, whole.height), (5472, 3648));
         assert_eq!(whole.gps, Some((46.5, 8.25)));
+        assert_eq!(whole.fraction.as_deref(), Some("25"));
         assert!(bytes.len() > 64 << 10);
         assert_eq!(read_head(&bytes[..64 << 10]), (whole, false));
         for cut in [16, 40, 300] {
