@@ -539,7 +539,6 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - **Terminal shells are held** by `violetear-cli hold`, accent's holder, one process a user and machine that owns each shell's pty and a `vt100` model of its screen, and a tab reaches its shell through `violetear-cli attach <id>` in its own pty, as dtach does.
   The holder starts on demand, leaves after its last shell, and keeps its socket and lock in `/tmp/violetear-<uid>/` whatever `TMPDIR` says, so every app of the user reaches the same shells.
   `VIOLETEAR_HOLD_DIR` names another folder, which `headless.sh` sets, so a headless run never reaches the user's shells.
-  A holder that an older version still runs in a folder of `TMPDIR` is used until its last shell ends.
   An attach sends the shell's id, folder, owner and environment, and the holder starts the shell where it holds none of that id and otherwise replays its history, screen, title, the folder it last reported (OSC 7) and reporting modes, handing the shell to the newest terminal.
   A library's shells name its root as their owner, which `violetear-cli held` lists, and the window writes each down in `terminals/<id>` under the state directory with the folder it last reported, so a shell the holder lost starts again there.
   The window keeps that file locked while it lists the shell, so a second violetear process leaves the shell to it, and the kernel lets go of the lock with a process that died.
@@ -1171,6 +1170,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 
 - `N` with two or more photos selected lays them out to fill the tab, as Lightroom's Survey view does, in the rows and columns that show them largest for their average shape, with the last row centred (`survey::layout`).
   Each photo sits over its name and badges, decoded at the size its tile draws it, in whole steps of 256 pixels, and again as its tile grows past a step, and a reject is dimmed.
+  A RAW's embedded picture smaller than its tile is laid out at the photo's size, as in compare (`decodes::laid`).
 - The arrows and a click move the active photo, which the culling keys act on and the Info pane shows, its photo outlined in the accent colour as it is drawn, or where it will be drawn while it is on its way.
 - `/` or the close button in each photo's corner drops it from the survey and from the grid's selection, and dropping the last one closes the tab.
 - Survey follows the grid's selection as it changes, while survey is in front or as it comes to the front again in whichever pane it stands, keeping the active photo where it is still selected, so a survey of compare's photos stays until the selection changes, while an empty selection leaves it as it is.
@@ -1548,7 +1548,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 ### Palette
 
 - One `AdwDialog` with a `GtkSearchEntry` over a `GtkListView`, after accent's, matching what is typed fuzzily with accent's matcher (`fuzzy`), and a leading `>` switches to the commands.
-- Run a Command (`Ctrl+P`, `Ctrl+Shift+P`) lists the action table's commands that apply to the window as it stands, each with its label and chord, the ones picked in it lately first.
+- Run a Command (`Ctrl+P`, `Ctrl+Shift+P`) lists the action table's commands that apply to the window as it stands, each with its label and its chord or culling key, the ones picked in it lately first.
   A command that would do nothing is disabled (`Window::sync_front`), so the palette leaves it out, a photo's menu hides it and its chord goes on to the widget with the keyboard, as accent's `sync_applicable` does.
 - Search by Content (`win.search-content`) brings the grid's search bar up with `shows:""` and the caret between the quotes, or Preferences while content search is off, and has no chord.
 - Go to Photo (`Ctrl+E`) lists the library's photos by name over their folders, the ones opened lately in the loupe or compare first while nothing is typed, and the rest in the library's order once a worker has listed them.
@@ -1566,7 +1566,7 @@ It follows the [GNOME Human Interface Guidelines](https://developer.gnome.org/hi
 - A photo's commands are its menu's and the palette's, and Save Search as Smart Album… is its `+` button's beside Smart Albums and the palette's.
 - Labels come from the action table, so the menus, the palette and Keyboard Shortcuts cannot disagree.
 - Keyboard Shortcuts lists the action table's chords and the keys the views handle themselves in the groups of the keyboard table below, and a test keeps every chord of the table in it.
-  A key pressed alone is never an application accelerator, which would take it from a text being typed into, so each view handles its own.
+  A key pressed alone is never an application accelerator, which would take it from a text being typed into, so each view handles its own, and the photo menu and the palette only show the culling keys beside their commands.
 
 ### Photo menu
 
