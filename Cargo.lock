@@ -5213,7 +5213,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "violetear"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "chrono",
  "futures-channel",
@@ -5238,7 +5238,7 @@ dependencies = [
 
 [[package]]
 name = "violetear-android"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "image",
  "tempfile",
@@ -5253,7 +5253,7 @@ dependencies = [
 
 [[package]]
 name = "violetear-api"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "blake3",
  "serde",
@@ -5269,7 +5269,7 @@ dependencies = [
 
 [[package]]
 name = "violetear-camera"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64",
  "chrono",
@@ -5288,7 +5288,7 @@ dependencies = [
 
 [[package]]
 name = "violetear-cli"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "anyhow",
  "base64",
@@ -5310,7 +5310,7 @@ dependencies = [
 
 [[package]]
 name = "violetear-core"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -5355,7 +5355,7 @@ dependencies = [
 
 [[package]]
 name = "violetear-dav"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "base64",
  "blake3",
@@ -5377,7 +5377,7 @@ dependencies = [
 
 [[package]]
 name = "violetear-tether"
-version = "1.0.0"
+version = "1.0.1"
 dependencies = [
  "tempfile",
  "tracing",
