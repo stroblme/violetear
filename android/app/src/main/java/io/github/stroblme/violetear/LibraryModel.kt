@@ -168,6 +168,7 @@ class LibraryModel(app: Application) : AndroidViewModel(app) {
                 walked(l)
             }
             Event.Changed -> changed = true
+            is Event.Unnamed -> publishFor(l) { it.copy(message = "Left out ${photos(event.count.toInt())} without a UTF-8 name") }
             is Event.WorkerGone -> {
                 changed = true
                 ended = event.why.replaceFirstChar(Char::uppercase)

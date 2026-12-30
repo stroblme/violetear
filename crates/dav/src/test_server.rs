@@ -10,14 +10,16 @@
 //! A plain one sends no fileids, makes no previews, offers no login flow, dates a file by its upload
 //! and gives a folder an etag that moves with its own entries alone, as Apache's mod_dav does.
 
+use std::ffi::OsStr;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use percent_encoding::{NON_ALPHANUMERIC, percent_decode_str, percent_encode};
 use violetear_core::fs::Etag;
 
 /// `test:secret`, the only login it takes, which its login flow hands out as `test` and the app
@@ -37,6 +39,8 @@ pub struct Request {
     pub method: String,
     /// The path, decoded, and the query.
     pub path: String,
+    /// The path as it came, percent-encoded, which may name a file whose name is no UTF-8.
+    encoded: String,
     headers: Vec<(String, String)>,
 }
 
@@ -244,6 +248,7 @@ fn serve(stream: TcpStream, shared: &Shared) -> std::io::Result<()> {
     let request = Request {
         method: method.to_string(),
         path: percent_decode_str(path).decode_utf8_lossy().into_owned() + "?" + query,
+        encoded: path.to_string(),
         headers,
     };
     let length = request
@@ -342,7 +347,7 @@ fn respond(shared: &Shared, request: &Request, body: &[u8]) -> Answer {
         return (404, Vec::new(), Vec::new());
     };
     let rel = rel.trim_matches('/');
-    let file = shared.root.join(rel);
+    let file = local(shared, &request.encoded);
     if let Some(held) = (request.header("if")).filter(|_| *shared.heeds_if.lock().unwrap()) {
         let held = (held.strip_prefix('<')).and_then(|held| held.split_once("> (["));
         let (path, asked) = held.expect("an If names a file by its path and etag");
@@ -359,7 +364,7 @@ fn respond(shared: &Shared, request: &Request, body: &[u8]) -> Answer {
         return (423, Vec::new(), Vec::new());
     }
     match request.method.as_str() {
-        "PROPFIND" => propfind(shared, rel, request.header("depth") == Some("1")),
+        "PROPFIND" => propfind(shared, &file, request.header("depth") == Some("1")),
         "GET" => get(shared, rel, &file, request),
         "HEAD" => {
             let (status, headers, _) = get(shared, rel, &file, request);
@@ -432,30 +437,22 @@ fn folder_etag(shared: &Shared, dir: &Path) -> String {
     format!("\"{}\"", &blake3::hash(all.as_bytes()).to_hex()[..16])
 }
 
-fn propfind(shared: &Shared, rel: &str, children: bool) -> Answer {
-    let dir = shared.root.join(rel);
+fn propfind(shared: &Shared, dir: &Path, children: bool) -> Answer {
     if !dir.exists() {
         return (404, Vec::new(), Vec::new());
     }
-    let mut rels = vec![rel.to_string()];
+    let mut paths = vec![dir.to_path_buf()];
     if children && dir.is_dir() {
-        let mut names: Vec<String> = (std::fs::read_dir(&dir).unwrap().flatten())
-            .map(|e| e.file_name().to_string_lossy().into_owned())
-            .collect();
-        names.sort();
-        rels.extend(names.into_iter().map(|name| match rel {
-            "" => name,
-            rel => format!("{rel}/{name}"),
-        }));
+        paths.extend((std::fs::read_dir(dir).unwrap().flatten()).map(|e| e.path()));
+        paths[1..].sort();
     }
     let mut xml = String::from(
         r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:oc="http://owncloud.org/ns">"#,
     );
-    for rel in rels {
-        let path = shared.root.join(&rel);
+    for path in paths {
         let meta = std::fs::metadata(&path).unwrap();
-        let encoded: Vec<String> = (rel.split('/').filter(|p| !p.is_empty()))
-            .map(|p| utf8_percent_encode(p, NON_ALPHANUMERIC).to_string())
+        let encoded: Vec<String> = (path.strip_prefix(&shared.root).unwrap().iter())
+            .map(|p| percent_encode(p.as_bytes(), NON_ALPHANUMERIC).to_string())
             .collect();
         let mut href = format!("{}/{}", shared.prefix, encoded.join("/"));
         let (tag, kind) = match meta.is_dir() {
@@ -555,9 +552,12 @@ fn put(shared: &Shared, file: &Path, request: &Request, body: &[u8]) -> Answer {
 
 /// The file `path` of a request names, `path` being percent-encoded.
 fn local(shared: &Shared, path: &str) -> PathBuf {
-    let path = percent_decode_str(path).decode_utf8().unwrap();
-    let rel = path.strip_prefix(shared.prefix).unwrap();
-    shared.root.join(rel.trim_matches('/'))
+    let path: Vec<u8> = percent_decode_str(path).collect();
+    let rel = path.strip_prefix(shared.prefix.as_bytes()).unwrap();
+    let rel = rel.strip_prefix(b"/").unwrap_or(rel);
+    shared
+        .root
+        .join(OsStr::from_bytes(rel.strip_suffix(b"/").unwrap_or(rel)))
 }
 
 /// A `MOVE`, which keeps the file on a Nextcloud, its id and etag with it, and on a plain server

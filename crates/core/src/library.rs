@@ -1045,9 +1045,7 @@ fn rel_of(root: &Path, path: &Path) -> Option<String> {
 mod tests {
     use super::*;
     use crate::walk::tests::library;
-    use std::ffi::OsStr;
     use std::fs;
-    use std::os::unix::ffi::OsStrExt;
     use std::time::Duration;
 
     /// The events up to and with `want`, which has to come within a few seconds.
@@ -1097,21 +1095,7 @@ mod tests {
     fn an_open_says_how_many_photos_have_no_utf8_name() {
         let root = library();
         let cache = tempfile::tempdir().unwrap();
-        let named = |name: &[u8]| root.path().join(OsStr::from_bytes(name));
-        for folder in [&b"Caf\xe9/deep"[..], b".tr\xe9sor"] {
-            fs::create_dir_all(named(folder)).unwrap();
-        }
-        for file in [
-            &b"Scans/\xfc.jpg"[..],
-            b"Caf\xe9/a.jpg",
-            b"Caf\xe9/deep/b.MP4",
-            b"Caf\xe9/notes.txt",
-            b"Scans/\xfc.jpg.xmp",
-            b".tr\xe9sor/c.jpg",
-            b"Scans/.\xfc.jpg",
-        ] {
-            fs::write(named(file), "").unwrap();
-        }
+        crate::testing::unnamed(root.path());
         let (library, events) = Library::open_at(root.path(), cache.path()).unwrap();
         let mut heard = until(&events, &Event::Walked);
         heard.retain(|e| !matches!(e, Event::Changed(_)));

@@ -7,14 +7,17 @@
 //! apps do, so a server with a certificate of the user's own CA is trusted once the system is.
 
 use std::collections::HashSet;
+use std::ffi::OsString;
 use std::io::{Read, Write};
 use std::net::IpAddr;
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use base64::Engine as _;
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, percent_encode};
 use roxmltree::{Document, Node};
 use ureq::http::{self, Method, Response};
 use ureq::tls::{Certificate, RootCerts, TlsConfig, TlsProvider};
@@ -44,8 +47,10 @@ const PROPFIND: &str = r#"<?xml version="1.0" encoding="utf-8"?>
 const DAV: &str = "DAV:";
 const OC: &str = "http://owncloud.org/ns";
 
-/// What a path's segment keeps unescaped in a request, RFC 3986's unreserved characters.
-const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
+/// What a path keeps unescaped in a request, RFC 3986's unreserved characters and the slashes
+/// between its parts.
+const KEPT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'/')
     .remove(b'-')
     .remove(b'.')
     .remove(b'_')
@@ -89,6 +94,9 @@ impl Entry {
 fn untagged(size: u64, mtime_ns: i64) -> String {
     format!("{size}:{mtime_ns}")
 }
+
+/// A path relative to the library's root that is no UTF-8, and whether it is a folder's.
+pub(crate) type Unnamed = (PathBuf, bool);
 
 /// Whether `etag` stands for the file's very bytes, the only kind `If-Match` has to match (RFC
 /// 9110), where a weak one, `W/"…"`, stands for any bytes the server takes for as good.
@@ -205,18 +213,27 @@ impl Server {
     }
 
     /// The entries of the folder `dir`, itself among them, and with `depth` 1 those directly in
-    /// it. Each entry outside the root, or that is no plain path, is left out.
+    /// it. Each entry outside the root, or that is no plain path in UTF-8, is left out.
     pub fn list(&self, dir: &str, depth: u8) -> Result<Vec<Entry>> {
-        let url = match dir {
-            "" => self.base.clone(),
-            dir => format!("{}/", self.url(dir)),
+        Ok(self.list_all(Path::new(dir), depth)?.0)
+    }
+
+    /// [`list`](Self::list) with the paths it leaves out for being no UTF-8, each with whether it is
+    /// a folder's.
+    ///
+    /// A server shows a link as the file or folder it leads to and names no device or inode, so a
+    /// photo shows once more for each link to it, where a walk on the disk shows it once.
+    pub fn list_all(&self, dir: &Path, depth: u8) -> Result<(Vec<Entry>, Vec<Unnamed>)> {
+        let url = match dir.as_os_str().as_bytes() {
+            b"" => self.base.clone(),
+            dir => format!("{}{}/", self.base, escaped(dir)),
         };
         let request = self
             .request("PROPFIND", &url)
             .header("Depth", depth.to_string())
             .header("Content-Type", "application/xml; charset=utf-8")
             .body(PROPFIND);
-        let mut response = self.send(named(dir), request)?;
+        let mut response = self.send(named(&dir.to_string_lossy()), request)?;
         let body = (response.body_mut().with_config().limit(LISTING))
             .read_to_vec()
             .map_err(|e| self.lost(e))?;
@@ -598,11 +615,8 @@ fn named(dir: &str) -> &str {
 }
 
 /// `path` with each part between its slashes escaped.
-fn escaped(path: &str) -> String {
-    (path.split('/'))
-        .map(|part| utf8_percent_encode(part, SEGMENT).to_string())
-        .collect::<Vec<_>>()
-        .join("/")
+fn escaped(path: impl AsRef<[u8]>) -> String {
+    percent_encode(path.as_ref(), KEPT).to_string()
 }
 
 /// The `Authorization` header that logs in as `login` with `password`.
@@ -660,11 +674,12 @@ fn seconds(date: &str) -> i64 {
 }
 
 /// The entries of a `multistatus` listing whose hrefs lie under `base_path`, each property read
-/// from a `propstat` whose status is 200, since a server answers one it does not know as 404.
-fn listing(text: &str, base_path: &str) -> Result<Vec<Entry>> {
+/// from a `propstat` whose status is 200, since a server answers one it does not know as 404, with
+/// the paths that are no UTF-8.
+fn listing(text: &str, base_path: &str) -> Result<(Vec<Entry>, Vec<Unnamed>)> {
     let doc = Document::parse(text)
         .map_err(|e| Error::Protocol(format!("a listing that does not read: {e}")))?;
-    let mut entries = Vec::new();
+    let (mut entries, mut unnamed) = (Vec::new(), Vec::new());
     for response in doc
         .descendants()
         .filter(|n| n.has_tag_name((DAV, "response")))
@@ -675,7 +690,7 @@ fn listing(text: &str, base_path: &str) -> Result<Vec<Entry>> {
             continue;
         };
         let mut entry = Entry {
-            rel,
+            rel: String::new(),
             folder: false,
             etag: None,
             size: 0,
@@ -712,9 +727,12 @@ fn listing(text: &str, base_path: &str) -> Result<Vec<Entry>> {
             }
         }
         entry.etag = entry.etag.filter(|e| !e.is_empty());
-        entries.push(entry);
+        match String::from_utf8(rel) {
+            Ok(rel) => entries.push(Entry { rel, ..entry }),
+            Err(e) => unnamed.push((OsString::from_vec(e.into_bytes()).into(), entry.folder)),
+        }
     }
-    Ok(entries)
+    Ok((entries, unnamed))
 }
 
 /// The element of DAV's `name` in `node`.
@@ -724,22 +742,22 @@ fn child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
 
 /// The path relative to the root that `href` names, `None` for one outside the root or one with
 /// an empty, `.` or `..` part, which a server's answer never picks.
-fn rel_of(href: &str, base_path: &str) -> Option<String> {
+fn rel_of(href: &str, base_path: &str) -> Option<Vec<u8>> {
     // An href may be a whole address, its path starting at the first `/` after the host.
     let path = match href.split_once("://") {
         Some((_, rest)) => &rest[rest.find('/')?..],
         None => href,
     };
-    let path = percent_decode_str(path).decode_utf8().ok()?;
+    let mut path: Vec<u8> = percent_decode_str(path).collect();
     // The root may come without its slash.
-    let rel = match path.strip_prefix(base_path) {
-        Some(rel) => rel,
-        None if format!("{path}/") == base_path => "",
-        None => return None,
-    };
-    let rel = rel.strip_suffix('/').unwrap_or(rel);
-    let plain = rel.split('/').all(|part| !matches!(part, "" | "." | ".."));
-    (rel.is_empty() || plain).then(|| rel.to_string())
+    if !path.ends_with(b"/") {
+        path.push(b'/');
+    }
+    let rel = path.strip_prefix(base_path.as_bytes())?;
+    let rel = rel.strip_suffix(b"/").unwrap_or(rel);
+    let mut parts = rel.split(|b| *b == b'/');
+    let plain = parts.all(|part| !matches!(part, b"" | b"." | b".."));
+    (rel.is_empty() || plain).then(|| rel.to_vec())
 }
 
 #[cfg(test)]
@@ -801,7 +819,8 @@ mod tests {
  <d:response><d:href>/remote.php/dav/files/me/../other/</d:href></d:response>
  <d:response><d:href>/remote.php/dav/files/you/</d:href></d:response>
 </d:multistatus>"#;
-        let entries = listing(text, base).unwrap();
+        let (entries, unnamed) = listing(text, base).unwrap();
+        assert!(unnamed.is_empty());
         assert_eq!(
             entries,
             [

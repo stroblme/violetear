@@ -404,7 +404,7 @@ impl DavLibrary {
             Event::Removed(rel) => walked.borrow_mut().removed.push(rel),
             _ => {}
         };
-        let listed = walk::walk(&self.server, &mut self.index(), &tell, &self.coming)?;
+        let listed = walk::walk(&self.server, &mut self.index(), false, &tell, &self.coming)?;
         Ok(listed.then(|| walked.into_inner()))
     }
 }
@@ -457,7 +457,7 @@ fn work(
         let tell = |e| {
             let _ = events.send(e);
         };
-        let walked = walk::walk(server, &mut index, &tell, coming);
+        let walked = walk::walk(server, &mut index, first, &tell, coming);
         // What a walk cut short had yet to read comes at the next one.
         *lock(coming) = Coming::default();
         match walked {

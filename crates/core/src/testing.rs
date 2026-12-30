@@ -51,6 +51,27 @@ pub fn wait(events: &Receiver<Event>, wanted: impl Fn(&Event) -> bool) -> Event 
     panic!("no such event in a minute")
 }
 
+/// Lay down files below `library` whose names are no UTF-8, three of them photos a walk leaves out,
+/// two in a folder of such a name.
+pub fn unnamed(library: &Path) {
+    use std::os::unix::ffi::OsStrExt as _;
+    let named = |name: &[u8]| library.join(std::ffi::OsStr::from_bytes(name));
+    for folder in [&b"Scans"[..], b"Caf\xe9/deep", b".tr\xe9sor"] {
+        std::fs::create_dir_all(named(folder)).unwrap();
+    }
+    for file in [
+        &b"Scans/\xfc.jpg"[..],
+        b"Caf\xe9/a.jpg",
+        b"Caf\xe9/deep/b.MP4",
+        b"Caf\xe9/notes.txt",
+        b"Scans/\xfc.jpg.xmp",
+        b".tr\xe9sor/c.jpg",
+        b"Scans/.\xfc.jpg",
+    ] {
+        std::fs::write(named(file), "").unwrap();
+    }
+}
+
 /// Lay the stand-in for content search's model down in `dir`, about 2 KB that
 /// `build-aux/content-standin.py` makes. A photo's vector follows its mean colour and lies close to
 /// that of "red", "green" or "blue", and at a right angle to any other word's.

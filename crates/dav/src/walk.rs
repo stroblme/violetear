@@ -24,7 +24,7 @@ use violetear_core::rename::{self, Move};
 use violetear_core::sidecar::{self, Store};
 use violetear_core::{Coming, Event, Exif, Kind, Meta, exif, video};
 
-use crate::http::{Entry, Server};
+use crate::http::{Entry, Server, Unnamed};
 use crate::lock;
 use crate::moves::Moves;
 use crate::upload;
@@ -84,24 +84,26 @@ struct Found<'a> {
 /// holds the photos to read, and `tell` hears [`Event::Folders`], then each photo's
 /// [`Event::Changed`] or [`Event::Removed`] once its row is in or gone. What an upload that broke
 /// off left is taken back first, and what a batch rename cut short left is put back, which `tell`
-/// hears as [`Event::PutBack`], and a listing that a rename here crossed is let go of as
+/// hears as [`Event::PutBack`]. The `first` walk, which opens the library, ends with how many photos
+/// no row can name ([`Event::Unnamed`]), and a listing that a rename here crossed is let go of as
 /// [`violetear_core::Error::Cancelled`].
 pub(crate) fn walk(
     server: &Server,
     index: &mut Index,
+    first: bool,
     tell: &dyn Fn(Event),
     coming: &Mutex<Coming>,
 ) -> Result<bool> {
     server.take_back();
     let mut renames = lock(&server.renames);
-    let mut root = server.list("", 1)?;
+    let (mut root, mut unnamed) = server.list_all(Path::new(""), 1)?;
     if (root.iter()).any(|e| rename::is_journal::<Moves>(&e.rel)) {
         let photos = rename::recover_in(Path::new(""), &Moves::new(server, None));
         if photos > 0 {
             *renames += 1;
             tell(Event::PutBack(photos));
         }
-        root = server.list("", 1)?;
+        (root, unnamed) = server.list_all(Path::new(""), 1)?;
     }
     let before = *renames;
     drop(renames);
@@ -133,9 +135,11 @@ pub(crate) fn walk(
             }
         }
         level = listed.len();
-        let lists = parallel(&next, |dir| server.list(dir, 1));
-        for (dir, entries) in next.into_iter().zip(lists) {
-            listed.push((dir, entries?));
+        let lists = parallel(&next, |dir| server.list_all(Path::new(dir), 1));
+        for (dir, list) in next.into_iter().zip(lists) {
+            let (entries, more) = list?;
+            listed.push((dir, entries));
+            unnamed.extend(more);
         }
     }
 
@@ -319,7 +323,32 @@ pub(crate) fn walk(
         }
     }
     tx.commit().map_err(violetear_core::Error::from)?;
+    // Nextcloud and ownCloud, whose unmoved folders are skipped, take no such name in.
+    let unnamed = if first { photos_of(server, unnamed) } else { 0 };
+    if unnamed > 0 {
+        tell(Event::Unnamed(unnamed));
+    }
     Ok(true)
+}
+
+/// How many photos are among `unnamed` and in its folders, which no row can name as their paths are
+/// no UTF-8. What is hidden is passed over as everywhere, and so is a folder that does not list.
+fn photos_of(server: &Server, mut unnamed: Vec<Unnamed>) -> usize {
+    let mut photos = 0;
+    while let Some((path, folder)) = unnamed.pop() {
+        let name = path.file_name().unwrap_or_default();
+        if name.as_encoded_bytes().starts_with(b".") {
+            continue;
+        }
+        if folder {
+            let (_, below) = server.list_all(&path, 1).unwrap_or_default();
+            unnamed.extend(below.into_iter().filter(|(p, _)| p.parent() == Some(&path)));
+        } else if Kind::of(&path).is_some() {
+            tracing::warn!("{} is left out, its name being no UTF-8", path.display());
+            photos += 1;
+        }
+    }
+    photos
 }
 
 /// What the index holds: the walk's etags of folders and photos, and the core's folders.

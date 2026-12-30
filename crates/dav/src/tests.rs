@@ -343,6 +343,33 @@ fn a_plain_server_is_listed_whole_and_thumbnailed_here() {
     );
 }
 
+/// The photos on a plain server that no row can name, in a folder of such a name too, are counted
+/// once as the library opens, before its walk ends, and by no poll after.
+#[test]
+fn an_open_says_how_many_photos_on_a_server_have_no_utf8_name() {
+    let scratch = tempfile::tempdir_in("/tmp").unwrap();
+    let root = scratch.path().join("library");
+    violetear_core::testing::unnamed(&root);
+    std::fs::write(root.join("Scans/a.jpg"), "").unwrap();
+    let dav = Dav::start(&root, false);
+    let cache = scratch.path().join("cache");
+    let poll = Duration::from_millis(1);
+    let (library, events) =
+        DavLibrary::open_with(&dav.url, "test", "secret", &cache, poll).unwrap();
+    let either = |e: &Event| matches!(e, Event::Unnamed(_) | Event::Walked);
+    let heard: Vec<Event> = (0..4).map(|_| wait(&events, either)).collect();
+    let [unnamed, walks @ ..] = &heard[..] else {
+        panic!("nothing heard");
+    };
+    assert_eq!(*unnamed, Event::Unnamed(3));
+    assert!(walks.iter().all(|e| *e == Event::Walked), "{heard:?}");
+    assert_eq!(library.folders().unwrap(), ["", "Scans"]);
+    assert_eq!(
+        seen(library.photos_under("", &Query::default()).unwrap()).len(),
+        1
+    );
+}
+
 /// A server that sends weak etags or none lists and hands out its photos with their sidecars. A
 /// read checks what the answer says of itself, and a sidecar is never written over blindly, nor
 /// one of a RAW's two written where the other is refused.
@@ -671,7 +698,7 @@ fn a_walk_tells_what_it_will_read_before_it_reads_it() {
         told.borrow_mut()
             .push((e, coming.lock().unwrap().photos.len()))
     };
-    assert!(crate::walk::walk(&server, &mut index, &tell, &coming).unwrap());
+    assert!(crate::walk::walk(&server, &mut index, true, &tell, &coming).unwrap());
     let told = told.into_inner();
     let n = coming.lock().unwrap().listed;
     assert_eq!(

@@ -99,6 +99,9 @@ pub enum Event {
     Walked,
     /// Photos or folders changed, so the listing is out of date.
     Changed,
+    /// The open's walk left out this many photos, as their names or those of the folders they lie
+    /// in are no UTF-8.
+    Unnamed { count: u32 },
     /// The worker ended, and why, so nothing reads the library until it is opened again.
     WorkerGone { why: String },
 }
@@ -111,15 +114,17 @@ impl Event {
                 Some(Event::Changed)
             }
             library::Event::WorkerGone(why) => Some(Event::WorkerGone { why }),
+            library::Event::Unnamed(count) => Some(Event::Unnamed {
+                count: count as u32,
+            }),
             // A phone's library has neither the watcher nor the analysis pass, and the walk after
-            // a rename put back reports the photos it moved. What a walk left out it does not say.
+            // a rename put back reports the photos it moved.
             library::Event::Unwatched
             | library::Event::Walking(_)
             | library::Event::Coming(_)
             | library::Event::Analysed { .. }
             | library::Event::AllVectors
-            | library::Event::PutBack(_)
-            | library::Event::Unnamed(_) => None,
+            | library::Event::PutBack(_) => None,
         }
     }
 }
@@ -478,6 +483,19 @@ mod tests {
             .map(|photo| photo.rel)
             .collect();
         assert!(rels.contains(&"landed.jpg".to_string()), "{rels:?}");
+    }
+
+    /// An open says how many photos it left out for their names, and no rescan says it again.
+    #[test]
+    fn an_open_says_how_many_photos_have_no_utf8_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("library");
+        violetear_core::testing::unnamed(&root);
+        let library = PhotoLibrary::open(text(&root), text(&dir.path().join("cache"))).unwrap();
+        let unnamed = Event::Unnamed { count: 3 };
+        assert_eq!(walked(&library), [unnamed, Event::Walked]);
+        library.rescan().unwrap();
+        assert_eq!(walked(&library), [Event::Walked]);
     }
 
     /// A RAW+JPEG pair is one row, whose rating reaches both sidecars as a closed stack's does on
