@@ -31,6 +31,11 @@ pub struct Suggested {
     asked: Cell<u64>,
     #[cfg(feature = "bench")]
     answered: Cell<u64>,
+    /// Whether they were asked for the last time as content search went on ([`Event::AllVectors`]).
+    ///
+    /// [`Event::AllVectors`]: violetear_core::Event::AllVectors
+    #[cfg(feature = "bench")]
+    pub complete: Cell<bool>,
     soon: Later,
     window: RefCell<Weak<Window>>,
 }
@@ -53,6 +58,8 @@ impl Suggested {
             asked: Cell::new(0),
             #[cfg(feature = "bench")]
             answered: Cell::new(0),
+            #[cfg(feature = "bench")]
+            complete: Cell::new(false),
             soon: Later::default(),
             window: RefCell::default(),
         })

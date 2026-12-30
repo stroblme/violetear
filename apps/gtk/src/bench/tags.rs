@@ -192,6 +192,10 @@ async fn legs(window: &Rc<Window>, shots: Option<PathBuf>) {
     let files = std::fs::read_dir(&root).map_or(0, |dir| dir.count());
     expect("suggesting them wrote a file", files == 10);
     picture("own").await;
+    // The pass asks once more as it has made the last vector, which may be only now.
+    let last = || (suggested.complete.get() && suggested.settled().is_some()).then_some(());
+    let never = "the pass never made its last vector";
+    soon(&win, 20, "tags", never, last).await;
     // As a burst of the pass's batches ends, 300 ms after its first.
     window.analysed(0, 0, true);
     for _ in 0..30 {

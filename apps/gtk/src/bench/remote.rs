@@ -794,15 +794,15 @@ async fn batch(window: &Rc<Window>, drill: &str, root: &Path) {
     let Some(grid) = window.grid() else {
         fail(drill, "no grid");
     };
-    let jpegs = grid.items().filter(|i| i.rel().ends_with(".JPG"));
-    let (rated, plain): (Vec<Item>, Vec<Item>) = jpegs.partition(|i| i.meta().rating.is_some());
-    let (Some(rated), Some(gone)) = (rated.get(..2), plain.first()) else {
-        fail(
-            drill,
-            "the grid lists no two rated JPEGs and one without a rating",
-        );
-    };
-    let picked = [rated, std::slice::from_ref(gone)].concat();
+    // The grid may still be taking in the photos as they come.
+    let why = "the grid lists no two rated JPEGs and one without a rating";
+    let (rated, gone) = soon(&win, 20, drill, why, || {
+        let jpegs = grid.items().filter(|i| i.rel().ends_with(".JPG"));
+        let (rated, plain): (Vec<Item>, Vec<Item>) = jpegs.partition(|i| i.meta().rating.is_some());
+        Some((rated.get(..2)?.to_vec(), plain.first()?.clone()))
+    })
+    .await;
+    let picked = [rated, vec![gone.clone()]].concat();
     grid.select_items(&picked);
     let offered = window.window.lookup_action("batch");
     if !offered.is_some_and(|a| a.is_enabled()) {
@@ -825,7 +825,7 @@ async fn batch(window: &Rc<Window>, drill: &str, root: &Path) {
     let mut ratings = Vec::new();
     for (item, result) in order.iter().zip(&results) {
         match result {
-            Ok(saved) if item != gone => {
+            Ok(saved) if *item != gone => {
                 let rating = sidecar::read(saved).ok().and_then(|m| m.rating);
                 if rating != item.meta().rating || !saved.starts_with(&folder) {
                     fail(
@@ -835,7 +835,7 @@ async fn batch(window: &Rc<Window>, drill: &str, root: &Path) {
                 }
                 ratings.push(rating.unwrap_or(0).to_string());
             }
-            Err(_) if item == gone => {}
+            Err(_) if *item == gone => {}
             _ => fail(drill, &format!("{} ended as {result:?}", item.rel())),
         }
     }
